@@ -25,16 +25,18 @@ crates/client   renderer, input, prediction/interpolation, tracers, gun model, H
 # 1. Server. Prints a browser URL that includes the certificate digest.
 cargo run -p server
 
-# 2a. Native client (as many as you like)
-cargo run -p client                 # connects to 127.0.0.1:5888
-cargo run -p client -- 10.0.0.5:5888
+# 2a. Native client (as many as you like). Opens the start menu: pick a callsign, server, team
+#     and class, then Deploy. Your choices are remembered (~/.config/multigame/settings.json).
+cargo run -p client
+cargo run -p client -- 10.0.0.5:5888                     # pre-fills the server
+cargo run -p client -- --play --name Ace --team ember    # skip the menu
 
 # 2b. Browser client
 cd crates/client && trunk serve     # then open the URL the server printed:
                                     # http://localhost:8090/#digest=<HEX>
 ```
 
-Click the window to capture the mouse. Controls: WASD to move, Space to jump, Shift to sprint,
+Click the window to capture the mouse. Hold Tab for the scoreboard. Controls: WASD to move, Space to jump, Shift to sprint,
 left mouse to fire, right mouse to zoom (marksman rifle), R to reload, G to use your gadget, E to
 get in or out of a vehicle, T to switch team, Q to pick your next class, 1-5 to choose where to
 respawn, Esc to release the mouse.
@@ -133,3 +135,10 @@ See CLAUDE.md for how these fit together.
    - 5c: VTOL gunship with an arcade flight model and autocannon; crashes; lag compensation
      for shots at vehicles.
    - 5d: a 400 m heightmap map loaded from a data file, shared by server and client.
+6. **Playable with friends** (in progress)
+   - ✅ Sound: synthesised effects (no asset files) for guns, explosions, hits, reloads, gadgets,
+     captures and rounds, with spatial audio and looping vehicle engines and jetpack.
+   - ✅ Start menu (callsign, server, team, class, volume, mouse sensitivity), remembered
+     settings, player names everywhere, bot callsigns, Tab scoreboard.
+   - Hosting: a public server with a real certificate, and the browser build on the web.
+   - Tuning from real play.

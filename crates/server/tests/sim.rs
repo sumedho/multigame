@@ -644,3 +644,23 @@ fn ground_vehicles_dont_wreck_themselves_on_walls() {
     assert!(sim.exists(buggy) && sim.hull(buggy) == shared::vehicle::BUGGY_MAX_HEALTH);
     assert!(sim.health(driver).is_alive());
 }
+
+#[test]
+fn players_and_bots_have_names() {
+    let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 3, ..default() });
+    let names: Vec<String> = sim
+        .world()
+        .query_filtered::<&PlayerName, With<game_server::bots::Bot>>()
+        .iter(sim.world())
+        .map(|n| n.0.clone())
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert!(names.iter().all(|n| n.ends_with("(bot)")), "{names:?}");
+    let mut unique = names.clone();
+    unique.dedup();
+    assert_eq!(unique.len(), 3, "bot names should differ: {names:?}");
+
+    // A player has a placeholder name until their client sends one.
+    let p = sim.spawn_player(OPEN_());
+    assert!(sim.get::<PlayerName>(p).0.starts_with("Player-"));
+}

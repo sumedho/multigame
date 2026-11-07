@@ -5,14 +5,57 @@ use core::net::{Ipv4Addr, SocketAddr};
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
 use lightyear::prelude::client::*;
+use lightyear::connection::client::Connected;
 use lightyear::prelude::*;
 
 pub struct NetPlugin;
 
 impl Plugin for NetPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, connect);
+        // Connect when leaving the menu (straight away when there's no menu).
+        app.add_systems(OnEnter(crate::GameState::Playing), connect).add_systems(Update, send_name);
     }
+}
+
+/// A server address given explicitly: on the command line, or `server=` in the page URL.
+#[cfg(not(target_family = "wasm"))]
+pub fn explicit_server(args: &crate::Args) -> Option<SocketAddr> {
+    args.server
+}
+
+#[cfg(target_family = "wasm")]
+pub fn explicit_server(args: &crate::Args) -> Option<SocketAddr> {
+    args.server.or_else(|| url_param("server").and_then(|s| s.parse().ok()))
+}
+
+/// Where to connect when nothing says otherwise: the host that served the page (browser), or
+/// this machine.
+pub fn fallback_server() -> SocketAddr {
+    let local = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), shared::SERVER_PORT);
+    #[cfg(target_family = "wasm")]
+    {
+        // Only works for an IP literal, since there's no DNS lookup here.
+        let host = web_sys::window().and_then(|w| w.location().hostname().ok());
+        let ip = match host.as_deref() {
+            Some("localhost") | None => None,
+            Some(h) => h.parse().ok(),
+        };
+        if let Some(ip) = ip {
+            return SocketAddr::new(ip, shared::SERVER_PORT);
+        }
+    }
+    local
+}
+
+/// Reads `key` from the page URL's `#key=value&...`.
+#[cfg(target_family = "wasm")]
+fn url_param(key: &str) -> Option<String> {
+    let hash = web_sys::window()?.location().hash().ok()?;
+    hash.trim_start_matches('#')
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.to_string())
 }
 
 /// Where to connect and how to authenticate the server's certificate.
@@ -23,39 +66,36 @@ struct ConnectTarget {
     certificate_digest: String,
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn connect_target(args: &crate::Args) -> ConnectTarget {
-    let server_addr = args.server.unwrap_or(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), shared::SERVER_PORT));
-    ConnectTarget { server_addr, certificate_digest: String::new() }
+    let server_addr = explicit_server(args).unwrap_or_else(fallback_server);
+    #[cfg(target_family = "wasm")]
+    let certificate_digest = {
+        let digest = url_param("digest").unwrap_or_default();
+        if digest.is_empty() {
+            error!("No #digest=... in the URL; the browser will reject the server's self-signed certificate");
+        }
+        digest
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let certificate_digest = String::new();
+    ConnectTarget { server_addr, certificate_digest }
 }
 
-/// Reads `#digest=HEX&server=host:port` from the page URL.
-#[cfg(target_family = "wasm")]
-fn connect_target(_args: &crate::Args) -> ConnectTarget {
-    let location = web_sys::window().expect("no window").location();
-    let hash = location.hash().unwrap_or_default();
-    let param = |key: &str| {
-        hash.trim_start_matches('#')
-            .split('&')
-            .filter_map(|kv| kv.split_once('='))
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.to_string())
+/// Tell the server our name once we're in.
+fn send_name(
+    args: Res<crate::Args>,
+    joined: Query<(), Added<crate::player::LocalPlayer>>,
+    mut senders: Query<&mut MessageSender<shared::protocol::SetName>, (With<Client>, With<Connected>)>,
+) {
+    let Some(name) = args.name.clone() else {
+        return;
     };
-    let certificate_digest = param("digest").unwrap_or_default();
-    if certificate_digest.is_empty() {
-        error!("No #digest=... in the URL; the browser will reject the server's self-signed certificate");
+    if joined.is_empty() {
+        return;
     }
-    let server_addr = param("server")
-        .and_then(|s| s.parse().ok())
-        .or_else(|| {
-            // Default to the host that served the page. Only works for an IP literal, since
-            // there's no DNS lookup here.
-            let host = location.hostname().ok()?;
-            let ip = if host == "localhost" { Ipv4Addr::LOCALHOST.into() } else { host.parse().ok()? };
-            Some(SocketAddr::new(ip, shared::SERVER_PORT))
-        })
-        .unwrap_or(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), shared::SERVER_PORT));
-    ConnectTarget { server_addr, certificate_digest }
+    for mut sender in &mut senders {
+        sender.send::<shared::protocol::ReliableChannel>(shared::protocol::SetName(name.clone()));
+    }
 }
 
 fn connect(args: Res<crate::Args>, mut commands: Commands) -> Result {

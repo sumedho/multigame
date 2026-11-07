@@ -182,10 +182,12 @@ fn spawn_local_tracers(
     local: Query<&PlayerId, With<LocalPlayer>>,
     assets: Res<CombatAssets>,
     mut recoil: ResMut<Recoil>,
+    mut sfx: MessageWriter<crate::sound::PlaySfx>,
     mut commands: Commands,
 ) {
     let me = local.single().ok().map(|id| id.0);
     for shot in shots.0.drain(..) {
+        sfx.write(crate::sound::PlaySfx::local(crate::sound::Sfx::shot(shot.kind)).volume(0.45));
         // The true path starts at the eye; draw it starting at the gun barrel instead. (Vehicle
         // guns' shots already start at their barrel.)
         let offset = match shot.kind {
@@ -200,10 +202,12 @@ fn spawn_local_tracers(
 fn spawn_remote_tracers(
     mut receivers: Query<&mut MessageReceiver<ShotFired>, With<Client>>,
     assets: Res<CombatAssets>,
+    mut sfx: MessageWriter<crate::sound::PlaySfx>,
     mut commands: Commands,
 ) {
     for mut receiver in &mut receivers {
         for shot in receiver.receive() {
+            sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::shot(shot.kind), shot.origin));
             // Start at roughly where their gun would be (right of and below the eye).
             let dir = shot.velocity.normalize_or(Vec3::NEG_Z);
             let right = dir.cross(Vec3::Y).normalize_or(Vec3::X);

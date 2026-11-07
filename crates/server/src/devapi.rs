@@ -135,6 +135,7 @@ fn state(world: &mut World) -> Value {
     let mut q = world.query::<(
         Entity,
         &PlayerId,
+        &PlayerName,
         &Position,
         &Velocity,
         &Look,
@@ -148,10 +149,11 @@ fn state(world: &mut World) -> Value {
         Has<crate::bots::Bot>,
         Option<&ScriptedInput>,
     )>();
-    for (e, id, pos, vel, look, health, weapon, score, team, class, gadget, seated, bot, scripted) in q.iter(world) {
+    for (e, id, name, pos, vel, look, health, weapon, score, team, class, gadget, seated, bot, scripted) in q.iter(world) {
         players.push(json!({
             "id": e.to_bits(),
             "peer": peer_name(id.0),
+            "name": name.0,
             "team": team.name(),
             "class": class.name(),
             "gadget": {"charges": gadget.charges, "fuel": gadget.fuel},

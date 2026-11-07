@@ -81,7 +81,7 @@ pub fn spawn_bot(world: &mut World, spawn: Option<Vec3>) -> Entity {
             Replicate::to_clients(NetworkTarget::All),
             InterpolationTarget::to_clients(NetworkTarget::All),
         ))
-        .insert(Name::new(format!("Bot {index}")))
+        .insert((Name::new(format!("Bot {index}")), PlayerName(crate::names::bot_name(index))))
         .id();
     let tick = world.resource::<LocalTimeline>().tick();
     world

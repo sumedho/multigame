@@ -2,6 +2,7 @@
 //! being shot from, and the death screen.
 
 use crate::player::{FpsCamera, LocalPlayer, is_mouse_captured};
+use crate::sound::{PlaySfx, Sfx};
 use avian3d::prelude as av;
 use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
@@ -17,7 +18,7 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HudState>()
-            .add_systems(Startup, spawn_hud)
+            .add_systems(OnEnter(crate::GameState::Playing), spawn_hud)
             .add_systems(
                 Update,
                 (
@@ -35,6 +36,7 @@ impl Plugin for HudPlugin {
                         update_capture_text,
                         update_round_text,
                         update_gadget_text,
+                        update_scoreboard,
                     ),
                 )
                     .chain(),
@@ -42,9 +44,9 @@ impl Plugin for HudPlugin {
     }
 }
 
-/// A short, readable name for a player.
-pub fn callsign(peer: PeerId) -> String {
-    format!("Unit-{:04X}", peer.to_bits() & 0xFFFF)
+/// Name for a player we know nothing more about (e.g. they've left).
+fn unknown_name(peer: PeerId) -> String {
+    format!("Player-{:04X}", peer.to_bits() & 0xFFFF)
 }
 
 #[derive(Resource, Default)]
@@ -56,7 +58,8 @@ struct HudState {
     /// Red screen flash when you take damage, 0..1.
     damage_flash: f32,
     kill_feed: Vec<FeedEntry>,
-    last_killer: Option<PeerId>,
+    /// Who killed you last (None if nobody else did, e.g. a crash).
+    last_killer: Option<String>,
 }
 
 #[derive(Component)]
@@ -138,6 +141,32 @@ fn font(size: f32) -> TextFont {
 }
 
 fn spawn_hud(mut commands: Commands) {
+    // Scoreboard (hold Tab): one column per team.
+    commands
+        .spawn((
+            Scoreboard,
+            Node {
+                position_type: PositionType::Absolute,
+                top: percent(14),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            Visibility::Hidden,
+            GlobalZIndex(50),
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Node { column_gap: px(28), padding: UiRect::all(px(18)), border_radius: BorderRadius::all(px(8)), ..default() },
+                BackgroundColor(Color::srgba(0.03, 0.05, 0.08, 0.95)),
+            ))
+            .with_children(|board| {
+                for team in [Team::Cobalt, Team::Ember] {
+                    board.spawn((ScoreColumn(team), Text::new(""), font(15.0), TextColor(team.color())));
+                }
+            });
+        });
+
     // Full-screen red tint for damage and death. Spawned first so it's drawn underneath the rest.
     commands.spawn((
         DamageFlash,
@@ -311,12 +340,18 @@ fn receive_combat_messages(
     mut damaged: Query<&mut MessageReceiver<Damaged>, With<Client>>,
     mut feed: Query<&mut MessageReceiver<KillFeed>, With<Client>>,
     local: Query<&PlayerId, With<LocalPlayer>>,
-    teams: Query<(&PlayerId, &Team)>,
+    teams: Query<(&PlayerId, &Team, Option<&PlayerName>)>,
     mut hud: ResMut<HudState>,
+    mut sfx: MessageWriter<PlaySfx>,
     mut commands: Commands,
 ) {
     for mut r in &mut hits {
         for hit in r.receive() {
+            sfx.write(if hit.kill {
+                PlaySfx::local(Sfx::Kill)
+            } else {
+                PlaySfx::local(Sfx::Hit).speed(if hit.headshot { 1.4 } else { 1.0 })
+            });
             hud.hitmarker = HITMARKER_SECS;
             hud.hitmarker_kill = hit.kill;
             hud.hitmarker_headshot = hit.headshot;
@@ -325,6 +360,7 @@ fn receive_combat_messages(
     for mut r in &mut damaged {
         for d in r.receive() {
             hud.damage_flash = 1.0;
+            sfx.write(PlaySfx::local(Sfx::Hurt).volume(0.8));
             commands.spawn((
                 DamageIndicator { from: d.from, life: INDICATOR_SECS },
                 Node {
@@ -346,8 +382,10 @@ fn receive_combat_messages(
     for mut r in &mut feed {
         for k in r.receive() {
             let name = |p: PeerId| {
-                let team = teams.iter().find(|(id, _)| id.0 == p).map(|(_, t)| *t);
-                (if Some(p) == me { "You".to_string() } else { callsign(p) }, team)
+                let found = teams.iter().find(|(id, ..)| id.0 == p);
+                let team = found.map(|(_, t, _)| *t);
+                let name = found.and_then(|(.., n)| n).map_or_else(|| unknown_name(p), |n| n.0.clone());
+                (if Some(p) == me { "You".to_string() } else { name }, team)
             };
             let how = match k.cause {
                 KillCause::Plasma => "[plasma]",
@@ -362,7 +400,7 @@ fn receive_combat_messages(
             };
             hud.kill_feed.push(FeedEntry { killer: name(k.killer), how, victim: name(k.victim), ttl: KILL_FEED_SECS });
             if Some(k.victim) == me {
-                hud.last_killer = Some(k.killer);
+                hud.last_killer = (k.killer != k.victim).then(|| name(k.killer).0);
             }
         }
     }
@@ -598,7 +636,7 @@ fn update_death_screen(
         return;
     }
     **screen = Visibility::Inherited;
-    let by = hud.last_killer.map(|k| format!(" by {}", callsign(k))).unwrap_or_default();
+    let by = hud.last_killer.as_ref().map(|k| format!(" by {k}")).unwrap_or_default();
     let secs = health.respawn_in as f32 / shared::FIXED_TIMESTEP_HZ as f32;
     // The points you can spawn at, with the one you'll get in [brackets].
     let mut owned: Vec<(u8, char)> = cps
@@ -710,4 +748,67 @@ fn update_gadget_text(
         _ => String::new(),
     };
     text.0 = format!("{}  |  {status}{next}", class.name().to_uppercase());
+}
+
+#[derive(Component)]
+struct Scoreboard;
+
+/// One team's column on the scoreboard: a header, then a line per player (as text spans).
+#[derive(Component)]
+struct ScoreColumn(Team);
+
+const SCOREBOARD_REFRESH_SECS: f32 = 0.25;
+
+fn update_scoreboard(
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut board: Single<&mut Visibility, With<Scoreboard>>,
+    players: Query<(&Team, &Score, &Health, Option<&PlayerName>, Option<&Class>, Has<LocalPlayer>), With<PlayerId>>,
+    matches: Query<&MatchState>,
+    mut columns: Query<(Entity, &ScoreColumn, &mut Text)>,
+    mut since_refresh: Local<f32>,
+    mut commands: Commands,
+) {
+    if !keys.pressed(KeyCode::Tab) {
+        board.set_if_neq(Visibility::Hidden);
+        *since_refresh = SCOREBOARD_REFRESH_SECS;
+        return;
+    }
+    board.set_if_neq(Visibility::Inherited);
+    *since_refresh += time.delta_secs();
+    if *since_refresh < SCOREBOARD_REFRESH_SECS {
+        return;
+    }
+    *since_refresh = 0.0;
+    let tickets = matches.single().map(|m| m.tickets).unwrap_or_default();
+    for (column, ScoreColumn(team), mut header) in &mut columns {
+        let mut rows: Vec<_> = players.iter().filter(|(t, ..)| *t == team).collect();
+        // Most kills first, then fewest deaths.
+        rows.sort_by_key(|(_, score, ..)| (core::cmp::Reverse(score.kills), score.deaths));
+        header.0 = format!(
+            "{:<16} {:>4} tickets\n\n{:<17}{:<10}{:>3} {:>3}\n",
+            team.name().to_uppercase(),
+            tickets[team.index()],
+            "NAME",
+            "CLASS",
+            "K",
+            "D"
+        );
+        commands.entity(column).despawn_related::<Children>();
+        commands.entity(column).with_children(|spans| {
+            for (_, score, health, name, class, me) in rows {
+                let name = name.map_or("?", |n| n.0.as_str());
+                let class = class.map_or("", |c| c.name());
+                let line = format!("{name:<17}{class:<10}{:>3} {:>3}\n", score.kills, score.deaths);
+                let color = if me {
+                    ACCENT
+                } else if health.is_alive() {
+                    Color::WHITE
+                } else {
+                    Color::srgb(0.5, 0.5, 0.5)
+                };
+                spans.spawn((TextSpan::new(line), font(15.0), TextColor(color)));
+            }
+        });
+    }
 }

@@ -14,6 +14,7 @@ pub mod conquest;
 pub mod devapi;
 pub mod events;
 pub mod gadgets;
+pub mod names;
 pub mod sim;
 pub mod vehicles;
 
@@ -39,6 +40,7 @@ impl Plugin for GamePlugin {
             gadgets::GadgetsPlugin,
             bots::BotsPlugin,
             vehicles::VehiclesPlugin,
+            names::NamesPlugin,
         ));
     }
 }
@@ -50,6 +52,7 @@ pub fn player_bundle(peer: PeerId, spawn: Vec3, team: shared::conquest::Team) ->
         PlayerId(peer),
         team,
         PlayerColor(team.player_color(peer.to_bits())),
+        PlayerName(names::default_name(peer)),
         Position(spawn),
         Velocity::default(),
         Look { yaw: shared::level::yaw_towards_center(spawn), pitch: 0.0 },

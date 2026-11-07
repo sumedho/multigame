@@ -15,6 +15,30 @@ pub struct PlayerId(pub PeerId);
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PlayerColor(pub Color);
 
+/// A player's display name: what the client asked for (see [`sanitize_name`]), or a bot's callsign.
+#[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct PlayerName(pub String);
+
+pub const MAX_NAME_LEN: usize = 16;
+
+/// Clean up a requested name: printable ASCII only (the HUD font has nothing else), runs of spaces
+/// collapsed, trimmed and cut to [`MAX_NAME_LEN`]. `None` if nothing is left.
+pub fn sanitize_name(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    for c in raw.chars() {
+        let c = if c.is_whitespace() { ' ' } else { c };
+        if !(c.is_ascii_graphic() || c == ' ') || (c == ' ' && (out.is_empty() || out.ends_with(' '))) {
+            continue;
+        }
+        if out.len() == MAX_NAME_LEN {
+            break;
+        }
+        out.push(c);
+    }
+    let out = out.trim_end().to_string();
+    (!out.is_empty()).then_some(out)
+}
+
 /// Feet position in world space.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, Reflect, Deref, DerefMut)]
 pub struct Position(pub Vec3);
@@ -163,6 +187,10 @@ pub struct Exploded {
     pub radius: f32,
 }
 
+/// Client -> server: call me this. Sent once connected; the server sanitises it and makes it unique.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SetName(pub String);
+
 /// Client -> server: put me on this team.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ChooseTeam(pub crate::conquest::Team);
@@ -238,9 +266,11 @@ impl Plugin for ProtocolPlugin {
         app.register_message::<KillFeed>().add_direction(NetworkDirection::ServerToClient);
         app.register_message::<Exploded>().add_direction(NetworkDirection::ServerToClient);
         app.register_message::<ChooseTeam>().add_direction(NetworkDirection::ClientToServer);
+        app.register_message::<SetName>().add_direction(NetworkDirection::ClientToServer);
 
         app.component::<PlayerId>().replicate();
         app.component::<PlayerColor>().replicate();
+        app.component::<PlayerName>().replicate();
 
         app.component::<Position>()
             .replicate()
@@ -269,5 +299,20 @@ impl Plugin for ProtocolPlugin {
         app.component::<crate::conquest::PointState>().replicate();
         app.component::<crate::conquest::MatchState>().replicate();
         // Avian's Position/Rotation/velocities are registered by LightyearAvianPlugin.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_cleaned_up() {
+        assert_eq!(sanitize_name("  Ace  "), Some("Ace".into()));
+        assert_eq!(sanitize_name("a   b\tc"), Some("a b c".into()));
+        assert_eq!(sanitize_name("Zoë\u{1F600}!"), Some("Zo!".into()));
+        assert_eq!(sanitize_name("abcdefghijklmnopqrstuvwxyz"), Some("abcdefghijklmnop".into()));
+        assert_eq!(sanitize_name("   \n "), None);
+        assert_eq!(sanitize_name(""), None);
     }
 }

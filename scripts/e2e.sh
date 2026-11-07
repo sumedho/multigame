@@ -6,6 +6,8 @@
 #   scripts/e2e.sh vehicle   # driver + gunner: get in, drive, shoot from the back, bail out
 #   scripts/e2e.sh destroy   # driver + attacker: shoot a buggy until it explodes and respawns
 #   scripts/e2e.sh heavy     # tank driver + gunship pilot: drive, fire, take off, fly
+#   scripts/e2e.sh menu      # start menu: type a name, deploy, connect; the server uses the name
+#                            # (a windowed client, kept hidden by screenshot mode)
 #   scripts/e2e.sh all
 #
 # Uses ports 5988 (game) and 5998 (dev API), so it doesn't clash with a server you're running.
@@ -41,6 +43,7 @@ run() { # mode
     vehicle) secs=45; server_args+=(--bots 2) ;;
     destroy) secs=50; server_args+=(--bots 2) ;;
     heavy)   secs=30; server_args+=(--bots 2) ;;
+    menu)    secs=10; server_args+=(--bots 1) ;;
     *) echo "unknown mode $mode"; return 2 ;;
   esac
   ./target/debug/server $server_args --exit-after $((secs + 10)) > $dir/server.log 2>&1 &
@@ -81,6 +84,9 @@ run() { # mode
       else
         $client --script gunner --team cobalt > $dir/client2.log 2>&1 &
       fi ;;
+    menu)
+      ./target/debug/client 127.0.0.1:$PORT --script menu --screenshot $dir/in-game.png --screenshot-after 7 \
+        --exit-after $secs > $dir/client1.log 2>&1 & ;;
     heavy)
       $client --script tank --team cobalt > $dir/client1.log 2>&1 &
       $client --script pilot --team cobalt > $dir/client2.log 2>&1 &
@@ -115,6 +121,9 @@ run() { # mode
       check "driver killed in the explosion" $(count '.type=="player_killed" and .cause=="Explosion"') ge 1
       # 8 vehicles at the start, plus the respawned buggy.
       check "buggy respawned" $(count '.type=="vehicle_spawned"') ge 9 ;;
+    menu)
+      check "name set from the menu" $(count '.type=="name_set" and .name=="Test Pilot"') eq 1
+      check "joined" $(count '.type=="player_joined"') eq 1 ;;
     heavy)
       check "got into tank and gunship" $(count '.type=="entered_vehicle" and .seat=="Driver"') ge 2
       # How far the Cobalt gunship climbed (cm), and how far the Cobalt tank travelled (cm).
@@ -133,7 +142,7 @@ run() { # mode
 
 if [ "${1:-all}" = all ]; then
   rc=0
-  for m in hits vehicle destroy heavy; do run $m || rc=1; done
+  for m in hits vehicle destroy heavy menu; do run $m || rc=1; done
   exit $rc
 fi
 run $1

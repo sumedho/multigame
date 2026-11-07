@@ -43,7 +43,7 @@ pub struct PlayerViewPlugin;
 impl Plugin for PlayerViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_camera)
-            .add_systems(Update, (grab_cursor, mouse_look, zoom))
+            .add_systems(Update, (grab_cursor, mouse_look, zoom).run_if(in_state(crate::GameState::Playing)))
             .add_systems(
                 PostUpdate,
                 (follow_local_player, place_remote_players)
@@ -185,12 +185,13 @@ fn grab_cursor(
 fn mouse_look(
     motion: Res<AccumulatedMouseMotion>,
     cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+    settings: Res<crate::settings::Settings>,
     mut look: ResMut<LocalLook>,
 ) {
     if !is_mouse_captured(&cursor) {
         return;
     }
-    let d = motion.delta * MOUSE_SENSITIVITY;
+    let d = motion.delta * MOUSE_SENSITIVITY * settings.sensitivity;
     look.0.yaw = (look.0.yaw - d.x).rem_euclid(core::f32::consts::TAU);
     look.0.pitch = (look.0.pitch - d.y).clamp(-1.54, 1.54);
 }

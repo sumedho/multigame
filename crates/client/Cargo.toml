@@ -15,7 +15,16 @@ bevy = { workspace = true, features = [
   "ui_bevy_render",
   "webgpu",
   "tonemapping_luts",
+  # Menu: text inputs (with clipboard), clickable UI.
+  "bevy_ui_widgets",
+  "ui_picking",
+  "bevy_clipboard",
+  # Sound effects are synthesised at startup and played as in-memory WAVs.
+  "bevy_audio",
+  "wav",
 ] }
+serde = { workspace = true }
+serde_json = "1"
 lightyear = { workspace = true, features = ["client"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
@@ -27,5 +36,5 @@ clap = { version = "4", features = ["derive"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 bevy = { workspace = true, features = ["web"] }
-web-sys = { version = "0.3", features = ["Window", "Location"] }
+web-sys = { version = "0.3", features = ["Window", "Location", "Storage"] }
 console_error_panic_hook = "0.1"

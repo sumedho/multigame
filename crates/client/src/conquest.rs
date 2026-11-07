@@ -19,7 +19,7 @@ impl Plugin for ConquestPlugin {
             .and_then(|c| shared::classes::Class::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(c)));
         app.init_resource::<SpawnChoice>()
             .insert_resource(ClassChoice(initial_class))
-            .add_systems(Update, (pick_spawn, pick_class, request_team));
+            .add_systems(Update, (pick_spawn, pick_class, request_team).run_if(in_state(crate::GameState::Playing)));
     }
 }
 

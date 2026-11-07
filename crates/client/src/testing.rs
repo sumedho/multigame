@@ -30,6 +30,11 @@ impl Plugin for TestingPlugin {
             return;
         };
         warn!("--script {role}: this client plays a scripted test");
+        if role == "menu" {
+            // Fill in the start menu and deploy, like a player would.
+            app.add_systems(Update, crate::menu::test_fill_and_deploy.run_if(in_state(crate::GameState::Menu)));
+            return;
+        }
         if role == "autofire" {
             app.add_systems(
                 FixedPreUpdate,
@@ -38,7 +43,7 @@ impl Plugin for TestingPlugin {
             return;
         }
         if !["driver", "gunner", "attacker", "tank", "pilot"].contains(&role.as_str()) {
-            panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot or autofire)");
+            panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot, autofire or menu)");
         }
         let kind = match role.as_str() {
             "tank" => Some(Vehicle::Tank),

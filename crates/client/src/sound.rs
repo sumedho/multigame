@@ -1,0 +1,615 @@
+//! Sound effects. Every sound is synthesised at startup (no asset files): short procedural
+//! waveforms, encoded as in-memory WAVs and played with Bevy's audio. Windowed clients only.
+//!
+//! Other code asks for a sound by writing a [`PlaySfx`] message. Sounds at a position in the world
+//! are spatial (panned, and quieter with distance); sounds about you (your own gun, hit markers,
+//! the UI) aren't. This module also watches the game state for a few sounds of its own: reloading,
+//! gadgets, capturing points, the end of a round, and looping engine and jetpack sounds.
+
+use crate::player::{FpsCamera, LocalPlayer};
+use avian3d::prelude as av;
+use bevy::audio::{AudioSinkPlayback, SpatialScale, Volume};
+use bevy::prelude::*;
+use core::f32::consts::TAU;
+use shared::classes::{Class, Gadget};
+use shared::conquest::{MatchState, PointState, Team};
+use shared::protocol::Weapon;
+use shared::vehicle::{Seat, Seated, Vehicle};
+use shared::weapon::ShotKind;
+use std::sync::Arc;
+
+pub struct SoundPlugin;
+
+impl Plugin for SoundPlugin {
+    fn build(&self, app: &mut App) {
+        // Start at the saved volume; silent when taking screenshots (agents run those, and nobody
+        // wants a burst of gunfire from a hidden window).
+        let screenshot = app.world().get_resource::<crate::Args>().is_some_and(|a| a.screenshot.is_some());
+        let volume = app.world().get_resource::<crate::settings::Settings>().map_or(0.8, |s| s.volume);
+        app.insert_resource(bevy::audio::GlobalVolume::new(Volume::Linear(if screenshot { 0.0 } else { volume })));
+        app.add_message::<PlaySfx>()
+            .add_systems(Startup, synthesise)
+            .add_observer(add_listener)
+            .add_observer(add_engine)
+            .add_systems(
+                Update,
+                (
+                    (reload_and_gadget_sounds, capture_sounds, round_sounds, engines, jetpack),
+                    play_sounds,
+                )
+                    .chain(),
+            );
+    }
+}
+
+/// Every sound effect.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sfx {
+    Rifle,
+    Carbine,
+    Marksman,
+    Autocannon,
+    Cannon,
+    Explosion,
+    Hit,
+    Kill,
+    Hurt,
+    Reload,
+    Gadget,
+    CaptureWon,
+    CaptureLost,
+    RoundWon,
+    RoundLost,
+    Click,
+    HoverEngine,
+    TankEngine,
+    GunshipEngine,
+    Jetpack,
+}
+
+impl Sfx {
+    const ALL: [Sfx; 20] = [
+        Sfx::Rifle,
+        Sfx::Carbine,
+        Sfx::Marksman,
+        Sfx::Autocannon,
+        Sfx::Cannon,
+        Sfx::Explosion,
+        Sfx::Hit,
+        Sfx::Kill,
+        Sfx::Hurt,
+        Sfx::Reload,
+        Sfx::Gadget,
+        Sfx::CaptureWon,
+        Sfx::CaptureLost,
+        Sfx::RoundWon,
+        Sfx::RoundLost,
+        Sfx::Click,
+        Sfx::HoverEngine,
+        Sfx::TankEngine,
+        Sfx::GunshipEngine,
+        Sfx::Jetpack,
+    ];
+
+    pub fn shot(kind: ShotKind) -> Sfx {
+        match kind {
+            ShotKind::Rifle => Sfx::Rifle,
+            ShotKind::Carbine => Sfx::Carbine,
+            ShotKind::Marksman => Sfx::Marksman,
+            ShotKind::Autocannon => Sfx::Autocannon,
+            ShotKind::Shell => Sfx::Cannon,
+        }
+    }
+
+    /// Distance (m) within which a spatial sound plays at full volume. Beyond it, the volume falls
+    /// with the square of the distance (that's how Bevy's spatial audio works), so loud things get
+    /// a bigger radius to carry across the map.
+    fn range(self) -> f32 {
+        match self {
+            Sfx::Explosion | Sfx::Cannon => 30.0,
+            Sfx::Marksman | Sfx::Autocannon => 18.0,
+            Sfx::Rifle | Sfx::Carbine => 10.0,
+            Sfx::GunshipEngine => 14.0,
+            Sfx::TankEngine | Sfx::HoverEngine => 8.0,
+            _ => 6.0,
+        }
+    }
+
+    /// Gunfire from other players is the most common sound; it's dropped first when too many
+    /// sounds are playing.
+    fn droppable(self) -> bool {
+        matches!(self, Sfx::Rifle | Sfx::Carbine | Sfx::Autocannon)
+    }
+}
+
+/// Play a sound. `at: None` means "about you" (not spatial).
+#[derive(Message, Clone, Copy, Debug)]
+pub struct PlaySfx {
+    pub sfx: Sfx,
+    pub at: Option<Vec3>,
+    pub volume: f32,
+    /// Playback speed, which also shifts the pitch.
+    pub speed: f32,
+}
+
+impl PlaySfx {
+    pub fn local(sfx: Sfx) -> Self {
+        Self { sfx, at: None, volume: 1.0, speed: 1.0 }
+    }
+
+    pub fn at(sfx: Sfx, pos: Vec3) -> Self {
+        Self { sfx, at: Some(pos), volume: 1.0, speed: 1.0 }
+    }
+
+    pub fn volume(mut self, volume: f32) -> Self {
+        self.volume = volume;
+        self
+    }
+
+    pub fn speed(mut self, speed: f32) -> Self {
+        self.speed = speed;
+        self
+    }
+}
+
+#[derive(Resource)]
+pub struct Sounds(Vec<Handle<AudioSource>>);
+
+impl Sounds {
+    fn get(&self, sfx: Sfx) -> Handle<AudioSource> {
+        self.0[Sfx::ALL.iter().position(|s| *s == sfx).unwrap()].clone()
+    }
+}
+
+/// A one-shot sound that's playing (despawns itself when done).
+#[derive(Component)]
+struct OneShot;
+
+const MAX_ONE_SHOTS: usize = 32;
+
+fn play_sounds(
+    mut requests: MessageReader<PlaySfx>,
+    sounds: Option<Res<Sounds>>,
+    playing: Query<(), With<OneShot>>,
+    mut commands: Commands,
+) {
+    let Some(sounds) = sounds else {
+        requests.clear();
+        return;
+    };
+    let mut count = playing.iter().count();
+    for req in requests.read() {
+        if count >= MAX_ONE_SHOTS && req.sfx.droppable() {
+            continue;
+        }
+        count += 1;
+        let settings = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(req.volume)).with_speed(req.speed);
+        let player = (OneShot, AudioPlayer(sounds.get(req.sfx)));
+        match req.at {
+            Some(pos) => commands.spawn((
+                player,
+                settings.with_spatial(true).with_spatial_scale(SpatialScale::new(1.0 / req.sfx.range())),
+                Transform::from_translation(pos),
+            )),
+            None => commands.spawn((player, settings)),
+        };
+    }
+}
+
+/// The camera is the listener for spatial sounds.
+fn add_listener(trigger: On<Add<FpsCamera>>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(SpatialListener::new(0.3));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sounds driven by game state
+// ---------------------------------------------------------------------------------------------
+
+/// Reload whine when your weapon starts reloading; a blip when you throw a grenade or plant a mine.
+fn reload_and_gadget_sounds(
+    local: Query<(&Weapon, &Gadget), With<LocalPlayer>>,
+    mut last: Local<Option<(bool, u8)>>,
+    mut out: MessageWriter<PlaySfx>,
+) {
+    let Ok((weapon, gadget)) = local.single() else {
+        *last = None;
+        return;
+    };
+    let now = (weapon.is_reloading(), gadget.charges);
+    if let Some((was_reloading, charges)) = *last {
+        if now.0 && !was_reloading {
+            out.write(PlaySfx::local(Sfx::Reload).volume(0.6));
+        }
+        if now.1 < charges {
+            out.write(PlaySfx::local(Sfx::Gadget).volume(0.7));
+        }
+    }
+    *last = Some(now);
+}
+
+/// A chime when your team takes a point, and a lower one when you lose one.
+fn capture_sounds(
+    points: Query<(Entity, &PointState)>,
+    local: Query<&Team, With<LocalPlayer>>,
+    mut owners: Local<Vec<(Entity, Option<Team>)>>,
+    mut out: MessageWriter<PlaySfx>,
+) {
+    let Ok(me) = local.single() else {
+        return;
+    };
+    for (entity, state) in &points {
+        match owners.iter_mut().find(|(e, _)| *e == entity) {
+            Some((_, owner)) if *owner != state.owner => {
+                if state.owner == Some(*me) {
+                    out.write(PlaySfx::local(Sfx::CaptureWon).volume(0.5));
+                } else if *owner == Some(*me) {
+                    out.write(PlaySfx::local(Sfx::CaptureLost).volume(0.5));
+                }
+                *owner = state.owner;
+            }
+            Some(_) => {}
+            None => owners.push((entity, state.owner)),
+        }
+    }
+}
+
+fn round_sounds(
+    state: Query<&MatchState>,
+    local: Query<&Team, With<LocalPlayer>>,
+    mut last: Local<Option<Option<Team>>>,
+    mut out: MessageWriter<PlaySfx>,
+) {
+    let (Ok(state), Ok(me)) = (state.single(), local.single()) else {
+        return;
+    };
+    if let Some(prev) = *last
+        && prev.is_none()
+        && let Some(winner) = state.winner
+    {
+        out.write(PlaySfx::local(if winner == *me { Sfx::RoundWon } else { Sfx::RoundLost }).volume(0.6));
+    }
+    *last = Some(state.winner);
+}
+
+/// The looping engine sound attached to a vehicle.
+#[derive(Component)]
+struct Engine;
+
+fn add_engine(trigger: On<Add<Vehicle>>, kinds: Query<&Vehicle>, sounds: Option<Res<Sounds>>, mut commands: Commands) {
+    let (Ok(kind), Some(sounds)) = (kinds.get(trigger.entity), sounds) else {
+        return;
+    };
+    let sfx = match kind {
+        Vehicle::Buggy => Sfx::HoverEngine,
+        Vehicle::Tank => Sfx::TankEngine,
+        Vehicle::Gunship => Sfx::GunshipEngine,
+    };
+    commands.spawn((
+        Engine,
+        ChildOf(trigger.entity),
+        AudioPlayer(sounds.get(sfx)),
+        PlaybackSettings::LOOP
+            .with_volume(Volume::SILENT)
+            .with_spatial(true)
+            .with_spatial_scale(SpatialScale::new(1.0 / sfx.range())),
+        Transform::default(),
+    ));
+}
+
+/// Engines idle when someone's aboard and rev with speed; silent when empty.
+fn engines(
+    vehicles: Query<(Entity, &av::LinearVelocity, &Children), With<Vehicle>>,
+    seated: Query<&Seated>,
+    mut sinks: Query<&mut SpatialAudioSink, With<Engine>>,
+) {
+    for (vehicle, velocity, children) in &vehicles {
+        let crewed = seated.iter().any(|s| s.vehicle == vehicle && s.seat == Seat::Driver);
+        let speed = velocity.0.length();
+        for child in children.iter() {
+            if let Ok(mut sink) = sinks.get_mut(child) {
+                let (volume, pitch) =
+                    if crewed { (0.35 + (speed / 30.0).min(1.0) * 0.4, 0.8 + (speed / 30.0).min(1.0) * 0.6) } else { (0.0, 0.8) };
+                sink.set_volume(Volume::Linear(volume));
+                sink.set_speed(pitch);
+            }
+        }
+    }
+}
+
+/// Your jetpack, while it's burning fuel.
+fn jetpack(
+    local: Query<(&Class, &Gadget), With<LocalPlayer>>,
+    sounds: Option<Res<Sounds>>,
+    mut sink: Query<(Entity, &mut AudioSink), With<JetpackSound>>,
+    mut last_fuel: Local<Option<u16>>,
+    mut commands: Commands,
+) {
+    let Some(sounds) = sounds else {
+        return;
+    };
+    let burning = match local.single() {
+        Ok((Class::Recon, gadget)) => {
+            let burning = last_fuel.is_some_and(|f| gadget.fuel < f);
+            *last_fuel = Some(gadget.fuel);
+            burning
+        }
+        _ => {
+            *last_fuel = None;
+            false
+        }
+    };
+    match sink.single_mut() {
+        Ok((_, mut s)) => s.set_volume(Volume::Linear(if burning { 0.45 } else { 0.0 })),
+        Err(_) => {
+            commands.spawn((
+                JetpackSound,
+                AudioPlayer(sounds.get(Sfx::Jetpack)),
+                PlaybackSettings::LOOP.with_volume(Volume::SILENT),
+            ));
+        }
+    }
+}
+
+#[derive(Component)]
+struct JetpackSound;
+
+// ---------------------------------------------------------------------------------------------
+// Synthesis
+// ---------------------------------------------------------------------------------------------
+
+const RATE: u32 = 22_050;
+
+fn synthesise(mut sources: ResMut<Assets<AudioSource>>, mut commands: Commands) {
+    let handles = Sfx::ALL
+        .iter()
+        .map(|&sfx| sources.add(AudioSource { bytes: Arc::from(wav(&normalise(&make(sfx), peak(sfx)))) }))
+        .collect();
+    commands.insert_resource(Sounds(handles));
+}
+
+/// How loud each sound is relative to the others, before any per-play volume.
+fn peak(sfx: Sfx) -> f32 {
+    match sfx {
+        Sfx::Explosion | Sfx::Cannon => 0.95,
+        Sfx::Hit | Sfx::Click => 0.35,
+        Sfx::Kill => 0.45,
+        Sfx::HoverEngine | Sfx::TankEngine | Sfx::GunshipEngine | Sfx::Jetpack => 0.5,
+        _ => 0.7,
+    }
+}
+
+fn make(sfx: Sfx) -> Vec<f32> {
+    let mut s = Synth::new(sfx as u32 + 1);
+    match sfx {
+        // Plasma guns: a falling zap with a burst of noise at the start.
+        Sfx::Rifle => s.zap(0.16, 1500.0, 260.0, 0.5),
+        Sfx::Carbine => s.zap(0.12, 1900.0, 420.0, 0.4),
+        Sfx::Marksman => {
+            let mut a = s.zap(0.45, 2600.0, 140.0, 0.8);
+            mix(&mut a, &s.boom(0.5, 110.0, 50.0, 1800.0, 300.0, 0.0), 0.6);
+            a
+        }
+        Sfx::Autocannon => {
+            let mut a = s.boom(0.22, 140.0, 60.0, 2500.0, 500.0, 0.0);
+            mix(&mut a, &s.zap(0.08, 900.0, 300.0, 0.3), 0.4);
+            a
+        }
+        Sfx::Cannon => s.boom(1.1, 70.0, 32.0, 3500.0, 180.0, 0.3),
+        Sfx::Explosion => s.boom(1.7, 55.0, 28.0, 3000.0, 140.0, 1.0),
+        Sfx::Hit => s.notes(&[(2400.0, 0.0, 0.05)], 0.0),
+        Sfx::Kill => s.notes(&[(1250.0, 0.0, 0.09), (1870.0, 0.08, 0.16)], 0.0),
+        Sfx::Hurt => s.boom(0.22, 150.0, 60.0, 900.0, 200.0, 0.0),
+        Sfx::Reload => s.reload(),
+        Sfx::Gadget => s.notes(&[(880.0, 0.0, 0.06), (1320.0, 0.05, 0.08)], 0.2),
+        Sfx::CaptureWon => s.notes(&[(523.0, 0.0, 0.14), (659.0, 0.12, 0.14), (784.0, 0.24, 0.3)], 0.3),
+        Sfx::CaptureLost => s.notes(&[(392.0, 0.0, 0.14), (330.0, 0.12, 0.14), (262.0, 0.24, 0.3)], 0.3),
+        Sfx::RoundWon => s.notes(&[(523.0, 0.0, 0.18), (659.0, 0.16, 0.18), (784.0, 0.32, 0.18), (1047.0, 0.48, 0.6)], 0.3),
+        Sfx::RoundLost => s.notes(&[(392.0, 0.0, 0.2), (370.0, 0.2, 0.2), (349.0, 0.4, 0.2), (262.0, 0.6, 0.7)], 0.3),
+        Sfx::Click => s.notes(&[(1000.0, 0.0, 0.025)], 0.0),
+        Sfx::HoverEngine => s.engine(&[(60.0, 0.6), (120.0, 0.3), (181.0, 0.15)], 0.25, 600.0, 0.0),
+        Sfx::TankEngine => s.engine(&[(38.0, 0.7), (76.0, 0.4), (115.0, 0.2)], 0.35, 400.0, 6.0),
+        Sfx::GunshipEngine => s.engine(&[(90.0, 0.4), (600.0, 0.08)], 0.6, 1200.0, 12.0),
+        Sfx::Jetpack => s.engine(&[], 1.0, 2500.0, 9.0),
+    }
+}
+
+struct Synth {
+    rng: u32,
+}
+
+impl Synth {
+    fn new(seed: u32) -> Self {
+        Self { rng: seed.wrapping_mul(0x9E37_79B9) | 1 }
+    }
+
+    /// White noise in [-1, 1].
+    fn noise(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        (self.rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+
+    /// A pitch sweeping from `hi` to `lo`, slightly square, with a click of noise at the start.
+    fn zap(&mut self, secs: f32, hi: f32, lo: f32, noise: f32) -> Vec<f32> {
+        let n = len(secs);
+        let mut phase = 0.0;
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                let k = t / secs;
+                phase += hi * (lo / hi).powf(k) / RATE as f32;
+                let tone = (TAU * phase).sin() + 0.3 * (TAU * phase * 3.0).sin();
+                let click = self.noise() * (-t / 0.012).exp() * noise;
+                (tone * 0.8 + click) * (1.0 - k).powi(2) * (t / 0.002).min(1.0)
+            })
+            .collect()
+    }
+
+    /// A low thump with rumbling noise whose brightness falls away: shots, hits and explosions.
+    /// `crackle` adds random pops through the tail.
+    fn boom(&mut self, secs: f32, sub_hi: f32, sub_lo: f32, bright: f32, dull: f32, crackle: f32) -> Vec<f32> {
+        let n = len(secs);
+        let (mut phase, mut lp, mut lp2) = (0.0, 0.0, 0.0);
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                let k = t / secs;
+                phase += sub_hi * (sub_lo / sub_hi).powf(k) / RATE as f32;
+                let cutoff = bright * (dull / bright).powf(k.sqrt());
+                let a = 1.0 - (-TAU * cutoff / RATE as f32).exp();
+                lp += (self.noise() - lp) * a;
+                lp2 += (lp - lp2) * a;
+                let pop = if crackle > 0.0 && self.noise() > 1.0 - 0.004 * crackle * (1.0 - k) { self.noise() } else { 0.0 };
+                let env = (t / 0.003).min(1.0) * (-k * 4.0).exp();
+                ((TAU * phase).sin() * 0.9 + lp2 * 2.5 + pop * 0.6) * env
+            })
+            .collect()
+    }
+
+    /// Short tones `(frequency, start, duration)`, softly square (`buzz` adds odd harmonics).
+    fn notes(&mut self, notes: &[(f32, f32, f32)], buzz: f32) -> Vec<f32> {
+        let end = notes.iter().map(|(_, start, dur)| start + dur).fold(0.0, f32::max);
+        let mut out = vec![0.0; len(end + 0.02)];
+        for &(freq, start, dur) in notes {
+            let first = len(start);
+            for i in 0..len(dur) {
+                let t = i as f32 / RATE as f32;
+                let p = TAU * freq * t;
+                let wave = p.sin() + buzz * ((3.0 * p).sin() / 3.0 + (5.0 * p).sin() / 5.0);
+                let env = (t / 0.004).min(1.0) * (1.0 - t / dur).powi(2);
+                out[first + i] += wave * env;
+            }
+        }
+        out
+    }
+
+    /// A charging whine between two clicks.
+    fn reload(&mut self) -> Vec<f32> {
+        let secs = 0.55;
+        let mut out = vec![0.0; len(secs)];
+        for (i, v) in out.iter_mut().enumerate() {
+            let t = i as f32 / RATE as f32;
+            let click = |at: f32| if (at..at + 0.015).contains(&t) { (-(t - at) / 0.004).exp() } else { 0.0 };
+            let f = 350.0 + 900.0 * (t / secs);
+            let whine = (TAU * f * t).sin() * 0.25 * (t / secs) * (1.0 - t / secs) * 4.0;
+            *v = whine + (click(0.0) + click(0.42)) * self.noise();
+        }
+        out
+    }
+
+    /// A seamless one-second loop: harmonics `(frequency, level)` (integer cycles per loop, so
+    /// they line up), plus low-passed noise, optionally fluttering `flutter` times a second.
+    fn engine(&mut self, partials: &[(f32, f32)], noise: f32, cutoff: f32, flutter: f32) -> Vec<f32> {
+        let n = len(1.0);
+        let a = 1.0 - (-TAU * cutoff / RATE as f32).exp();
+        let mut lp = 0.0;
+        let mut raw: Vec<f32> = (0..n + n / 8)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                lp += (self.noise() - lp) * a;
+                let tone: f32 = partials
+                    .iter()
+                    // A sawtooth-ish shape (sine plus its second harmonic) sounds more like a motor.
+                    .map(|(f, level)| level * ((TAU * f * t).sin() + 0.4 * (TAU * 2.0 * f * t).sin()))
+                    .sum();
+                let flutter = if flutter > 0.0 { 0.6 + 0.4 * (TAU * flutter * t).sin() } else { 1.0 };
+                tone + lp * noise * 3.0 * flutter
+            })
+            .collect();
+        // Crossfade the extra tail into the start, so the noise doesn't click at the loop point.
+        let fade = n / 8;
+        for i in 0..fade {
+            let k = i as f32 / fade as f32;
+            raw[i] = raw[i] * k + raw[n + i] * (1.0 - k);
+        }
+        raw.truncate(n);
+        raw
+    }
+}
+
+fn len(secs: f32) -> usize {
+    (secs * RATE as f32) as usize
+}
+
+fn mix(into: &mut Vec<f32>, other: &[f32], level: f32) {
+    if into.len() < other.len() {
+        into.resize(other.len(), 0.0);
+    }
+    for (a, b) in into.iter_mut().zip(other) {
+        *a += b * level;
+    }
+}
+
+fn normalise(samples: &[f32], peak: f32) -> Vec<f32> {
+    let max = samples.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-6);
+    samples.iter().map(|s| s / max * peak).collect()
+}
+
+/// 16-bit mono PCM WAV.
+fn wav(samples: &[f32]) -> Vec<u8> {
+    let data_len = samples.len() as u32 * 2;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&RATE.to_le_bytes());
+    out.extend_from_slice(&(RATE * 2).to_le_bytes()); // bytes per second
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sound_is_audible_and_in_range() {
+        for sfx in Sfx::ALL {
+            let samples = normalise(&make(sfx), peak(sfx));
+            assert!(!samples.is_empty(), "{sfx:?} is empty");
+            assert!(samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0), "{sfx:?} clips or has NaNs");
+            let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+            assert!(rms > 0.02, "{sfx:?} is nearly silent (rms {rms})");
+        }
+    }
+
+    #[test]
+    fn engine_loops_are_seamless() {
+        for sfx in [Sfx::HoverEngine, Sfx::TankEngine, Sfx::GunshipEngine, Sfx::Jetpack] {
+            let s = normalise(&make(sfx), 1.0);
+            let jump = (s[s.len() - 1] - s[0]).abs();
+            let typical = s.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / s.len() as f32;
+            assert!(jump < typical * 8.0 + 0.05, "{sfx:?} clicks at the loop point ({jump} vs {typical})");
+        }
+    }
+
+    #[test]
+    fn bevy_can_decode_every_sound() {
+        use bevy::audio::{Decodable, Source};
+        for sfx in Sfx::ALL {
+            let samples = normalise(&make(sfx), peak(sfx));
+            let source = AudioSource { bytes: Arc::from(wav(&samples)) };
+            let decoder = source.decoder();
+            assert_eq!(decoder.sample_rate().get(), RATE, "{sfx:?}");
+            assert_eq!(decoder.count(), samples.len(), "{sfx:?} decoded to the wrong length");
+        }
+    }
+
+    #[test]
+    fn wav_header_is_valid() {
+        let w = wav(&[0.0, 0.5, -0.5]);
+        assert_eq!(&w[0..4], b"RIFF");
+        assert_eq!(w.len(), 44 + 6);
+        assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()), 6);
+    }
+}

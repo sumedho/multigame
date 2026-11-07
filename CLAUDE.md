@@ -17,9 +17,20 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   `vehicles.rs`, `conquest.rs`, `gadgets.rs`, `bots.rs`, `events.rs`,
   plus `sim.rs` test harness and `devapi.rs`) and the `server` binary (`main.rs`: networking, flags).
 - `crates/client`: simulation plugins (`net.rs`, `player::PlayerPlugin`, `vehicles::VehiclesPlugin`,
-  `testing.rs`) and presentation plugins (`world.rs`, `hud.rs`, `combat.rs`, `*ViewPlugin`). Headless
-  mode uses only the first group, so anything needing assets, meshes or a window must stay in a
-  view plugin.
+  `testing.rs`) and presentation plugins (`world.rs`, `hud.rs`, `combat.rs`, `sound.rs`, `menu.rs`,
+  `*ViewPlugin`). Headless mode uses only the first group, so anything needing assets, meshes,
+  audio or a window must stay in a view plugin. `settings.rs` is the player's saved settings.
+- **Client states**: `GameState::Menu` (start menu; not connected) then `Playing` (connects on
+  entering it; the HUD spawns then). `--headless`, `--script`, `--screenshot` and `--play` skip the
+  menu; `--menu` forces it; `--script menu` fills it in and deploys. Gameplay input systems run
+  only in `Playing`.
+- **Sound**: write a `sound::PlaySfx` message (`PlaySfx::at(Sfx::X, pos)` for spatial,
+  `PlaySfx::local` for "about you"). All sounds are synthesised in `sound.rs` (tests check they're
+  audible, don't clip, decode, and that loops are seamless). Screenshot mode is muted. Spatial
+  falloff is inverse-square beyond `Sfx::range()`.
+- **Names**: `PlayerName` is replicated; the client sends `SetName` once joined, and the server
+  (`names.rs`) sanitises it (`shared::protocol::sanitize_name`) and makes it unique. Bots get
+  callsigns like "Kestrel (bot)". Events still identify players by `peer` ("client:N"/"bot:N").
 
 ## Testing: pick the fastest that covers the change
 
@@ -28,7 +39,7 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
    game logic and physics, no network, one `sim.step()` = one 64 Hz tick, ~1s for the whole file.
    Use `Sim` for any gameplay rule: spawn players, `set_input`/`hold`/`interact`, `aim_at`, assert on
    components or `sim.events_where(...)`. Add a test here for every gameplay change.
-3. `scripts/e2e.sh [hits|vehicle|destroy|all]`: real server + headless scripted clients over the
+3. `scripts/e2e.sh [hits|vehicle|destroy|heavy|menu|all]`: real server + headless scripted clients over the
    network (~30-50s each, no windows, port 5988). Needed only for prediction, interpolation,
    lag compensation, timeline switching. Exits non-zero on failure; logs and `events.jsonl` in
    `target/e2e/<mode>/`.
@@ -55,11 +66,13 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Events**: `--events <file>` writes JSON lines (`{"seq","tick","type",...}`; types in
   `events.rs`). Prefer asserting on these (with `jq`) over grepping logs. Logs have no colour codes
   when not on a terminal.
-- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|autofire`
+- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|autofire|menu`
   and `--class <name>`, with or
   without `--headless`. `--team cobalt|ember` asks for a team (otherwise auto-balanced). The
   scripts' navigation is naive (straight lines, sidestep when stuck); the central tower and its
   stairs are the usual obstacle.
+- **Saved settings**: a real client saves to `~/.config/multigame/settings.json` on Deploy.
+  Scripted and headless runs never read or write it, so tests don't clobber the player's settings.
 - **Screenshots** (works from the agent shell): `scripts/shot.sh <out.png> <secs> [client args]`
   starts a server with bots and a client, saves a PNG and exits; then look at it with the Read
   tool. Stage a scene with `STAGE='source scripts/shot-lib.sh; ready; api ...'` (helpers: `me`,

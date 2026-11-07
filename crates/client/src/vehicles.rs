@@ -339,10 +339,17 @@ fn body_policy(
 fn spawn_explosions(
     mut receivers: Query<&mut MessageReceiver<Exploded>, With<Client>>,
     assets: Res<VehicleAssets>,
+    mut sfx: MessageWriter<crate::sound::PlaySfx>,
     mut commands: Commands,
 ) {
     for mut r in &mut receivers {
         for e in r.receive() {
+            // Smaller blasts (grenades, mines) sound a little higher and lighter.
+            sfx.write(
+                crate::sound::PlaySfx::at(crate::sound::Sfx::Explosion, e.at)
+                    .speed((7.0 / e.radius).clamp(0.85, 1.25))
+                    .volume((e.radius / 6.0).clamp(0.7, 1.3)),
+            );
             for (part, material) in
                 [(Part::Smoke, &assets.smoke), (Part::Fire, &assets.fire), (Part::Core, &assets.core)]
             {

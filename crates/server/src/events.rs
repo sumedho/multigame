@@ -26,6 +26,7 @@ pub enum GameEvent {
     PlayerLeft { peer: String },
     BotSpawned { peer: String, entity: u64, team: Team },
     TeamChanged { peer: String, team: Team },
+    NameSet { peer: String, name: String },
     EnteredVehicle { peer: String, vehicle: u64, seat: Seat },
     ExitedVehicle { peer: String, vehicle: u64 },
     PlayerHit { attacker: String, victim: String, damage: u16, cause: KillCause, hp_left: u16 },

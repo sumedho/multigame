@@ -7,6 +7,8 @@
 //! - `--script <driver|gunner|attacker|autofire>` (debug builds): play a scripted test.
 //! - `--screenshot out.png [--screenshot-after 5]`: save a screenshot after N seconds, then exit.
 //! - `--exit-after <secs>`.
+//! - `--play` skips the start menu (so do `--headless`, `--script` and `--screenshot`; `--menu`
+//!   forces it); `--name` sets your name.
 //!
 //! Browser: `trunk serve` from `crates/client`, then open the URL the server prints. It contains
 //! the server certificate digest, e.g. `http://localhost:8090/#digest=ABCD...`.
@@ -18,7 +20,10 @@ mod combat;
 mod conquest;
 mod hud;
 mod net;
+mod menu;
 mod player;
+mod settings;
+mod sound;
 #[cfg(all(debug_assertions, not(target_family = "wasm")))]
 mod testing;
 mod vehicles;
@@ -39,7 +44,8 @@ pub struct Args {
     /// Run without a window or rendering (for scripted test clients).
     #[cfg_attr(not(target_family = "wasm"), arg(long))]
     pub headless: bool,
-    /// Scripted test to play (debug builds): driver, gunner, attacker or autofire.
+    /// Scripted test to play (debug builds): driver, gunner, attacker, tank, pilot, autofire, or
+    /// menu (fills in the start menu and deploys).
     #[cfg_attr(not(target_family = "wasm"), arg(long))]
     pub script: Option<String>,
     /// Save a screenshot here (PNG), then exit.
@@ -57,6 +63,32 @@ pub struct Args {
     /// Class to (re)spawn as: assault, engineer, medic or recon.
     #[cfg_attr(not(target_family = "wasm"), arg(long))]
     pub class: Option<String>,
+    /// Your name.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub name: Option<String>,
+    /// Skip the start menu and join straight away.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub play: bool,
+    /// Show the start menu even with --screenshot or --script.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub menu: bool,
+}
+
+impl Args {
+    /// Whether to go straight into the game rather than showing the start menu.
+    fn skip_menu(&self) -> bool {
+        let menu_script = self.script.as_deref() == Some("menu");
+        !self.menu && !menu_script && (self.play || self.headless || self.script.is_some() || self.screenshot.is_some())
+    }
+}
+
+/// The start menu, then the game. There's no way back to the menu (yet): you're connected for the
+/// rest of the session.
+#[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GameState {
+    #[default]
+    Menu,
+    Playing,
 }
 
 fn parse_args() -> Args {
@@ -75,6 +107,9 @@ fn parse_args() -> Args {
             exit_after: None,
             team: None,
             class: None,
+            name: None,
+            play: false,
+            menu: false,
         }
     }
 }
@@ -82,9 +117,15 @@ fn parse_args() -> Args {
 fn main() {
     #[cfg(target_family = "wasm")]
     console_error_panic_hook::set_once();
-    let args = parse_args();
+    let mut args = parse_args();
+    // Test clients use their own settings, not the player's.
+    let settings = if args.headless || args.script.is_some() { settings::Settings::default() } else { settings::Settings::load() };
+    if args.skip_menu() && args.name.is_none() && !settings.name.is_empty() {
+        args.name = Some(settings.name.clone());
+    }
 
     let mut app = App::new();
+    app.insert_resource(settings);
     // First, so plugins can read it while building.
     app.insert_resource(args.clone());
     if args.headless {
@@ -105,6 +146,7 @@ fn main() {
     } else {
         add_window_plugins(&mut app, args.screenshot.is_some());
     }
+    app.insert_state(if args.skip_menu() { GameState::Playing } else { GameState::Menu });
     app.add_plugins(ClientPlugins { tick_duration: shared::TICK_DURATION });
     app.add_plugins(shared::SharedPlugin);
     // Simulation: connection, input, prediction, vehicle timelines.
@@ -121,6 +163,8 @@ fn main() {
             hud::HudPlugin,
             vehicles::VehicleViewPlugin,
             conquest::ConquestViewPlugin,
+            sound::SoundPlugin,
+            menu::MenuPlugin,
         ));
     }
     #[cfg(all(debug_assertions, not(target_family = "wasm")))]
