@@ -1,0 +1,215 @@
+//! Game client. The same code builds natively (Metal/Vulkan/DX12) and for the browser (WebGPU).
+//!
+//! Native: `cargo run -p client -- [server_addr] [flags]` (see `--help`; defaults to
+//! 127.0.0.1:5888). Useful flags for development:
+//! - `--headless`: no window or rendering, just the network, input and prediction. For scripted
+//!   test clients; run as many as you like.
+//! - `--script <driver|gunner|attacker|autofire>` (debug builds): play a scripted test.
+//! - `--screenshot out.png [--screenshot-after 5]`: save a screenshot after N seconds, then exit.
+//! - `--exit-after <secs>`.
+//!
+//! Browser: `trunk serve` from `crates/client`, then open the URL the server prints. It contains
+//! the server certificate digest, e.g. `http://localhost:8090/#digest=ABCD...`.
+//! Add `&server=1.2.3.4:5888` to the hash to connect to a server that isn't on the page's host.
+// Bevy systems routinely have "complex" query types and many parameters.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
+mod combat;
+mod conquest;
+mod hud;
+mod net;
+mod player;
+#[cfg(all(debug_assertions, not(target_family = "wasm")))]
+mod testing;
+mod vehicles;
+mod world;
+
+use bevy::prelude::*;
+use bevy::window::{PresentMode, WindowResolution};
+use lightyear::prelude::client::ClientPlugins;
+use std::net::SocketAddr;
+
+/// Command-line options (native only; the browser build always uses the defaults).
+#[derive(Debug, Clone, Resource)]
+#[cfg_attr(not(target_family = "wasm"), derive(clap::Parser))]
+#[cfg_attr(not(target_family = "wasm"), command(about = "Multigame client"))]
+pub struct Args {
+    /// Server address.
+    pub server: Option<SocketAddr>,
+    /// Run without a window or rendering (for scripted test clients).
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub headless: bool,
+    /// Scripted test to play (debug builds): driver, gunner, attacker or autofire.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub script: Option<String>,
+    /// Save a screenshot here (PNG), then exit.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub screenshot: Option<std::path::PathBuf>,
+    /// Seconds to wait before taking the screenshot.
+    #[cfg_attr(not(target_family = "wasm"), arg(long, default_value_t = 5.0))]
+    pub screenshot_after: f32,
+    /// Exit after this many seconds.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub exit_after: Option<f32>,
+    /// Ask to join this team ("cobalt" or "ember") instead of being auto-balanced.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub team: Option<String>,
+    /// Class to (re)spawn as: assault, engineer, medic or recon.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub class: Option<String>,
+}
+
+fn parse_args() -> Args {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        <Args as clap::Parser>::parse()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        Args {
+            server: None,
+            headless: false,
+            script: None,
+            screenshot: None,
+            screenshot_after: 5.0,
+            exit_after: None,
+            team: None,
+            class: None,
+        }
+    }
+}
+
+fn main() {
+    #[cfg(target_family = "wasm")]
+    console_error_panic_hook::set_once();
+    let args = parse_args();
+
+    let mut app = App::new();
+    // First, so plugins can read it while building.
+    app.insert_resource(args.clone());
+    if args.headless {
+        #[cfg(not(target_family = "wasm"))]
+        if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            // SAFETY: single-threaded at this point, before Bevy starts any threads.
+            unsafe { std::env::set_var("NO_COLOR", "1") };
+        }
+        app.add_plugins((
+            MinimalPlugins.set(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::from_secs_f64(
+                1.0 / 60.0,
+            ))),
+            bevy::log::LogPlugin::default(),
+            bevy::state::app::StatesPlugin,
+            TransformPlugin,
+            bevy::input::InputPlugin,
+        ));
+    } else {
+        add_window_plugins(&mut app, args.screenshot.is_some());
+    }
+    app.add_plugins(ClientPlugins { tick_duration: shared::TICK_DURATION });
+    app.add_plugins(shared::SharedPlugin);
+    // Simulation: connection, input, prediction, vehicle timelines.
+    app.add_plugins((net::NetPlugin, player::PlayerPlugin, vehicles::VehiclesPlugin, conquest::ConquestPlugin));
+    if args.headless {
+        // Nobody reads the cosmetic messages without a renderer, so drop them.
+        app.add_systems(Last, combat::drain_cosmetic_messages);
+    } else {
+        // Presentation: everything you see.
+        app.add_plugins((
+            world::WorldPlugin,
+            player::PlayerViewPlugin,
+            combat::CombatPlugin,
+            hud::HudPlugin,
+            vehicles::VehicleViewPlugin,
+            conquest::ConquestViewPlugin,
+        ));
+    }
+    #[cfg(all(debug_assertions, not(target_family = "wasm")))]
+    app.add_plugins(testing::TestingPlugin);
+
+    if let Some(secs) = args.exit_after {
+        app.add_systems(Update, move |time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>| {
+            if time.elapsed_secs() >= secs {
+                exit.write(AppExit::Success);
+            }
+        });
+    }
+    if args.screenshot.is_some() && !args.headless {
+        app.add_systems(PreStartup, setup_offscreen)
+            .add_observer(render_offscreen)
+            .add_systems(Update, take_screenshot);
+    }
+    app.run();
+}
+
+fn add_window_plugins(app: &mut App, screenshot: bool) {
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Multigame".into(),
+                    resolution: WindowResolution::new(1280, 720),
+                    present_mode: PresentMode::AutoVsync,
+                    // Browser: fill the page, and let the game have keys like Tab and Space.
+                    fit_canvas_to_parent: true,
+                    prevent_default_event_handling: true,
+                    // Screenshot mode renders offscreen (see `take_screenshot`), so keep the
+                    // window out of the way.
+                    visible: !screenshot,
+                    ..default()
+                }),
+                ..default()
+            })
+            .set(AssetPlugin {
+                // Don't request `.meta` files that don't exist (avoids 404 spam on the web).
+                meta_check: bevy::asset::AssetMetaCheck::Never,
+                ..default()
+            }),
+    );
+    // Keep running at full rate when the window isn't focused. Bevy normally throttles unfocused
+    // windows, which would starve the network connection (late inputs, timeouts) when you alt-tab.
+    app.insert_resource(bevy::winit::WinitSettings::continuous());
+}
+
+/// Where the camera renders in screenshot mode.
+#[derive(Resource)]
+struct Offscreen(Handle<Image>);
+
+/// Screenshot mode renders the camera (and the HUD) into an image rather than the window. A
+/// window that the OS considers occluded (covered by another app, on another desktop, the display
+/// asleep) isn't rendered at all, so capturing the window would often give a black image.
+fn setup_offscreen(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    use bevy::render::render_resource::TextureFormat;
+    let image = Image::new_target_texture(1280, 720, TextureFormat::Rgba8UnormSrgb, None);
+    commands.insert_resource(Offscreen(images.add(image)));
+}
+
+fn render_offscreen(add: On<Add<Camera3d>>, offscreen: Res<Offscreen>, mut commands: Commands) {
+    commands.entity(add.entity).insert((
+        bevy::camera::RenderTarget::Image(offscreen.0.clone().into()),
+        bevy::ui::IsDefaultUiCamera,
+    ));
+}
+
+/// `--screenshot`: after the delay, capture the window to the file and exit.
+fn take_screenshot(
+    time: Res<Time<Real>>,
+    args: Res<Args>,
+    offscreen: Res<Offscreen>,
+    mut taken: Local<bool>,
+    mut commands: Commands,
+) {
+    use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+    if *taken || time.elapsed_secs() < args.screenshot_after {
+        return;
+    }
+    *taken = true;
+    let path = args.screenshot.clone().unwrap();
+    info!("Taking screenshot: {}", path.display());
+    commands
+        .spawn(Screenshot::image(offscreen.0.clone()))
+        .observe(save_to_disk(path.clone()))
+        .observe(move |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+            println!("SCREENSHOT {}", path.display());
+            exit.write(AppExit::Success);
+        });
+}

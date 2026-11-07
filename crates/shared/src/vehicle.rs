@@ -1,0 +1,539 @@
+//! Vehicles: the hover buggy, the hover tank and the VTOL gunship.
+//!
+//! Vehicles are Avian rigid bodies. The server simulates all of them. A client normally just
+//! shows them interpolated, but switches the one it's *driving* onto the predicted timeline so
+//! the controls respond instantly; this module's `drive_vehicles` runs on both.
+//!
+//! Ground vehicles float on four spring "hover pads" (raycasts down from their corners), so they
+//! pitch and roll over edges and can be launched off ramps. On top of that are arcade controls:
+//! throttle, yaw steering, sideways grip, a boost and (buggy only) a hop, and a self-righting
+//! torque. The gunship has an arcade VTOL flight model instead (see `fly`).
+//!
+//! Each kind's numbers live in its [`VehicleSpec`].
+
+use crate::level::Aabb;
+use crate::movement::{EYE_HEIGHT, level_blocks};
+use crate::protocol::{Look, PlayerInput};
+use crate::weapon::{ShotKind, look_direction};
+use avian3d::prelude::forces::ForcesItem;
+use avian3d::prelude::*;
+use bevy::prelude::*;
+use lightyear::prelude::input::native::ActionState;
+use lightyear::prelude::*;
+use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Vehicle {
+    Buggy,
+    Tank,
+    Gunship,
+}
+
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct VehicleHealth(pub u16);
+
+/// The vehicle's own gun (tank cannon, gunship autocannon), fired by the driver. Predicted.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct VehicleWeapon {
+    pub cooldown: u16,
+}
+
+/// On a player who is in a vehicle. Server-authoritative.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Seated {
+    #[entities]
+    pub vehicle: Entity,
+    pub seat: Seat,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    /// Drives, and fires the vehicle's gun if it has one.
+    Driver,
+    /// Rides exposed and fires their own weapon.
+    Gunner,
+}
+
+impl Seat {
+    pub const ALL: [Seat; 2] = [Seat::Driver, Seat::Gunner];
+
+    /// Whether you can fire your own weapon from this seat.
+    pub fn can_shoot(self) -> bool {
+        self == Seat::Gunner
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Specs
+// ---------------------------------------------------------------------------------------------
+
+/// A vehicle-mounted gun.
+#[derive(Clone, Copy, Debug)]
+pub struct GunSpec {
+    pub shot: ShotKind,
+    /// Ticks between shots.
+    pub interval: u16,
+    /// Pivot (turret / nose) in vehicle space; shots leave `barrel` metres along the aim from it.
+    pub pivot: Vec3,
+    pub barrel: f32,
+    /// Allowed aim pitch in world space (radians).
+    pub min_pitch: f32,
+    pub max_pitch: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VehicleSpec {
+    pub name: &'static str,
+    pub half: Vec3,
+    pub max_health: u16,
+    pub density: f32,
+    /// Hover pads on the underside (empty for aircraft).
+    pub pads: &'static [Vec3],
+    pub hover_rest: f32,
+    pub engine: f32,
+    pub boost: f32,
+    pub reverse: f32,
+    pub drag: f32,
+    pub grip: f32,
+    pub steer_rate: f32,
+    /// Instant upward speed from Space (0 = can't hop).
+    pub hop: f32,
+    pub seats: [(Seat, Vec3); 2],
+    pub gun: Option<GunSpec>,
+    /// Speed above which it kills people it drives into.
+    pub roadkill_speed: f32,
+}
+
+const BUGGY_PADS: [Vec3; 4] = [
+    Vec3::new(-0.95, -0.45, -1.65),
+    Vec3::new(0.95, -0.45, -1.65),
+    Vec3::new(-0.95, -0.45, 1.65),
+    Vec3::new(0.95, -0.45, 1.65),
+];
+const TANK_PADS: [Vec3; 4] = [
+    Vec3::new(-1.5, -0.9, -2.5),
+    Vec3::new(1.5, -0.9, -2.5),
+    Vec3::new(-1.5, -0.9, 2.5),
+    Vec3::new(1.5, -0.9, 2.5),
+];
+
+pub const BUGGY_HALF: Vec3 = Vec3::new(1.1, 0.45, 1.9);
+pub const BUGGY_MAX_HEALTH: u16 = 400;
+
+impl Vehicle {
+    pub const ALL: [Vehicle; 3] = [Vehicle::Buggy, Vehicle::Tank, Vehicle::Gunship];
+
+    pub fn spec(self) -> VehicleSpec {
+        match self {
+            Vehicle::Buggy => VehicleSpec {
+                name: "Buggy",
+                half: BUGGY_HALF,
+                max_health: BUGGY_MAX_HEALTH,
+                // About 500 kg.
+                density: 80.0,
+                pads: &BUGGY_PADS,
+                hover_rest: 1.0,
+                engine: 15.0,
+                boost: 24.0,
+                reverse: 0.55,
+                drag: 0.6,
+                grip: 5.0,
+                steer_rate: 2.2,
+                hop: 6.0,
+                seats: [
+                    // Sitting: feet down inside the chassis, head and shoulders above it.
+                    (Seat::Driver, Vec3::new(-0.45, -0.55, -0.35)),
+                    // Standing on the rear deck, more exposed.
+                    (Seat::Gunner, Vec3::new(0.0, -0.1, 1.15)),
+                ],
+                gun: None,
+                roadkill_speed: 7.0,
+            },
+            Vehicle::Tank => VehicleSpec {
+                name: "Tank",
+                half: Vec3::new(1.7, 0.9, 2.8),
+                max_health: 1500,
+                // About 5 tonnes: it shoves buggies around.
+                density: 150.0,
+                pads: &TANK_PADS,
+                hover_rest: 0.9,
+                engine: 7.0,
+                boost: 10.0,
+                reverse: 0.6,
+                drag: 0.5,
+                grip: 8.0,
+                steer_rate: 1.1,
+                hop: 0.0,
+                seats: [
+                    // Inside the hull, fully protected.
+                    (Seat::Driver, Vec3::new(0.0, -1.5, 0.4)),
+                    // Head and shoulders out of the top hatch.
+                    (Seat::Gunner, Vec3::new(0.8, 0.25, 1.2)),
+                ],
+                gun: Some(GunSpec {
+                    shot: ShotKind::Shell,
+                    // 2.5s reload.
+                    interval: 160,
+                    pivot: Vec3::new(0.0, 1.3, -0.2),
+                    barrel: 3.8,
+                    min_pitch: -0.25,
+                    max_pitch: 0.45,
+                }),
+                roadkill_speed: 4.0,
+            },
+            Vehicle::Gunship => VehicleSpec {
+                name: "Gunship",
+                half: Vec3::new(2.0, 0.8, 3.0),
+                max_health: 700,
+                density: 40.0,
+                pads: &[],
+                hover_rest: 0.0,
+                engine: 22.0,
+                boost: 30.0,
+                reverse: 0.7,
+                drag: 0.55,
+                grip: 0.0,
+                steer_rate: 0.0,
+                hop: 0.0,
+                seats: [
+                    // The pilot sits in the enclosed cockpit.
+                    (Seat::Driver, Vec3::new(0.0, -0.8, -1.4)),
+                    // A door gunner in the open side door.
+                    (Seat::Gunner, Vec3::new(1.5, -0.7, 0.4)),
+                ],
+                gun: Some(GunSpec {
+                    shot: ShotKind::Autocannon,
+                    interval: 7,
+                    pivot: Vec3::new(0.0, -0.7, -3.2),
+                    barrel: 0.6,
+                    min_pitch: -1.2,
+                    max_pitch: 0.4,
+                }),
+                roadkill_speed: 12.0,
+            },
+        }
+    }
+
+    /// Half the size of its collision box.
+    pub fn half(self) -> Vec3 {
+        self.spec().half
+    }
+
+    pub fn max_health(self) -> u16 {
+        self.spec().max_health
+    }
+
+    pub fn is_aircraft(self) -> bool {
+        self.spec().pads.is_empty()
+    }
+
+    /// Feet position for a seat, in the vehicle's local space (forward is -Z).
+    pub fn seat_local_feet(self, seat: Seat) -> Vec3 {
+        self.spec().seats.iter().find(|(s, _)| *s == seat).map_or(Vec3::ZERO, |(_, p)| *p)
+    }
+}
+
+/// Seconds before a destroyed vehicle reappears at its spawn.
+pub const VEHICLE_RESPAWN_SECS: f32 = 12.0;
+/// How close (from the vehicle's centre, horizontally, beyond its own size) you need to be to get in.
+pub const ENTER_RANGE: f32 = 3.2;
+
+const HOVER_RAY: f32 = 2.2;
+/// Per pad, as acceleration (m/s² per metre of compression) so it's independent of mass. Four of
+/// them hold up 9.81 m/s² of gravity at ~0.3m of compression.
+const HOVER_STIFFNESS: f32 = 8.0;
+const HOVER_DAMPING: f32 = 2.2;
+/// Unattended ground vehicles slide to a stop.
+const PARKED_BRAKE: f32 = 2.5;
+const STEER_RESPONSE: f32 = 9.0;
+const UPRIGHT_STRENGTH: f32 = 22.0;
+const UPRIGHT_DAMPING: f32 = 5.0;
+
+/// Gunship flight.
+const LIFT_ACCEL: f32 = 15.0;
+const CLIMB_DAMPING: f32 = 1.5;
+const YAW_RESPONSE: f32 = 5.0;
+const YAW_DAMPING: f32 = 3.5;
+/// How far it banks/pitches into its acceleration.
+const TILT_FACTOR: f32 = 0.05;
+/// Aircraft are pushed back down above this height.
+pub const CEILING: f32 = 70.0;
+
+// ---------------------------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------------------------
+
+/// The physics components a vehicle needs, on both server and client.
+pub fn vehicle_physics(kind: Vehicle) -> impl Bundle {
+    let s = kind.spec();
+    (
+        Collider::cuboid(s.half.x * 2.0, s.half.y * 2.0, s.half.z * 2.0),
+        ColliderDensity(s.density),
+        LinearDamping(0.05),
+        AngularDamping(1.5),
+        Friction::new(0.3),
+        Restitution::new(0.1),
+        VehicleWeapon::default(),
+    )
+}
+
+/// Static colliders for the level (so vehicles can hit blocks), the ground, and invisible walls
+/// around the arena so vehicles (including aircraft) can't leave it. Spawned identically on
+/// server and client.
+pub fn spawn_level_colliders(mut commands: Commands) {
+    for block in level_blocks() {
+        let size = block.half_size * 2.0;
+        commands.spawn((
+            Name::new("LevelBlock"),
+            RigidBody::Static,
+            Collider::cuboid(size.x, size.y, size.z),
+            Position(block.center),
+        ));
+    }
+    let (ground, ground_pos) = crate::terrain::collider();
+    commands.spawn((Name::new("Ground"), RigidBody::Static, ground, Position(ground_pos)));
+    let h = 400.0;
+    #[allow(non_snake_case)]
+    let ARENA_HALF = crate::map::arena_half();
+    for (center, size) in [
+        (Vec3::new(ARENA_HALF + 1.0, h / 2.0, 0.0), Vec3::new(2.0, h, ARENA_HALF * 2.0 + 4.0)),
+        (Vec3::new(-ARENA_HALF - 1.0, h / 2.0, 0.0), Vec3::new(2.0, h, ARENA_HALF * 2.0 + 4.0)),
+        (Vec3::new(0.0, h / 2.0, ARENA_HALF + 1.0), Vec3::new(ARENA_HALF * 2.0 + 4.0, h, 2.0)),
+        (Vec3::new(0.0, h / 2.0, -ARENA_HALF - 1.0), Vec3::new(ARENA_HALF * 2.0 + 4.0, h, 2.0)),
+    ] {
+        commands.spawn((Name::new("ArenaWall"), RigidBody::Static, Collider::cuboid(size.x, size.y, size.z), Position(center)));
+    }
+}
+
+/// Where vehicles start (and respawn): kind, position (centre), yaw (0 faces -Z, -pi/2 faces +X).
+/// Each base has a buggy, a tank and a gunship facing the enemy; two neutral buggies sit out on
+/// the flanks.
+pub fn vehicle_spawns() -> Vec<(Vehicle, Vec3, f32)> {
+    crate::map::map()
+        .vehicles
+        .iter()
+        .map(|v| {
+            let pos = Vec3::new(v.x, crate::terrain::height(v.x, v.z) + v.kind.half().y + 0.3, v.z);
+            (v.kind, pos, v.yaw.to_radians())
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Simulation
+// ---------------------------------------------------------------------------------------------
+
+/// Apply hover, engine and steering forces (or flight forces) to every vehicle this peer
+/// simulates: all of them on the server (`Replicate`), only the one being driven on a client
+/// (`Predicted`).
+pub fn drive_vehicles(
+    spatial: SpatialQuery,
+    mut vehicles: Query<(Entity, &Vehicle, Forces), Or<(With<Replicate>, With<Predicted>)>>,
+    drivers: Query<(&Seated, &ActionState<PlayerInput>)>,
+) {
+    for (entity, kind, mut forces) in &mut vehicles {
+        let input = drivers
+            .iter()
+            .find(|(s, _)| s.vehicle == entity && s.seat == Seat::Driver)
+            .map(|(_, a)| &a.0);
+        if kind.is_aircraft() {
+            fly(&kind.spec(), &mut forces, input);
+        } else {
+            drive(entity, &kind.spec(), &mut forces, input, &spatial);
+        }
+    }
+}
+
+/// Twist towards `target_up`, and damp any tumbling.
+fn upright(forces: &mut ForcesItem, target_up: Vec3) {
+    let rot: Quat = forces.rotation();
+    let ang = forces.angular_velocity();
+    let tilt = (rot * Vec3::Y).cross(target_up);
+    let tumble = ang - Vec3::Y * ang.y;
+    forces.apply_angular_acceleration(tilt * UPRIGHT_STRENGTH - tumble * UPRIGHT_DAMPING);
+}
+
+fn drive(entity: Entity, s: &VehicleSpec, forces: &mut ForcesItem, input: Option<&PlayerInput>, spatial: &SpatialQuery) {
+    let rot: Quat = forces.rotation();
+    let pos = forces.position();
+    let vel = forces.linear_velocity();
+
+    // Hover pads: a damped spring per corner, pushing straight up.
+    let filter = SpatialQueryFilter::from_excluded_entities([entity]);
+    let mut contacts = 0;
+    for pad in s.pads {
+        let p = pos + rot * *pad;
+        let Some(hit) = spatial.cast_ray(p, Dir3::NEG_Y, HOVER_RAY, true, &filter) else {
+            continue;
+        };
+        contacts += 1;
+        let compression = s.hover_rest - hit.distance;
+        if compression <= 0.0 {
+            continue;
+        }
+        let point_vel = forces.velocity_at_point(p).y;
+        let accel = (HOVER_STIFFNESS * compression - HOVER_DAMPING * point_vel).clamp(0.0, 60.0);
+        forces.apply_linear_acceleration_at_point(Vec3::Y * accel, p);
+    }
+    let grounded = contacts >= 2;
+
+    upright(forces, Vec3::Y);
+    if !grounded {
+        return; // No control in the air.
+    }
+
+    let ang = forces.angular_velocity();
+    let forward = (rot * Vec3::NEG_Z).with_y(0.0).normalize_or(Vec3::NEG_Z);
+    let right = (rot * Vec3::X).with_y(0.0).normalize_or(Vec3::X);
+    let flat_vel = vel.with_y(0.0);
+    let forward_speed = flat_vel.dot(forward);
+
+    // Kill most sideways sliding, like tyres (or tracks) would.
+    forces.apply_linear_acceleration(-right * flat_vel.dot(right) * s.grip);
+
+    let Some(input) = input else {
+        forces.apply_linear_acceleration(-flat_vel * PARKED_BRAKE);
+        forces.apply_angular_acceleration(Vec3::Y * -ang.y * STEER_RESPONSE);
+        return;
+    };
+
+    let throttle = input.forward as f32;
+    let engine = if input.sprint && throttle > 0.0 { s.boost } else { s.engine };
+    let engine = if throttle < 0.0 { engine * s.reverse } else { engine };
+    forces.apply_linear_acceleration(forward * throttle * engine - flat_vel * s.drag);
+
+    // Steering: A/D turn left/right. Reversing flips it, like a car.
+    let dir = if forward_speed < -1.0 { -1.0 } else { 1.0 };
+    let target_yaw_rate = -(input.strafe as f32) * s.steer_rate * dir;
+    forces.apply_angular_acceleration(Vec3::Y * (target_yaw_rate - ang.y) * STEER_RESPONSE);
+
+    // Hop: only with all pads down, so holding Space doesn't fly.
+    if s.hop > 0.0 && input.jump && contacts == s.pads.len() && vel.y < 1.0 {
+        *forces.linear_velocity_mut() += Vec3::Y * s.hop;
+    }
+}
+
+/// VTOL flight: with a pilot, the engines cancel gravity; W/S/A/D thrust horizontally relative to
+/// where the pilot is looking, Space climbs, Shift descends, and the gunship turns to face the
+/// view. Without a pilot the engines are off and it falls.
+fn fly(s: &VehicleSpec, forces: &mut ForcesItem, input: Option<&PlayerInput>) {
+    let pos = forces.position();
+    let vel = forces.linear_velocity();
+    let ang = forces.angular_velocity();
+    let rot: Quat = forces.rotation();
+    let Some(input) = input else {
+        upright(forces, Vec3::Y);
+        return;
+    };
+
+    // Hold altitude; climb/descend on Space/Shift, with damping so it settles.
+    let climb = (input.jump as i8 - input.sprint as i8) as f32;
+    let ceiling = if pos.y > CEILING { -(pos.y - CEILING) * 2.0 } else { 0.0 };
+    // Damp vertical motion harder when not climbing, so it settles into a hover crisply.
+    let damping = if climb == 0.0 { CLIMB_DAMPING * 2.0 } else { CLIMB_DAMPING };
+    let vertical = 9.81 + climb * LIFT_ACCEL - vel.y * damping + ceiling;
+
+    // Thrust relative to the view's heading.
+    let heading = Quat::from_rotation_y(input.look.yaw);
+    let wish = heading * Vec3::new(input.strafe as f32, 0.0, -(input.forward as f32));
+    let wish = wish.normalize_or_zero() * if input.forward < 0 { s.engine * s.reverse } else { s.engine };
+    let horizontal = wish - vel.with_y(0.0) * s.drag;
+    forces.apply_linear_acceleration(horizontal + Vec3::Y * vertical);
+
+    // Turn to face the view direction.
+    let yaw_error = (input.look.yaw - yaw_of(rot) + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU)
+        - core::f32::consts::PI;
+    forces.apply_angular_acceleration(Vec3::Y * (yaw_error * YAW_RESPONSE - ang.y * YAW_DAMPING));
+
+    // Lean into the acceleration.
+    upright(forces, (Vec3::Y + horizontal * TILT_FACTOR).normalize());
+}
+
+/// Advance a vehicle gun by one tick. Returns `true` if it fires.
+pub fn step_vehicle_gun(kind: Vehicle, weapon: &mut VehicleWeapon, fire: bool) -> bool {
+    weapon.cooldown = weapon.cooldown.saturating_sub(1);
+    match kind.spec().gun {
+        Some(gun) if fire && weapon.cooldown == 0 => {
+            weapon.cooldown = gun.interval;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Where a vehicle gun is aiming: the driver's view, with the pitch clamped to the gun's range.
+pub fn gun_aim(gun: &GunSpec, look: &Look) -> Vec3 {
+    look_direction(&Look { yaw: look.yaw, pitch: look.pitch.clamp(gun.min_pitch, gun.max_pitch) })
+}
+
+/// Origin and velocity of a shot from a vehicle's gun.
+pub fn vehicle_shot(kind: Vehicle, pos: Vec3, rot: Quat, look: &Look) -> Option<(ShotKind, Vec3, Vec3)> {
+    let gun = kind.spec().gun?;
+    let dir = gun_aim(&gun, look);
+    let origin = pos + rot * gun.pivot + dir * gun.barrel;
+    Some((gun.shot, origin, dir * gun.shot.spec().speed))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Geometry helpers
+// ---------------------------------------------------------------------------------------------
+
+/// World-space feet position for a seat.
+pub fn seat_feet(kind: Vehicle, vehicle_pos: Vec3, vehicle_rot: Quat, seat: Seat) -> Vec3 {
+    vehicle_pos + vehicle_rot * kind.seat_local_feet(seat)
+}
+
+pub fn seat_eye(kind: Vehicle, vehicle_pos: Vec3, vehicle_rot: Quat, seat: Seat) -> Vec3 {
+    seat_feet(kind, vehicle_pos, vehicle_rot, seat) + vehicle_rot * Vec3::Y * EYE_HEIGHT
+}
+
+/// Yaw of a rotation around +Y, with 0 facing -Z.
+pub fn yaw_of(rot: Quat) -> f32 {
+    let f = rot * Vec3::NEG_Z;
+    (-f.x).atan2(-f.z)
+}
+
+/// Where the segment `a -> b` first hits a vehicle's box, as a fraction along it.
+pub fn vehicle_hit(kind: Vehicle, a: Vec3, b: Vec3, pos: Vec3, rot: Quat) -> Option<f32> {
+    let inv = rot.inverse();
+    Aabb::new(Vec3::ZERO, kind.half()).segment_hit(inv * (a - pos), inv * (b - pos))
+}
+
+/// A vehicle, as the character controller sees it: a box that only yaws, so its roof is a flat
+/// platform you can stand on, plus its motion so you're carried along when you do.
+#[derive(Clone, Copy, Debug)]
+pub struct Obstacle {
+    pub center: Vec3,
+    pub yaw: Quat,
+    pub half: Vec3,
+    pub velocity: Vec3,
+    pub angular_velocity: Vec3,
+}
+
+impl Obstacle {
+    pub fn new(half: Vec3, pos: Vec3, rot: Quat, velocity: Vec3, angular_velocity: Vec3) -> Self {
+        Self { center: pos, yaw: Quat::from_rotation_y(yaw_of(rot)), half, velocity, angular_velocity }
+    }
+
+    pub fn to_local(&self, p: Vec3) -> Vec3 {
+        self.yaw.inverse() * (p - self.center)
+    }
+
+    pub fn velocity_at(&self, p: Vec3) -> Vec3 {
+        self.velocity + self.angular_velocity.cross(p - self.center)
+    }
+
+    pub fn top(&self) -> f32 {
+        self.center.y + self.half.y
+    }
+}
+
+pub fn vehicle_obstacles<'a>(
+    vehicles: impl Iterator<Item = (&'a Vehicle, &'a Position, &'a Rotation, &'a LinearVelocity, &'a AngularVelocity)>,
+) -> Vec<Obstacle> {
+    vehicles.map(|(k, p, r, v, w)| Obstacle::new(k.half(), p.0, r.0, v.0, w.0)).collect()
+}

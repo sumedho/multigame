@@ -1,0 +1,355 @@
+//! Server-side vehicle gameplay: spawning and respawning, getting in and out, posing seated
+//! players, vehicle guns, running people over, and aircraft crashing.
+
+use crate::combat::{CombatSystems, Damage, DamageQueue, DamageTarget, Projectile, ResolveDamage};
+use lightyear::interpolation::prelude::InterpolationDelay;
+use lightyear::prelude::server::*;
+use crate::conquest::RoundRestarted;
+use crate::events::{EventLog, GameEvent, peer_name, v3};
+use shared::conquest::Team;
+use avian3d::prelude as av;
+use bevy::prelude::*;
+use lightyear::prelude::input::native::ActionState;
+use lightyear::prelude::*;
+use shared::movement::{DT, PLAYER_HALF_EXTENTS, collides_with_level};
+use shared::protocol::*;
+use shared::vehicle::*;
+
+pub struct VehiclesPlugin;
+
+impl Plugin for VehiclesPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn_initial_vehicles).add_systems(
+            FixedUpdate,
+            (
+                (handle_interact, pose_seated_players, fire_vehicle_guns).chain().before(CombatSystems),
+                (expire_exit_grace, roadkill, crash_damage).chain().after(CombatSystems).before(ResolveDamage),
+                respawn_vehicles.after(ResolveDamage),
+            ),
+        );
+    }
+}
+
+/// Remembers whether interact was held last tick, so holding E doesn't flicker in and out.
+#[derive(Component, Default)]
+pub struct InteractLatch(bool);
+
+/// Just got out of this vehicle: it can't run you over for a moment, so bailing out of a moving
+/// buggy doesn't get you flattened by it.
+#[derive(Component)]
+struct ExitGrace {
+    vehicle: Entity,
+    ticks: u16,
+}
+
+fn expire_exit_grace(mut q: Query<(Entity, &mut ExitGrace)>, mut commands: Commands) {
+    for (e, mut grace) in &mut q {
+        grace.ticks = grace.ticks.saturating_sub(1);
+        if grace.ticks == 0 {
+            commands.entity(e).remove::<ExitGrace>();
+        }
+    }
+}
+
+/// A place a vehicle lives, and respawns after being destroyed.
+struct Slot {
+    kind: Vehicle,
+    home: Vec3,
+    yaw: f32,
+    vehicle: Option<Entity>,
+    respawn_in: f32,
+}
+
+#[derive(Resource)]
+struct VehicleSlots(Vec<Slot>);
+
+/// Spawn a vehicle. Returns its entity.
+pub fn spawn_vehicle(commands: &mut Commands, kind: Vehicle, home: Vec3, yaw: f32) -> Entity {
+    commands
+        .spawn((
+            Name::new(kind.spec().name),
+            kind,
+            VehicleHealth(kind.max_health()),
+            av::RigidBody::Dynamic,
+            vehicle_physics(kind),
+            LastVelocity::default(),
+            crate::combat::PoseHistory::default(),
+            av::Position(home),
+            av::Rotation(Quat::from_rotation_y(yaw)),
+            Replicate::to_clients(NetworkTarget::All),
+            // Interpolated for everyone; the driver's client switches it to predicted.
+            InterpolationTarget::to_clients(NetworkTarget::All),
+        ))
+        .id()
+}
+
+fn spawn_initial_vehicles(mut commands: Commands, timeline: Res<LocalTimeline>, mut log: ResMut<EventLog>) {
+    let slots = vehicle_spawns()
+        .into_iter()
+        .map(|(kind, home, yaw)| {
+            let vehicle = spawn_vehicle(&mut commands, kind, home, yaw);
+            log.push(timeline.tick(), GameEvent::VehicleSpawned { vehicle: vehicle.to_bits(), pos: v3(home) });
+            Slot { kind, home, yaw, vehicle: Some(vehicle), respawn_in: 0.0 }
+        })
+        .collect();
+    commands.insert_resource(VehicleSlots(slots));
+}
+
+fn respawn_vehicles(
+    mut slots: ResMut<VehicleSlots>,
+    alive: Query<(), With<Vehicle>>,
+    restarted: Res<RoundRestarted>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
+    mut commands: Commands,
+) {
+    // New round: every vehicle goes back to its spawn, fresh.
+    if restarted.0 {
+        for slot in &mut slots.0 {
+            if let Some(e) = slot.vehicle.take() {
+                commands.entity(e).despawn();
+            }
+            slot.respawn_in = 0.0;
+        }
+    }
+    for slot in &mut slots.0 {
+        match slot.vehicle {
+            Some(e) if alive.contains(e) || restarted.0 => {}
+            Some(_) => {
+                slot.vehicle = None;
+                slot.respawn_in = VEHICLE_RESPAWN_SECS;
+            }
+            None => {
+                slot.respawn_in -= DT;
+                if slot.respawn_in <= 0.0 {
+                    let vehicle = spawn_vehicle(&mut commands, slot.kind, slot.home, slot.yaw);
+                    slot.vehicle = Some(vehicle);
+                    info!("Vehicle respawned at {}", slot.home);
+                    log.push(timeline.tick(), GameEvent::VehicleSpawned { vehicle: vehicle.to_bits(), pos: v3(slot.home) });
+                }
+            }
+        }
+    }
+}
+
+type Rider<'a> = (
+    Entity,
+    &'a PlayerId,
+    &'a Team,
+    &'a mut Position,
+    &'a mut Velocity,
+    &'a Health,
+    Option<&'a Seated>,
+    &'a ActionState<PlayerInput>,
+    &'a mut InteractLatch,
+);
+
+type VehiclePose<'a> = (Entity, &'a Vehicle, &'a av::Position, &'a av::Rotation, &'a av::LinearVelocity);
+
+/// E gets you into the nearest vehicle with a free seat (driver first), or out of the one you're in.
+fn handle_interact(
+    mut players: Query<Rider>,
+    vehicles: Query<VehiclePose, With<Vehicle>>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
+    mut commands: Commands,
+) {
+    // (vehicle, seat, occupant's team)
+    let mut taken: Vec<(Entity, Seat, Team)> =
+        players.iter().filter_map(|q| q.6.map(|s| (s.vehicle, s.seat, *q.2))).collect();
+
+    for (player, id, team, mut pos, mut vel, health, seated, input, mut latch) in &mut players {
+        let pressed = input.0.interact && !latch.0;
+        latch.0 = input.0.interact;
+        if !pressed || !health.is_alive() {
+            continue;
+        }
+
+        if let Some(seated) = seated {
+            if let Ok((_, kind, vpos, vrot, vvel)) = vehicles.get(seated.vehicle) {
+                pos.0 = exit_spot(*kind, vpos.0, vrot.0);
+                // Bail out with the vehicle's momentum.
+                vel.0 = vvel.0;
+            }
+            taken.retain(|t| (t.0, t.1) != (seated.vehicle, seated.seat));
+            commands
+                .entity(player)
+                .remove::<Seated>()
+                .insert(ExitGrace { vehicle: seated.vehicle, ticks: 64 });
+            info!("{:?} got out of {:?}", id.0, seated.vehicle);
+            log.push(timeline.tick(), GameEvent::ExitedVehicle { peer: peer_name(id.0), vehicle: seated.vehicle.to_bits() });
+            continue;
+        }
+
+        // You can't climb into a vehicle the enemy is using.
+        let enemy_aboard = |v: Entity| taken.iter().any(|t| t.0 == v && t.2 != *team);
+        let nearest = vehicles
+            .iter()
+            .filter(|(e, ..)| !enemy_aboard(*e))
+            .filter(|(_, kind, vpos, ..)| {
+                // Close enough, allowing for the vehicle's size (and not one hovering overhead).
+                let h = kind.half();
+                (vpos.0 - pos.0).with_y(0.0).length() < ENTER_RANGE + h.x.max(h.z) * 0.6 && (vpos.0.y - pos.0.y).abs() < h.y + 2.5
+            })
+            .map(|(e, _, vpos, ..)| (e, (vpos.0 - pos.0).with_y(0.0).length()))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((vehicle, ..)) = nearest else {
+            continue;
+        };
+        let Some(seat) = Seat::ALL.into_iter().find(|s| !taken.iter().any(|t| (t.0, t.1) == (vehicle, *s))) else {
+            continue; // Full.
+        };
+        taken.push((vehicle, seat, *team));
+        commands.entity(player).insert(Seated { vehicle, seat });
+        info!("{:?} got into {vehicle:?} as {seat:?}", id.0);
+        log.push(timeline.tick(), GameEvent::EnteredVehicle { peer: peer_name(id.0), vehicle: vehicle.to_bits(), seat });
+    }
+}
+
+/// Somewhere clear next to the vehicle: its left side, then right, then behind, then the roof.
+/// (Out of an aircraft in the air, that's mid-air: you fall.)
+fn exit_spot(kind: Vehicle, vpos: Vec3, vrot: Quat) -> Vec3 {
+    let half = kind.half();
+    let yaw = Quat::from_rotation_y(yaw_of(vrot));
+    let side = half.x + PLAYER_HALF_EXTENTS.x + 0.3;
+    let back = half.z + PLAYER_HALF_EXTENTS.z + 0.3;
+    let feet_y = |p: Vec3| (vpos.y - half.y - 0.3).max(shared::terrain::height_at(p));
+    [Vec3::new(-side, 0.0, 0.0), Vec3::new(side, 0.0, 0.0), Vec3::new(0.0, 0.0, back)]
+        .into_iter()
+        .map(|o| {
+            let p = vpos + yaw * o;
+            p.with_y(feet_y(p))
+        })
+        .find(|p| !collides_with_level(*p))
+        .unwrap_or(vpos + Vec3::Y * (half.y + 0.05))
+}
+
+/// Seated players ride along at their seat. Runs before player simulation, so shots fired from
+/// the gunner's seat start from where the vehicle is now.
+fn pose_seated_players(
+    mut players: Query<(Entity, &Seated, &mut Position, &mut Velocity)>,
+    vehicles: Query<(&Vehicle, &av::Position, &av::Rotation, &av::LinearVelocity)>,
+    mut commands: Commands,
+) {
+    for (player, seated, mut pos, mut vel) in &mut players {
+        let Ok((kind, vpos, vrot, vvel)) = vehicles.get(seated.vehicle) else {
+            commands.entity(player).remove::<Seated>();
+            continue;
+        };
+        pos.0 = seat_feet(*kind, vpos.0, vrot.0, seated.seat);
+        vel.0 = vvel.0;
+    }
+}
+
+fn roadkill(
+    vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &av::LinearVelocity)>,
+    players: Query<(Entity, &Position, &Health, &Team, Option<&Seated>, Option<&ExitGrace>)>,
+    mut damage: ResMut<DamageQueue>,
+) {
+    let driver_of = |vehicle: Entity| {
+        players
+            .iter()
+            .find(|(_, _, _, _, s, _)| s.is_some_and(|s| s.vehicle == vehicle && s.seat == Seat::Driver))
+            .map(|(e, _, _, team, ..)| (e, *team))
+    };
+    for (vehicle, kind, vpos, vrot, vvel) in &vehicles {
+        if vvel.0.length() < kind.spec().roadkill_speed {
+            continue;
+        }
+        let Some((driver, driver_team)) = driver_of(vehicle) else {
+            continue;
+        };
+        let obstacle = Obstacle::new(kind.half(), vpos.0, vrot.0, vvel.0, Vec3::ZERO);
+        for (victim, pos, health, team, seated, grace) in &players {
+            let friendly = *team == driver_team;
+            if seated.is_some() || !health.is_alive() || friendly || grace.is_some_and(|g| g.vehicle == vehicle) {
+                continue;
+            }
+            let local = obstacle.to_local(pos.0 + Vec3::Y * PLAYER_HALF_EXTENTS.y);
+            let reach = kind.half() + PLAYER_HALF_EXTENTS + Vec3::splat(0.25);
+            if local.abs().cmplt(reach).all() {
+                damage.0.push(Damage {
+                    attacker: driver,
+                    target: DamageTarget::Player(victim),
+                    amount: u16::MAX,
+                    cause: KillCause::Roadkill,
+                    from: vpos.0,
+                });
+            }
+        }
+    }
+}
+
+/// The driver fires the vehicle's gun (tank cannon, gunship autocannon) with the fire button,
+/// aimed where they're looking.
+fn fire_vehicle_guns(
+    mut vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &mut VehicleWeapon)>,
+    drivers: Query<(Entity, &PlayerId, &Team, &Seated, &ActionState<PlayerInput>, Option<&ControlledBy>, &Health)>,
+    links: Query<&InterpolationDelay, With<ClientOf>>,
+    matches: Query<&shared::conquest::MatchState>,
+    mut sender: ServerMultiMessageSender,
+    server: Single<&Endpoint, With<Server>>,
+    mut commands: Commands,
+) {
+    let live = matches.iter().next().is_none_or(|m| m.live());
+    for (vehicle, kind, vpos, vrot, mut weapon) in &mut vehicles {
+        let driver = drivers.iter().find(|d| d.3.vehicle == vehicle && d.3.seat == Seat::Driver && d.6.is_alive());
+        let fire = live && driver.is_some_and(|d| d.4.0.fire);
+        if !step_vehicle_gun(*kind, &mut weapon, fire) {
+            continue;
+        }
+        let Some((shooter, id, team, _, input, controlled_by, _)) = driver else {
+            continue;
+        };
+        let Some((shot, origin, velocity)) = vehicle_shot(*kind, vpos.0, vrot.0, &input.0.look) else {
+            continue;
+        };
+        commands.spawn(Projectile {
+            shooter,
+            shooter_vehicle: Some(vehicle),
+            team: *team,
+            kind: shot,
+            pos: origin,
+            vel: velocity,
+            ticks_left: shot.spec().lifetime_ticks,
+            delay: controlled_by.and_then(|c| links.get(c.owner).ok()).copied().unwrap_or_default(),
+        });
+        let msg = ShotFired { shooter: id.0, kind: shot, origin, velocity };
+        if let Err(e) = sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::AllExceptSingle(id.0)) {
+            warn!("Failed to send ShotFired: {e:?}");
+        }
+    }
+}
+
+/// Last tick's velocity, to spot crashes.
+#[derive(Component, Default)]
+pub struct LastVelocity(Vec3);
+
+/// Speed lost in a single tick above which an impact does damage (a hard landing, flying into
+/// a wall).
+const CRASH_THRESHOLD: f32 = 14.0;
+const CRASH_DAMAGE_PER_MS: f32 = 60.0;
+
+/// Aircraft only: ground vehicles bump off walls without hurting themselves.
+fn crash_damage(
+    mut vehicles: Query<(Entity, &Vehicle, &av::Position, &av::LinearVelocity, &mut LastVelocity)>,
+    drivers: Query<(Entity, &Seated)>,
+    mut damage: ResMut<DamageQueue>,
+) {
+    for (vehicle, kind, pos, vel, mut last) in &mut vehicles {
+        let lost = (last.0 - vel.0).length();
+        last.0 = vel.0;
+        if !kind.is_aircraft() || lost <= CRASH_THRESHOLD {
+            continue;
+        }
+        // Credit (or blame) the driver, so the kill feed shows who crashed.
+        let driver = drivers.iter().find(|(_, s)| s.vehicle == vehicle && s.seat == Seat::Driver).map(|(e, _)| e);
+        damage.0.push(Damage {
+            attacker: driver.unwrap_or(vehicle),
+            target: DamageTarget::Vehicle(vehicle),
+            amount: ((lost - CRASH_THRESHOLD) * CRASH_DAMAGE_PER_MS) as u16,
+            cause: KillCause::Crash,
+            from: pos.0,
+        });
+    }
+}

@@ -1,0 +1,47 @@
+{
+  "name": "Highlands",
+  "half_size": 200,
+  "terrain": {
+    "seed": 7,
+    "amplitude": 14.0,
+    "scale": 90.0,
+    "octaves": 3,
+    "edge_rise": 30.0,
+    "edge_width": 30.0,
+    "cell": 2.0
+  },
+  "points": [
+    { "name": "A", "x": -160, "z": 0,   "radius": 9, "height": 4,  "home": "Cobalt", "flag_height": 0 },
+    { "name": "B", "x": -70,  "z": 55,  "radius": 9, "height": 5,  "flag_height": 0 },
+    { "name": "C", "x": 0,    "z": 0,   "radius": 9, "height": 10, "flag_height": 8 },
+    { "name": "D", "x": 70,   "z": -55, "radius": 9, "height": 5,  "flag_height": 0 },
+    { "name": "E", "x": 160,  "z": 0,   "radius": 9, "height": 4,  "home": "Ember", "flag_height": 0 }
+  ],
+  "vehicles": [
+    { "kind": "Buggy",   "x": -148, "z": 16,   "yaw": -90 },
+    { "kind": "Tank",    "x": -150, "z": -18,  "yaw": -90 },
+    { "kind": "Gunship", "x": -166, "z": 24,   "yaw": -90 },
+    { "kind": "Buggy",   "x": 148,  "z": -16,  "yaw": 90 },
+    { "kind": "Tank",    "x": 150,  "z": 18,   "yaw": 90 },
+    { "kind": "Gunship", "x": 166,  "z": -24,  "yaw": 90 },
+    { "kind": "Buggy",   "x": 0,    "z": -110, "yaw": -90 },
+    { "kind": "Buggy",   "x": 0,    "z": 110,  "yaw": 90 }
+  ],
+  "structures": [
+    { "kind": "tower",  "x": 0,    "z": 0 },
+    { "kind": "bunker", "x": -70,  "z": 55 },
+    { "kind": "bunker", "x": 70,   "z": -55 },
+    { "kind": "bunker", "x": -80,  "z": -60 },
+    { "kind": "bunker", "x": 80,   "z": 60 },
+    { "kind": "wall", "x": -138, "z": 0,   "w": 2,  "h": 3, "d": 16 },
+    { "kind": "wall", "x": 138,  "z": 0,   "w": 2,  "h": 3, "d": 16 },
+    { "kind": "wall", "x": -35,  "z": -25, "w": 14, "h": 3, "d": 2 },
+    { "kind": "wall", "x": 35,   "z": 25,  "w": 14, "h": 3, "d": 2 },
+    { "kind": "wall", "x": -30,  "z": 85,  "w": 2,  "h": 4, "d": 12 },
+    { "kind": "wall", "x": 30,   "z": -85, "w": 2,  "h": 4, "d": 12 },
+    { "kind": "wall", "x": -110, "z": -40, "w": 2,  "h": 3, "d": 10 },
+    { "kind": "wall", "x": 110,  "z": 40,  "w": 2,  "h": 3, "d": 10 }
+  ],
+  "crates": { "count": 170, "seed": 3 },
+  "test_range": { "x": -120, "z": 120, "radius": 35 }
+}

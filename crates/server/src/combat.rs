@@ -1,0 +1,581 @@
+//! Server-side combat: player simulation, projectiles, lag-compensated hits, damage, kills and
+//! respawns.
+//!
+//! ## Lag compensation
+//! A client sees other players `delay` ticks in the past (interpolation), but its own player and
+//! shots run on the present (predicted) timeline. Each input message carries that delay. When a
+//! projectile is tested against a target on server tick `T`, we test against where the target was
+//! at `T - delay`, which is where the shooter saw it. So a shot that looks like a hit on the
+//! shooter's screen is a hit on the server.
+
+use avian3d::prelude as av;
+use crate::events::{EventLog, GameEvent, peer_name, v3};
+use bevy::prelude::*;
+use lightyear::interpolation::prelude::InterpolationDelay;
+use lightyear::prelude::input::native::ActionState;
+use lightyear::prelude::server::*;
+use lightyear::prelude::*;
+use shared::conquest::{ControlPoint, MatchState, PointState, Team};
+use shared::level::yaw_towards_center;
+use shared::movement::step_player;
+use shared::protocol::*;
+use shared::vehicle::{Seated, Vehicle, VehicleHealth, vehicle_hit, vehicle_obstacles};
+use shared::classes::{Class, Gadget};
+use shared::weapon::{self, RESPAWN_TICKS, ShotKind};
+use std::collections::VecDeque;
+
+pub struct CombatPlugin;
+
+/// All of the per-tick combat simulation, in order.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CombatSystems;
+
+/// Damage is queued by projectiles, roadkills and explosions, then applied in one place.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ResolveDamage;
+
+impl Plugin for CombatPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<DamageQueue>().init_resource::<Explosions>().add_systems(
+            FixedUpdate,
+            (
+                (simulate_players, record_history, step_projectiles).chain().in_set(CombatSystems),
+                (resolve_explosions, resolve_damage).chain().in_set(ResolveDamage),
+                respawn_players,
+            )
+                .chain(),
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DamageTarget {
+    Player(Entity),
+    Vehicle(Entity),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Damage {
+    /// The player who caused it (gets the kill credit and the hit marker).
+    pub attacker: Entity,
+    pub target: DamageTarget,
+    pub amount: u16,
+    pub cause: KillCause,
+    /// Where it came from, for the victim's damage-direction indicator.
+    pub from: Vec3,
+}
+
+#[derive(Resource, Default)]
+pub struct DamageQueue(pub Vec<Damage>);
+
+/// How far back lag compensation can rewind: about 310ms. Clients with a worse connection than
+/// that have to lead their targets a little; this stops a very laggy client from hitting people
+/// who have long since reached cover.
+const HISTORY_TICKS: usize = 20;
+
+/// Recent positions of a player, newest last, for lag compensation.
+#[derive(Component, Default)]
+pub struct PositionHistory(VecDeque<(Tick, Vec3)>);
+
+impl PositionHistory {
+    /// Where the player was at `now - delay`, interpolated between ticks the same way the client
+    /// renders it.
+    fn rewind(&self, delay: &InterpolationDelay, now: Tick, current: Vec3) -> Vec3 {
+        let (tick, frac) = delay.tick_and_overstep(now);
+        let at = |t: Tick| self.0.iter().rev().find(|(ht, _)| *ht == t).map(|(_, p)| *p);
+        match (at(tick), at(tick + 1)) {
+            (Some(a), Some(b)) => a.lerp(b, frac),
+            (Some(p), None) | (None, Some(p)) => p,
+            // Further back than we keep: use the oldest position we have.
+            (None, None) => self.0.front().map_or(current, |(_, p)| *p),
+        }
+    }
+}
+
+/// Recent poses of a vehicle, newest last, for lag compensation (like [`PositionHistory`]).
+#[derive(Component, Default)]
+pub struct PoseHistory(VecDeque<(Tick, Vec3, Quat)>);
+
+impl PoseHistory {
+    fn rewind(&self, delay: &InterpolationDelay, now: Tick, current: (Vec3, Quat)) -> (Vec3, Quat) {
+        let (tick, frac) = delay.tick_and_overstep(now);
+        let at = |t: Tick| self.0.iter().rev().find(|(ht, ..)| *ht == t).map(|(_, p, r)| (*p, *r));
+        match (at(tick), at(tick + 1)) {
+            (Some(a), Some(b)) => (a.0.lerp(b.0, frac), a.1.slerp(b.1, frac)),
+            (Some(p), None) | (None, Some(p)) => p,
+            (None, None) => self.0.front().map_or(current, |(_, p, r)| (*p, *r)),
+        }
+    }
+}
+
+/// A projectile in flight. Only the server has these; clients draw their own cosmetic copies.
+#[derive(Component)]
+pub struct Projectile {
+    pub shooter: Entity,
+    /// The vehicle the shooter was riding, which the shot shouldn't hit.
+    pub shooter_vehicle: Option<Entity>,
+    /// Shots pass through the shooter's teammates.
+    pub team: Team,
+    pub kind: ShotKind,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub ticks_left: u16,
+    /// The shooter's interpolation delay when they fired.
+    pub delay: InterpolationDelay,
+}
+
+/// The kill cause for a direct hit or explosion from a shot.
+pub fn shot_cause(kind: ShotKind, headshot: bool) -> KillCause {
+    match kind {
+        ShotKind::Shell => KillCause::Shell,
+        ShotKind::Autocannon => KillCause::Autocannon,
+        _ if headshot => KillCause::Headshot,
+        _ => KillCause::Plasma,
+    }
+}
+
+/// An explosion to apply this tick: falloff damage to everyone and everything in range (with a
+/// clear line from the blast), plus the visual effect for clients.
+#[derive(Clone, Copy, Debug)]
+pub struct Explosion {
+    pub at: Vec3,
+    pub radius: f32,
+    pub player_damage: u16,
+    pub vehicle_damage: u16,
+    pub attacker: Entity,
+    pub cause: KillCause,
+    /// Already took a direct hit from this shot.
+    pub exclude: Option<Entity>,
+}
+
+#[derive(Resource, Default)]
+pub struct Explosions(pub Vec<Explosion>);
+
+/// Components every player gets when they connect.
+pub fn new_player_bundle() -> impl Bundle {
+    let class = Class::default();
+    (
+        class,
+        Weapon::new(class.weapon()),
+        Gadget::for_class(class),
+        Health::full(),
+        Score::default(),
+        PositionHistory::default(),
+    )
+}
+
+type PlayerSim<'a> = (
+    Entity,
+    &'a PlayerId,
+    Option<&'a ControlledBy>,
+    &'a mut Position,
+    &'a mut Velocity,
+    &'a mut Look,
+    &'a mut Weapon,
+    &'a mut Gadget,
+    &'a Class,
+    &'a Health,
+    &'a Team,
+    Option<&'a Seated>,
+    &'a ActionState<PlayerInput>,
+);
+
+type VehicleMotion<'a> = (&'a Vehicle, &'a av::Position, &'a av::Rotation, &'a av::LinearVelocity, &'a av::AngularVelocity);
+
+fn simulate_players(
+    mut players: Query<PlayerSim>,
+    vehicles: Query<VehicleMotion, With<Vehicle>>,
+    links: Query<&InterpolationDelay, With<ClientOf>>,
+    matches: Query<&MatchState>,
+    mut sender: ServerMultiMessageSender,
+    server: Single<&Endpoint, With<Server>>,
+    mut commands: Commands,
+) {
+    let obstacles = vehicle_obstacles(vehicles.iter());
+    // Between rounds everyone is frozen (they can still look around).
+    let live = matches.iter().next().is_none_or(|m| m.live());
+    for (entity, id, controlled_by, mut pos, mut vel, mut look, mut weapon, mut gadget, class, health, team, seated, input) in
+        &mut players
+    {
+        let alive = health.is_alive() && live;
+        if seated.is_none() {
+            let jetpack = (*class == Class::Recon).then_some(&mut *gadget);
+            step_player(&mut pos, &mut vel, &mut look, &input.0, alive, &obstacles, jetpack);
+        } else {
+            // Seated players are posed by the vehicle (see vehicles.rs); they can still look around.
+            look.yaw = input.0.look.yaw;
+            look.pitch = input.0.look.pitch;
+        }
+        let can_shoot = alive && seated.is_none_or(|s| s.seat.can_shoot());
+        if !weapon::step_weapon(&mut weapon, &input.0, can_shoot) {
+            continue;
+        }
+        let kind = weapon.kind.spec().shot;
+        let (origin, velocity) = weapon::shot_from(pos.0, &look, kind);
+        commands.spawn(Projectile {
+            shooter: entity,
+            shooter_vehicle: seated.map(|s| s.vehicle),
+            team: *team,
+            kind,
+            pos: origin,
+            vel: velocity,
+            ticks_left: kind.spec().lifetime_ticks,
+            // Bots have no connection, and see the world as it is now.
+            delay: controlled_by
+                .and_then(|c| links.get(c.owner).ok())
+                .copied()
+                .unwrap_or_default(),
+        });
+        // The shooter already drew their own shot when they predicted it.
+        let msg = ShotFired { shooter: id.0, kind, origin, velocity };
+        if let Err(e) =
+            sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::AllExceptSingle(id.0))
+        {
+            warn!("Failed to send ShotFired: {e:?}");
+        }
+    }
+}
+
+fn record_history(
+    timeline: Res<LocalTimeline>,
+    mut players: Query<(&Position, &mut PositionHistory)>,
+    mut vehicles: Query<(&av::Position, &av::Rotation, &mut PoseHistory)>,
+) {
+    let tick = timeline.tick();
+    for (pos, rot, mut history) in &mut vehicles {
+        history.0.push_back((tick, pos.0, rot.0));
+        while history.0.len() > HISTORY_TICKS {
+            history.0.pop_front();
+        }
+    }
+    for (pos, mut history) in &mut players {
+        history.0.push_back((tick, pos.0));
+        while history.0.len() > HISTORY_TICKS {
+            history.0.pop_front();
+        }
+    }
+}
+
+type Target<'a> = (Entity, &'a Position, &'a PositionHistory, &'a Health, &'a Team, Option<&'a Seated>);
+
+fn step_projectiles(
+    timeline: Res<LocalTimeline>,
+    mut projectiles: Query<(Entity, &mut Projectile)>,
+    players: Query<Target>,
+    vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &PoseHistory)>,
+    mut damage: ResMut<DamageQueue>,
+    mut explosions: ResMut<Explosions>,
+    mut commands: Commands,
+) {
+    let now = timeline.tick();
+    for (entity, mut p) in &mut projectiles {
+        let p = &mut *p;
+        let spec = p.kind.spec();
+        let (a, b) = weapon::step_projectile_tick(&mut p.pos, &mut p.vel, p.kind);
+        // Closest thing along this tick's path: (fraction, what).
+        let mut best: Option<(f32, Option<(DamageTarget, KillCause)>)> =
+            weapon::level_hit(a, b).map(|t| (t, None));
+        let mut consider = |t: f32, what: Option<(DamageTarget, KillCause)>| {
+            if best.is_none_or(|(bt, _)| t < bt) {
+                best = Some((t, what));
+            }
+        };
+
+        // Players, at their rewound positions (where the shooter saw them).
+        for (target, pos, history, health, team, seated) in &players {
+            let same_vehicle = p.shooter_vehicle.is_some() && seated.map(|s| s.vehicle) == p.shooter_vehicle;
+            if target == p.shooter || !health.is_alive() || same_vehicle || *team == p.team {
+                continue;
+            }
+            let feet = history.rewind(&p.delay, now, pos.0);
+            if let Some((t, head)) = weapon::player_hit(a, b, feet) {
+                let cause = if head { KillCause::Headshot } else { KillCause::Plasma };
+                consider(t, Some((DamageTarget::Player(target), cause)));
+            }
+        }
+        // Vehicles, also at their rewound poses.
+        for (vehicle, kind, pos, rot, history) in &vehicles {
+            if Some(vehicle) == p.shooter_vehicle {
+                continue;
+            }
+            let (pos, rot) = history.rewind(&p.delay, now, (pos.0, rot.0));
+            if let Some(t) = vehicle_hit(*kind, a, b, pos, rot) {
+                consider(t, Some((DamageTarget::Vehicle(vehicle), KillCause::Plasma)));
+            }
+        }
+
+        match best {
+            Some((t, hit)) => {
+                let mut direct = None;
+                if let Some((target, cause)) = hit {
+                    let amount = match (target, cause) {
+                        (DamageTarget::Vehicle(_), _) => spec.vehicle_damage,
+                        (_, KillCause::Headshot) => spec.head_damage,
+                        _ => spec.body_damage,
+                    };
+                    let cause = shot_cause(p.kind, cause == KillCause::Headshot);
+                    damage.0.push(Damage { attacker: p.shooter, target, amount, cause, from: a });
+                    direct = Some(match target {
+                        DamageTarget::Player(e) | DamageTarget::Vehicle(e) => e,
+                    });
+                }
+                if spec.splash_radius > 0.0 {
+                    explosions.0.push(Explosion {
+                        // Just short of the surface, so the blast isn't inside a wall.
+                        at: a.lerp(b, t) - (b - a).normalize_or_zero() * 0.2,
+                        radius: spec.splash_radius,
+                        player_damage: spec.splash_damage,
+                        vehicle_damage: spec.splash_damage,
+                        attacker: p.shooter,
+                        cause: shot_cause(p.kind, false),
+                        exclude: direct,
+                    });
+                }
+                commands.entity(entity).despawn();
+            }
+            None if p.ticks_left == 0 => commands.entity(entity).despawn(),
+            None => p.ticks_left -= 1,
+        }
+    }
+}
+
+/// Turn queued explosions into damage (with falloff, and only with a clear line from the blast)
+/// and tell clients to draw them.
+fn resolve_explosions(
+    mut explosions: ResMut<Explosions>,
+    players: Query<(Entity, &Position, &Health, Option<&Seated>)>,
+    vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation)>,
+    mut damage: ResMut<DamageQueue>,
+    mut sender: ServerMultiMessageSender,
+    server: Single<&Endpoint, With<Server>>,
+) {
+    for x in explosions.0.drain(..) {
+        let clear = |to: Vec3| weapon::level_hit(x.at, to).is_none();
+        for (e, pos, health, seated) in &players {
+            // Seated players are shielded by their vehicle (it takes the hit instead).
+            if Some(e) == x.exclude || !health.is_alive() || seated.is_some() {
+                continue;
+            }
+            let chest = pos.0 + Vec3::Y * 1.0;
+            let amount = weapon::splash_at(x.radius, x.player_damage, chest.distance(x.at));
+            if amount > 0 && clear(chest) {
+                damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Player(e), amount, cause: x.cause, from: x.at });
+            }
+        }
+        for (v, kind, vpos, vrot) in &vehicles {
+            if Some(v) == x.exclude {
+                continue;
+            }
+            // Distance to the nearest point of the vehicle's box.
+            let local = vrot.0.inverse() * (x.at - vpos.0);
+            let half = kind.half();
+            let nearest = vpos.0 + vrot.0 * local.clamp(-half, half);
+            let amount = weapon::splash_at(x.radius, x.vehicle_damage, nearest.distance(x.at));
+            if amount > 0 {
+                damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Vehicle(v), amount, cause: x.cause, from: x.at });
+            }
+        }
+        let msg = Exploded { at: x.at, radius: x.radius };
+        if let Err(e) = sender.send::<_, ReliableChannel>(&msg, &server, &NetworkTarget::All) {
+            warn!("Failed to send Exploded: {e:?}");
+        }
+    }
+}
+
+type Victim<'a> = (Entity, &'a PlayerId, &'a mut Health, &'a mut Score, &'a Team, Option<&'a Seated>);
+
+/// Apply all queued damage: hurt and kill players, damage and destroy vehicles (killing whoever
+/// is inside), and tell everyone involved.
+fn resolve_damage(
+    mut queue: ResMut<DamageQueue>,
+    mut players: Query<Victim>,
+    mut vehicles: Query<(&mut VehicleHealth, &av::Position), With<Vehicle>>,
+    mut matches: Query<&mut MatchState>,
+    mut sender: ServerMultiMessageSender,
+    server: Single<&Endpoint, With<Server>>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
+    mut commands: Commands,
+) {
+    let tick = timeline.tick();
+    let mut pending: Vec<Damage> = std::mem::take(&mut queue.0);
+    // No damage between rounds.
+    if matches.iter().next().is_some_and(|m| !m.live()) {
+        return;
+    }
+    while let Some(d) = pending.pop() {
+        let attacker_peer = players.get(d.attacker).ok().map(|q| q.1.0);
+        let attacker_team = players.get(d.attacker).ok().map(|q| *q.4);
+        // "world" for damage with no player behind it (dev API commands, or a disconnected attacker).
+        let attacker_name = attacker_peer.map_or_else(|| "world".to_string(), peer_name);
+        match d.target {
+            DamageTarget::Vehicle(vehicle) => {
+                // No friendly fire: a vehicle carrying the attacker's teammates is safe from them.
+                let friendly_aboard = players.iter().any(|(e, _, _, _, team, seated)| {
+                    e != d.attacker && seated.is_some_and(|s| s.vehicle == vehicle) && Some(*team) == attacker_team
+                });
+                if friendly_aboard {
+                    continue;
+                }
+                let Ok((mut hp, pos)) = vehicles.get_mut(vehicle) else {
+                    continue; // Already destroyed this tick.
+                };
+                hp.0 = hp.0.saturating_sub(d.amount);
+                let destroyed = hp.0 == 0;
+                debug!("Vehicle {vehicle:?} took {} ({} left)", d.amount, hp.0);
+                log.push(tick, GameEvent::VehicleHit {
+                    attacker: attacker_name.clone(),
+                    vehicle: vehicle.to_bits(),
+                    damage: d.amount,
+                    hull_left: hp.0,
+                });
+                if let Some(peer) = attacker_peer {
+                    let confirm = HitConfirmed { damage: d.amount, headshot: false, kill: destroyed };
+                    send_reliable(&mut sender, &server, &confirm, NetworkTarget::Single(peer));
+                }
+                if destroyed {
+                    let at = pos.0;
+                    info!("Vehicle {vehicle:?} destroyed");
+                    log.push(tick, GameEvent::VehicleDestroyed { vehicle: vehicle.to_bits(), by: attacker_name.clone() });
+                    commands.entity(vehicle).despawn();
+                    send_reliable(&mut sender, &server, &Exploded { at, radius: 6.0 }, NetworkTarget::All);
+                    // Everyone inside goes with it.
+                    for (occupant, _, _, _, _, seated) in &players {
+                        if seated.is_some_and(|s| s.vehicle == vehicle) {
+                            pending.push(Damage {
+                                attacker: d.attacker,
+                                target: DamageTarget::Player(occupant),
+                                amount: u16::MAX,
+                                cause: KillCause::Explosion,
+                                from: at,
+                            });
+                        }
+                    }
+                }
+            }
+            DamageTarget::Player(victim) => {
+                let Ok((_, victim_id, mut health, mut score, victim_team, seated)) = players.get_mut(victim) else {
+                    continue;
+                };
+                // No friendly fire (you can still hurt yourself).
+                if d.attacker != victim && attacker_team == Some(*victim_team) {
+                    continue;
+                }
+                let victim_team = *victim_team;
+                // Several hits can land on the same tick; only the ones before death count.
+                if !health.is_alive() {
+                    continue;
+                }
+                let victim_peer = victim_id.0;
+                health.hp = health.hp.saturating_sub(d.amount);
+                let kill = health.hp == 0;
+                if kill {
+                    health.respawn_in = RESPAWN_TICKS;
+                    score.deaths += 1;
+                    // Every death costs the team a ticket.
+                    if let Ok(mut m) = matches.single_mut() {
+                        m.lose_tickets(victim_team, 1);
+                    }
+                    if seated.is_some() {
+                        commands.entity(victim).remove::<Seated>();
+                    }
+                }
+                log.push(tick, GameEvent::PlayerHit {
+                    attacker: attacker_name.clone(),
+                    victim: peer_name(victim_peer),
+                    damage: d.amount,
+                    cause: d.cause,
+                    hp_left: health.hp,
+                });
+                if kill {
+                    log.push(tick, GameEvent::PlayerKilled {
+                        killer: attacker_name.clone(),
+                        victim: peer_name(victim_peer),
+                        cause: d.cause,
+                    });
+                }
+                send_reliable(&mut sender, &server, &Damaged { from: d.from }, NetworkTarget::Single(victim_peer));
+                let Some(killer) = attacker_peer else {
+                    continue; // The attacker disconnected.
+                };
+                debug!("{killer:?} hit {victim_peer:?} for {} ({:?})", d.amount, d.cause);
+                if d.attacker != victim {
+                    let confirm = HitConfirmed { damage: d.amount, headshot: d.cause == KillCause::Headshot, kill };
+                    send_reliable(&mut sender, &server, &confirm, NetworkTarget::Single(killer));
+                }
+                if kill {
+                    if d.attacker != victim
+                        && let Ok((_, _, _, mut killer_score, _, _)) = players.get_mut(d.attacker)
+                    {
+                        killer_score.kills += 1;
+                    }
+                    info!("{killer:?} eliminated {victim_peer:?} ({:?})", d.cause);
+                    let feed = KillFeed { killer, victim: victim_peer, cause: d.cause };
+                    send_reliable(&mut sender, &server, &feed, NetworkTarget::All);
+                }
+            }
+        }
+    }
+}
+
+fn send_reliable<M: lightyear::prelude::Message>(
+    sender: &mut ServerMultiMessageSender,
+    server: &Endpoint,
+    msg: &M,
+    target: NetworkTarget,
+) {
+    if let Err(e) = sender.send::<M, ReliableChannel>(msg, server, &target) {
+        warn!("Failed to send {}: {e:?}", core::any::type_name::<M>());
+    }
+}
+
+type Respawnable<'a> = (
+    Entity,
+    &'a PlayerId,
+    &'a Team,
+    &'a ActionState<PlayerInput>,
+    &'a mut Class,
+    &'a mut Gadget,
+    &'a mut Health,
+    &'a mut Position,
+    &'a mut Velocity,
+    &'a mut Look,
+    &'a mut Weapon,
+    &'a mut PositionHistory,
+);
+
+fn respawn_players(
+    mut players: Query<Respawnable>,
+    points: Query<(&ControlPoint, &PointState)>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
+) {
+    let owners = crate::conquest::owners(&points);
+    for (_, id, team, input, mut class, mut gadget, mut health, mut pos, mut vel, mut look, mut weapon, mut history) in
+        &mut players
+    {
+        if health.respawn_in == 0 {
+            continue;
+        }
+        health.respawn_in -= 1;
+        if health.respawn_in > 0 {
+            continue;
+        }
+        // At the point they picked, if their team holds it; otherwise at their base.
+        let seed = id.0.to_bits().wrapping_add(timeline.tick().0 as u64);
+        let spawn = crate::conquest::spawn_position(*team, input.0.spawn_at, &owners, seed);
+        *health = Health::full();
+        pos.0 = spawn;
+        vel.0 = Vec3::ZERO;
+        *look = Look { yaw: yaw_towards_center(spawn), pitch: 0.0 };
+        // Respawn as the class they picked while dead, fully re-equipped.
+        if let Some(c) = Class::from_choice(input.0.class_choice) {
+            *class = c;
+        }
+        *weapon = Weapon::new(class.weapon());
+        *gadget = Gadget::for_class(*class);
+        // Don't let lag compensation see the old body at the death location.
+        history.0.clear();
+        log.push(timeline.tick(), GameEvent::PlayerRespawned { peer: peer_name(id.0), pos: v3(spawn) });
+    }
+}

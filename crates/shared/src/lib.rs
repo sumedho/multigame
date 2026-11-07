@@ -1,0 +1,65 @@
+//! Code shared by the client and the server.
+//!
+//! Anything that affects the simulation (movement, collision, the level layout) lives here so the
+//! client's prediction runs exactly the same logic as the authoritative server. That's the main
+//! reason for building the whole project in Rust.
+// Bevy systems routinely have "complex" query types and many parameters.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
+pub mod classes;
+pub mod conquest;
+pub mod level;
+pub mod map;
+pub mod movement;
+pub mod protocol;
+pub mod terrain;
+pub mod vehicle;
+pub mod weapon;
+
+use bevy::prelude::*;
+use core::time::Duration;
+
+/// Simulation tick rate. Both client and server step `FixedUpdate` at this rate.
+pub const FIXED_TIMESTEP_HZ: f64 = 64.0;
+pub const TICK_DURATION: Duration = Duration::from_nanos((1e9 / FIXED_TIMESTEP_HZ) as u64);
+/// How often the server sends state snapshots to clients (20 Hz).
+pub const SEND_INTERVAL: Duration = Duration::from_millis(50);
+
+pub const SERVER_PORT: u16 = 5888;
+
+/// Netcode.io protocol id: bump this whenever the protocol changes incompatibly.
+pub const PROTOCOL_ID: u64 = 0x5C1F_0001;
+/// Netcode.io private key. Dev only: a real deployment issues connect tokens from a backend
+/// and keeps this secret on the server.
+pub const DEV_PRIVATE_KEY: [u8; 32] = [0; 32];
+
+pub struct SharedPlugin;
+
+impl Plugin for SharedPlugin {
+    fn build(&self, app: &mut App) {
+        use avian3d::prelude::*;
+        app.add_plugins(protocol::ProtocolPlugin);
+
+        // Physics (vehicles). Lightyear replicates, predicts and rolls back Avian's Position,
+        // Rotation and velocities, and writes them to Transform for rendering.
+        app.add_plugins(lightyear::avian3d::plugin::LightyearAvianPlugin {
+            replication_mode: lightyear::avian3d::plugin::AvianReplicationMode::Position {
+                sync_to_transform: false,
+            },
+            rollback_resources: false,
+            ..default()
+        });
+        app.add_plugins(
+            PhysicsPlugins::default()
+                .build()
+                // Lightyear handles Position <-> Transform.
+                .disable::<PhysicsTransformPlugin>()
+                .disable::<PhysicsInterpolationPlugin>()
+                // Sleeping bodies don't play well with rollback.
+                .disable::<IslandPlugin>()
+                .disable::<IslandSleepingPlugin>(),
+        );
+        app.add_systems(Startup, vehicle::spawn_level_colliders);
+        app.add_systems(FixedUpdate, vehicle::drive_vehicles);
+    }
+}

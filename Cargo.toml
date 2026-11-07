@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/shared", "crates/server", "crates/client"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+
+[workspace.dependencies]
+bevy = { version = "0.20.1", default-features = false }
+lightyear = { version = "0.31.0", default-features = false, features = [
+  "std",
+  "replication",
+  "prediction",
+  "interpolation",
+  "frame_interpolation",
+  "input_native",
+  "netcode",
+  "webtransport",
+  "avian3d",
+] }
+avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32", "serialize"] }
+serde = { version = "1", features = ["derive"] }
+shared = { path = "crates/shared" }
+
+# Optimise dependencies even in dev builds (Bevy is painfully slow at opt-level 0),
+# but keep our own crates quick to compile.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Small, fast WASM / release builds.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+strip = "debuginfo"

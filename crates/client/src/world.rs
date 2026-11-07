@@ -1,0 +1,146 @@
+//! Static scenery: sky, lighting, ground and the level's blocks. Flat-shaded low-poly look.
+
+use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::pbr::{DistanceFog, FogFalloff};
+use bevy::prelude::*;
+use shared::level;
+
+pub struct WorldPlugin;
+
+/// Sky colour, also used for fog so distant blocks fade into the horizon.
+pub const SKY: Color = Color::srgb(0.53, 0.70, 0.86);
+
+/// Sci-fi-ish palette, indexed by `Block::palette`.
+const PALETTE: [Color; 7] = [
+    Color::srgb(0.32, 0.36, 0.42), // bunker: gunmetal
+    Color::srgb(0.85, 0.55, 0.20), // bunker steps: hazard orange
+    Color::srgb(0.22, 0.26, 0.33), // tower: dark slate
+    Color::srgb(0.20, 0.75, 0.80), // tower steps: cyan
+    Color::srgb(0.62, 0.64, 0.58), // crates…
+    Color::srgb(0.47, 0.52, 0.45),
+    Color::srgb(0.75, 0.72, 0.62),
+];
+
+impl Plugin for WorldPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(ClearColor(SKY))
+            .insert_resource(DirectionalLightShadowMap { size: 2048 })
+            .add_systems(Startup, spawn_world);
+    }
+}
+
+fn spawn_world(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.75, 0.82, 1.0),
+        // Fairly strong, so faces turned away from the sun still show their colour (team colours
+        // must read from any side).
+        brightness: 1100.0,
+        ..default()
+    });
+    commands.spawn((
+        DirectionalLight { illuminance: 9_000.0, shadow_maps_enabled: true, ..default() },
+        Transform::from_xyz(30.0, 60.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
+        CascadeShadowConfigBuilder { maximum_distance: 160.0, ..default() }.build(),
+    ));
+
+    // The terrain: a faceted low-poly mesh from the same height grid the simulation uses.
+    let ground = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, ..default() });
+    commands.spawn((Name::new("Terrain"), Mesh3d(meshes.add(terrain_mesh())), MeshMaterial3d(ground)));
+
+    let palette: Vec<_> = PALETTE
+        .iter()
+        .map(|&base_color| {
+            materials.add(StandardMaterial { base_color, perceptual_roughness: 0.9, ..default() })
+        })
+        .collect();
+    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    // A thin glowing band just below the top of the big structures (bunkers, walls, the tower), so
+    // they aren't featureless slabs and read as sci-fi from a distance. Cosmetic only.
+    let trim = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.2, 0.85, 0.95),
+        emissive: LinearRgba::rgb(0.3, 2.2, 2.6),
+        ..default()
+    });
+    for block in level::blocks() {
+        commands.spawn((
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(palette[block.palette as usize % palette.len()].clone()),
+            Transform::from_translation(block.center).with_scale(block.half_size * 2.0),
+        ));
+        let structure = matches!(block.palette, 0 | 2);
+        if structure && block.half_size.y > 0.8 && block.half_size.x.max(block.half_size.z) > 1.5 {
+            let top = block.center + Vec3::Y * (block.half_size.y - 0.3);
+            commands.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(trim.clone()),
+                Transform::from_translation(top)
+                    .with_scale(Vec3::new(block.half_size.x * 2.0 + 0.06, 0.14, block.half_size.z * 2.0 + 0.06)),
+            ));
+        }
+    }
+}
+
+/// Fog component for the camera, matched to the sky.
+pub fn fog() -> DistanceFog {
+    DistanceFog {
+        color: SKY,
+        falloff: FogFalloff::Linear { start: 120.0, end: 420.0 },
+        ..default()
+    }
+}
+
+/// A flat-shaded (every triangle its own vertices) mesh of the terrain grid, coloured by height
+/// and steepness: sandy hollows, grassy slopes, rocky peaks and banks.
+fn terrain_mesh() -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let g = shared::terrain::grid();
+    let p = |ix: usize, iz: usize| Vec3::new(g.origin + ix as f32 * g.cell, g.at(ix, iz), g.origin + iz as f32 * g.cell);
+    let cells = g.n - 1;
+    let mut positions = Vec::with_capacity(cells * cells * 6);
+    let mut normals = Vec::with_capacity(cells * cells * 6);
+    let mut colors = Vec::with_capacity(cells * cells * 6);
+    for ix in 0..cells {
+        for iz in 0..cells {
+            let (a, b, c, d) = (p(ix, iz), p(ix + 1, iz), p(ix, iz + 1), p(ix + 1, iz + 1));
+            for tri in [[a, c, b], [b, c, d]] {
+                let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize();
+                let centre = (tri[0] + tri[1] + tri[2]) / 3.0;
+                // A little per-triangle variation, so the low-poly facets read.
+                let jitter = (((centre.x * 12.9898 + centre.z * 78.233).sin() * 43758.547).fract() - 0.5) * 0.05;
+                let color = ground_color(centre.y, n.y, jitter);
+                for v in tri {
+                    positions.push(v.to_array());
+                    normals.push(n.to_array());
+                    colors.push(color);
+                }
+            }
+        }
+    }
+    let count = positions.len() as u32;
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32((0..count).collect()))
+}
+
+fn ground_color(height: f32, up: f32, jitter: f32) -> [f32; 4] {
+    let sand = Vec3::new(0.62, 0.58, 0.42);
+    let grass = Vec3::new(0.33, 0.47, 0.30);
+    let high_grass = Vec3::new(0.42, 0.50, 0.32);
+    let rock = Vec3::new(0.45, 0.44, 0.42);
+    let base = if height < -9.0 {
+        sand.lerp(grass, ((height + 12.0) / 3.0).clamp(0.0, 1.0))
+    } else {
+        grass.lerp(high_grass, ((height - 2.0) / 12.0).clamp(0.0, 1.0))
+    };
+    // Steep ground is bare rock: from ~35 degrees, fully rock by ~47.
+    let c = base.lerp(rock, ((0.82 - up) / 0.14).clamp(0.0, 1.0)) + Vec3::splat(jitter);
+    let c = Color::srgb(c.x, c.y, c.z).to_linear();
+    [c.red, c.green, c.blue, 1.0]
+}

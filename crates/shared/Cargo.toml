@@ -1,0 +1,11 @@
+[package]
+name = "shared"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_log", "bevy_state", "bevy_color", "bevy_curve", "serialize"] }
+lightyear.workspace = true
+avian3d.workspace = true
+serde.workspace = true
+serde_json = "1"

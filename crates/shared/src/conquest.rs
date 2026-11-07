@@ -1,0 +1,363 @@
+//! Conquest: two teams, five control points, tickets.
+//!
+//! - Each team has an uncapturable home base (A for Cobalt, E for Ember); B, C and D start neutral.
+//! - Stand in a point's zone to move its capture towards your team; more teammates capture faster,
+//!   and equal numbers of both teams freeze it (contested). An enemy point must first be
+//!   neutralised, then captured.
+//! - Every death costs your team a ticket, and the team holding fewer points bleeds tickets.
+//!   A team at zero tickets loses; a new round starts shortly after.
+//! - You respawn at a point your team holds.
+//!
+//! The rules here are pure functions so they're shared and easy to test; the server applies them.
+
+use crate::level::Aabb;
+use crate::movement::collides_with_level;
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------------------------
+// Teams
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub enum Team {
+    Cobalt,
+    Ember,
+}
+
+impl Team {
+    pub const BOTH: [Team; 2] = [Team::Cobalt, Team::Ember];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn other(self) -> Team {
+        match self {
+            Team::Cobalt => Team::Ember,
+            Team::Ember => Team::Cobalt,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Team::Cobalt => "Cobalt",
+            Team::Ember => "Ember",
+        }
+    }
+
+    /// Which way this team pushes a point's capture value (Cobalt to -1, Ember to +1).
+    pub fn sign(self) -> f32 {
+        match self {
+            Team::Cobalt => -1.0,
+            Team::Ember => 1.0,
+        }
+    }
+
+    pub fn color(self) -> Color {
+        match self {
+            Team::Cobalt => Color::srgb(0.25, 0.55, 1.0),
+            Team::Ember => Color::srgb(1.0, 0.45, 0.15),
+        }
+    }
+
+    /// A player's body colour: the team colour, varied a little per player.
+    pub fn player_color(self, variant: u64) -> Color {
+        let shade = (variant % 5) as f32 * 0.05;
+        match self {
+            Team::Cobalt => Color::srgb(0.15 + shade, 0.35 + shade, 0.85),
+            Team::Ember => Color::srgb(1.0, 0.5 + shade, 0.18 + shade),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Control points
+// ---------------------------------------------------------------------------------------------
+
+/// A control point's fixed layout. The zone is a vertical cylinder.
+#[derive(Clone, Copy, Debug)]
+pub struct PointDef {
+    pub name: char,
+    /// Centre of the zone, at ground level.
+    pub pos: Vec3,
+    pub radius: f32,
+    /// How far above `pos` the zone reaches (so standing on a bunker or tower roof counts).
+    pub height: f32,
+    /// Home bases can't be captured and are always spawnable for their team.
+    pub home: Option<Team>,
+    /// Where the flag stands, above `pos` (e.g. on the tower's roof).
+    pub flag_height: f32,
+}
+
+pub const POINT_COUNT: usize = 5;
+
+/// The map's control points, in order A..E, with their centres on the ground.
+pub fn points() -> [PointDef; POINT_COUNT] {
+    use std::sync::OnceLock;
+    static POINTS: OnceLock<[PointDef; POINT_COUNT]> = OnceLock::new();
+    *POINTS.get_or_init(|| {
+        let defs: Vec<PointDef> = crate::map::map()
+            .points
+            .iter()
+            .map(|p| PointDef {
+                name: p.name,
+                pos: Vec3::new(p.x, crate::terrain::height(p.x, p.z), p.z),
+                radius: p.radius,
+                height: p.height,
+                home: p.home,
+                flag_height: p.flag_height,
+            })
+            .collect();
+        defs.try_into().expect("the map must have exactly 5 control points")
+    })
+}
+
+pub fn home_point(team: Team) -> usize {
+    points().iter().position(|p| p.home == Some(team)).expect("each team needs a home base")
+}
+
+/// Replicated; identifies which of [`points`] this entity is.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ControlPoint(pub u8);
+
+impl ControlPoint {
+    pub fn def(self) -> PointDef {
+        points()[self.0 as usize]
+    }
+}
+
+/// Replicated capture state.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct PointState {
+    pub owner: Option<Team>,
+    /// -1 = fully Cobalt, +1 = fully Ember, 0 = neutral.
+    pub capture: f32,
+    /// Both teams present in equal numbers.
+    pub contested: bool,
+}
+
+impl PointState {
+    pub fn initial(def: &PointDef) -> Self {
+        let capture = def.home.map_or(0.0, |t| t.sign());
+        Self { owner: def.home, capture, contested: false }
+    }
+}
+
+pub fn in_zone(def: &PointDef, feet: Vec3) -> bool {
+    let d = (feet - def.pos).with_y(0.0).length();
+    d < def.radius && feet.y >= def.pos.y - 1.0 && feet.y <= def.pos.y + def.height
+}
+
+/// Seconds for one player to capture a neutral point (twice as long from enemy-held).
+pub const CAPTURE_SECS: f32 = 6.0;
+/// Extra attackers beyond this don't speed it up further.
+pub const MAX_CAPTURE_MULTIPLIER: u32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureChange {
+    /// The previous owner lost it; it's neutral now.
+    Neutralized { lost_by: Team },
+    Captured { by: Team },
+}
+
+/// Advance a point by one tick, given how many living players of each team are in its zone.
+pub fn step_capture(def: &PointDef, state: &mut PointState, present: [u32; 2], dt: f32) -> Option<CaptureChange> {
+    let (cobalt, ember) = (present[0], present[1]);
+    state.contested = cobalt > 0 && cobalt == ember;
+    if def.home.is_some() || cobalt == ember {
+        return None;
+    }
+    let (team, lead) = if cobalt > ember { (Team::Cobalt, cobalt - ember) } else { (Team::Ember, ember - cobalt) };
+    let rate = lead.min(MAX_CAPTURE_MULTIPLIER) as f32 / CAPTURE_SECS;
+    let before = state.capture;
+    state.capture = (state.capture + team.sign() * rate * dt).clamp(-1.0, 1.0);
+
+    // Crossing the middle: the old owner loses it.
+    if let Some(owner) = state.owner
+        && owner != team
+        && before * state.capture <= 0.0
+    {
+        state.owner = None;
+        return Some(CaptureChange::Neutralized { lost_by: owner });
+    }
+    if state.owner.is_none() && state.capture * team.sign() >= 1.0 {
+        state.owner = Some(team);
+        return Some(CaptureChange::Captured { by: team });
+    }
+    None
+}
+
+/// Somewhere to spawn at a point: one of a ring of spots around its centre that's clear of the
+/// level. `seed` picks which (spread players out).
+pub fn spawn_spot(def: &PointDef, seed: u64) -> Vec3 {
+    const SPOTS: usize = 12;
+    let ring = (def.radius - 2.0).max(1.5);
+    (0..SPOTS)
+        .map(|i| {
+            let k = (i + seed as usize) % SPOTS;
+            let angle = k as f32 / SPOTS as f32 * core::f32::consts::TAU;
+            let p = def.pos + Vec3::new(angle.cos(), 0.0, angle.sin()) * ring;
+            p.with_y(crate::terrain::height_at(p))
+        })
+        .find(|p| !collides_with_level(*p))
+        .unwrap_or(def.pos + Vec3::Y * 0.01)
+}
+
+/// Whether a block would sit on or crowd a control point or vehicle spawn (the level generator
+/// keeps these clear).
+pub fn near_objective(aabb: &Aabb) -> bool {
+    let near = |p: Vec3, r: f32| {
+        let closest = p.clamp(aabb.min, aabb.max);
+        (closest - p).with_y(0.0).length() < r
+    };
+    points().iter().any(|d| d.home.is_some() && near(d.pos, d.radius + 2.0))
+        || crate::vehicle::vehicle_spawns().iter().any(|(kind, p, _)| near(*p, kind.half().max_element() + 2.0))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tickets and the round
+// ---------------------------------------------------------------------------------------------
+
+pub const DEFAULT_TICKETS: u16 = 120;
+/// How often the team holding fewer points bleeds.
+pub const BLEED_SECS: f32 = 5.0;
+/// Pause between rounds.
+pub const ROUND_RESTART_SECS: f32 = 10.0;
+
+/// Replicated singleton.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct MatchState {
+    pub tickets: [u16; 2],
+    /// Set when the round is over.
+    pub winner: Option<Team>,
+    /// Ticks until the next round starts (while `winner` is set).
+    pub restart_in: u16,
+}
+
+impl MatchState {
+    pub fn new(tickets: u16) -> Self {
+        Self { tickets: [tickets; 2], winner: None, restart_in: 0 }
+    }
+
+    pub fn live(&self) -> bool {
+        self.winner.is_none()
+    }
+
+    /// Take tickets from a team; returns true if that ended the round.
+    pub fn lose_tickets(&mut self, team: Team, n: u16) -> bool {
+        if !self.live() {
+            return false;
+        }
+        let t = &mut self.tickets[team.index()];
+        *t = t.saturating_sub(n);
+        if *t == 0 {
+            self.winner = Some(team.other());
+            self.restart_in = (ROUND_RESTART_SECS * crate::FIXED_TIMESTEP_HZ as f32) as u16;
+            return true;
+        }
+        false
+    }
+}
+
+/// Tickets each team bleeds per bleed interval, from how many points each holds: the team with
+/// fewer loses the difference.
+pub fn bleed(owned: [u32; 2]) -> [u16; 2] {
+    match owned[0].cmp(&owned[1]) {
+        std::cmp::Ordering::Less => [(owned[1] - owned[0]) as u16, 0],
+        std::cmp::Ordering::Greater => [0, (owned[0] - owned[1]) as u16],
+        std::cmp::Ordering::Equal => [0, 0],
+    }
+}
+
+/// The team with fewer players (Cobalt on a tie).
+pub fn smaller_team(counts: [u32; 2]) -> Team {
+    if counts[1] < counts[0] { Team::Ember } else { Team::Cobalt }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f32 = 1.0 / 64.0;
+
+    fn run(def: &PointDef, state: &mut PointState, present: [u32; 2], secs: f32) -> Vec<CaptureChange> {
+        (0..(secs / DT).round() as usize).filter_map(|_| step_capture(def, state, present, DT)).collect()
+    }
+
+    #[test]
+    fn one_player_captures_a_neutral_point_in_capture_secs() {
+        let def = points()[2];
+        let mut s = PointState::initial(&def);
+        assert!(run(&def, &mut s, [0, 1], CAPTURE_SECS - 0.1).is_empty());
+        assert_eq!(run(&def, &mut s, [0, 1], 0.2), vec![CaptureChange::Captured { by: Team::Ember }]);
+        assert_eq!(s.owner, Some(Team::Ember));
+    }
+
+    #[test]
+    fn enemy_points_are_neutralised_then_captured_faster_with_more_players() {
+        let def = points()[1];
+        let mut s = PointState { owner: Some(Team::Ember), capture: 1.0, contested: false };
+        // Three Cobalt: 3x speed, so neutral after CAPTURE_SECS / 3, captured after twice that.
+        let changes = run(&def, &mut s, [3, 0], CAPTURE_SECS * 2.0 / 3.0 + 0.05);
+        assert_eq!(
+            changes,
+            vec![CaptureChange::Neutralized { lost_by: Team::Ember }, CaptureChange::Captured { by: Team::Cobalt }]
+        );
+    }
+
+    #[test]
+    fn equal_numbers_contest() {
+        let def = points()[2];
+        let mut s = PointState::initial(&def);
+        run(&def, &mut s, [2, 2], 10.0);
+        assert_eq!(s.capture, 0.0);
+        assert!(s.contested);
+    }
+
+    #[test]
+    fn home_bases_cant_be_captured() {
+        let def = points()[0];
+        let mut s = PointState::initial(&def);
+        assert!(run(&def, &mut s, [0, 5], 30.0).is_empty());
+        assert_eq!(s.owner, Some(Team::Cobalt));
+    }
+
+    #[test]
+    fn bleeding_and_round_end() {
+        assert_eq!(bleed([1, 4]), [3, 0]);
+        assert_eq!(bleed([2, 2]), [0, 0]);
+        let mut m = MatchState::new(3);
+        assert!(!m.lose_tickets(Team::Cobalt, 2));
+        assert!(m.lose_tickets(Team::Cobalt, 2));
+        assert_eq!(m.winner, Some(Team::Ember));
+        assert!(!m.lose_tickets(Team::Ember, 5), "no more losses once it's over");
+    }
+
+    #[test]
+    fn the_map_is_sane() {
+        let defs = points();
+        assert_eq!(defs.iter().filter(|p| p.home.is_some()).count(), 2);
+        // Bases are far apart, so vehicles matter.
+        assert!(defs[home_point(Team::Cobalt)].pos.distance(defs[home_point(Team::Ember)].pos) > 250.0);
+        // Objectives are flat.
+        for p in defs {
+            for (dx, dz) in [(p.radius, 0.0), (-p.radius, 0.0), (0.0, p.radius), (0.0, -p.radius)] {
+                let h = crate::terrain::height(p.pos.x + dx, p.pos.z + dz);
+                assert!((h - p.pos.y).abs() < 0.5, "{} isn't flat: {h} vs {}", p.name, p.pos.y);
+            }
+        }
+        // The test range is empty.
+        let tr = crate::map::test_range();
+        assert!(crate::movement::level_blocks().iter().all(|b| (b.center - tr).with_y(0.0).length() > 30.0));
+    }
+
+    #[test]
+    fn spawn_spots_are_clear() {
+        for def in points() {
+            for seed in 0..12 {
+                assert!(!collides_with_level(spawn_spot(&def, seed)), "{} {seed}", def.name);
+            }
+        }
+    }
+}

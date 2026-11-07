@@ -1,0 +1,116 @@
+# Multigame: notes for agents
+
+A low-poly sci-fi combined-arms shooter (classes, vehicles, conquest). All Rust: Bevy 0.20 +
+lightyear 0.31 (networking) + Avian 0.8 (vehicle physics). Server-authoritative; the client builds
+natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md for the roadmap.
+
+## Layout
+
+- `crates/shared`: everything both sides simulate: protocol (`protocol.rs`), character movement
+  (`movement.rs`), weapon/ballistics/hitboxes (`weapon.rs`), vehicles (`vehicle.rs`), level
+  (`level.rs`), conquest rules (`conquest.rs`), classes and gadgets (`classes.rs`), the map file
+  loader (`map.rs`, data in `crates/shared/maps/highlands.json`) and the terrain heightfield
+  (`terrain.rs`). Weapons and vehicles are data: `WeaponKind::spec`, `ShotKind::spec`,
+  `Vehicle::spec`. Client prediction only works if this code is identical on both sides, so gameplay
+  rules that affect movement or firing go here, never only in the client or server.
+- `crates/server`: library `game_server` (gameplay: `combat.rs` (shots, explosions, damage),
+  `vehicles.rs`, `conquest.rs`, `gadgets.rs`, `bots.rs`, `events.rs`,
+  plus `sim.rs` test harness and `devapi.rs`) and the `server` binary (`main.rs`: networking, flags).
+- `crates/client`: simulation plugins (`net.rs`, `player::PlayerPlugin`, `vehicles::VehiclesPlugin`,
+  `testing.rs`) and presentation plugins (`world.rs`, `hud.rs`, `combat.rs`, `*ViewPlugin`). Headless
+  mode uses only the first group, so anything needing assets, meshes or a window must stay in a
+  view plugin.
+
+## Testing: pick the fastest that covers the change
+
+1. `cargo test -p shared`: pure movement/weapon/geometry functions. Milliseconds.
+2. `cargo test -p server`: **simulation tests** (`crates/server/tests/sim.rs`) on the real server
+   game logic and physics, no network, one `sim.step()` = one 64 Hz tick, ~1s for the whole file.
+   Use `Sim` for any gameplay rule: spawn players, `set_input`/`hold`/`interact`, `aim_at`, assert on
+   components or `sim.events_where(...)`. Add a test here for every gameplay change.
+3. `scripts/e2e.sh [hits|vehicle|destroy|all]`: real server + headless scripted clients over the
+   network (~30-50s each, no windows, port 5988). Needed only for prediction, interpolation,
+   lag compensation, timeline switching. Exits non-zero on failure; logs and `events.jsonl` in
+   `target/e2e/<mode>/`.
+
+Run `cargo clippy --workspace --all-targets` (should be clean) and
+`cargo build -p client --target wasm32-unknown-unknown` (the browser build) before finishing.
+
+## Running and poking a live server
+
+```sh
+cargo run -p server -- --bots 3 --events target/dev/events.jsonl   # --help for all flags
+cargo run -p client -- --headless --script autofire --exit-after 20
+```
+
+- The server prints one line `READY port=... dev_api=... digest=... url=...` when it's listening.
+  Wait for that instead of sleeping. `--exit-after <secs>` for bounded runs; `--port` to avoid
+  clashing with a server the user is running (default 5888).
+- **Dev API** (debug builds, 127.0.0.1:5899): `curl localhost:5899/state` (players, vehicles,
+  clients), `curl 'localhost:5899/events?since=N'`, and `curl -XPOST localhost:5899/cmd -d '{"cmd":...}'`
+  with `teleport`, `set_health`, `kill`, `set_hull`, `seat`, `unseat`, `spawn_bot`, `spawn_vehicle`,
+  `despawn`, `input` (drive a bot), `clear_input`, `set_team`, `set_class`, `set_tickets`,
+  `set_point`. `/state` also has `map.test_range`. Ids are the `id` fields from `/state`. See the
+  doc comment on `run_command` in `devapi.rs`.
+- **Events**: `--events <file>` writes JSON lines (`{"seq","tick","type",...}`; types in
+  `events.rs`). Prefer asserting on these (with `jq`) over grepping logs. Logs have no colour codes
+  when not on a terminal.
+- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|autofire`
+  and `--class <name>`, with or
+  without `--headless`. `--team cobalt|ember` asks for a team (otherwise auto-balanced). The
+  scripts' navigation is naive (straight lines, sidestep when stuck); the central tower and its
+  stairs are the usual obstacle.
+- **Screenshots** (works from the agent shell): `scripts/shot.sh <out.png> <secs> [client args]`
+  starts a server with bots and a client, saves a PNG and exits; then look at it with the Read
+  tool. Stage a scene with `STAGE='source scripts/shot-lib.sh; ready; api ...'` (helpers: `me`,
+  `vid Tank`, `ready`, `fwd d side`; see the script headers). `--screenshot` renders the camera and
+  HUD into an offscreen image with the window hidden: capturing the window itself gives black
+  images whenever macOS considers it occluded (another app in front, display asleep). Judge
+  screenshots by looking at them, not by reading raw PNG bytes (rows are filtered, so naive pixel
+  reads come out as zeros).
+- Browser client: `cd crates/client && trunk serve` (port 8090; the user has something else on
+  8080), then the `url=` from the READY line. The dev certificate is kept in `target/dev-cert` and
+  reused for 13 days, so that URL is stable across server restarts.
+
+## Gotchas
+
+- **Two `Position` types.** `shared::protocol::Position` is a player's feet position (our own
+  character controller). Avian's `Position`/`Rotation` are rigid bodies (vehicles). Import Avian as
+  `use avian3d::prelude as av;` and write `av::Position`.
+- **lightyear's API changes between versions.** Its source and examples (`examples/`,
+  `simple_box`, `fps`, `avian_3d`, `timeline_switch`) are the docs for 0.31; check them, don't trust
+  memory. The library crate is named `game_server` because `server` clashes with
+  `lightyear::prelude::server`.
+- **Timelines.** The local player is predicted; other players are interpolated (~135 ms in the
+  past). A vehicle is interpolated except on its driver's client, which switches it to predicted
+  with `TimelineSwitch` (`client/src/vehicles.rs`). Code in `FixedUpdate` on the client must only
+  touch predicted entities, and must cope with rollback (re-running ticks). Spawn cosmetic
+  effects only when `Option<Res<Rollback>>` is `None`.
+- **Server-driven players.** Bots, simulation-test players and dev API `input` players have an
+  `ActionState<PlayerInput>` but no input buffer, so lightyear leaves it alone and our code writes
+  it (`bots.rs`, `ScriptedInput`).
+- **Unfocused windows.** The client uses `WinitSettings::continuous()`. Without it, unfocused
+  windows are throttled and the server logs `server_late_input_mismatch`.
+- **The ground isn't at y = 0.** Use `shared::terrain::height(x, z)` / `height_at(p)`; never assume
+  a flat floor. In tests use `shared::map::test_range()` (flat, empty, ~35 m radius) and positions
+  relative to `points()` (e.g. the tower is at point C). The terrain only uses arithmetic so
+  native and WASM agree exactly; keep it that way (no trig in anything prediction depends on).
+- **Yaw convention**: forward is `(-sin yaw, 0, -cos yaw)` (yaw 0 faces -Z), so the yaw towards
+  direction `d` is `(-d.x).atan2(-d.z)`. `level::yaw_towards_center` has a test for it.
+- **The map is big (400 m).** End-to-end scenarios are staged with the dev API (teleporting
+  players into place) rather than having scripted clients walk across it.
+- **Scripted clients press E once, then wait** a second: seating comes back from the server a few
+  ticks later, and a second press undoes the first.
+- **Explosions** go through `combat::Explosions` (falloff damage with a line-of-sight check, plus the
+  client effect). Direct hits are separate `Damage`s, and the hit thing is excluded from the splash.
+- **Crash damage is for aircraft only**; ground vehicles bump off walls.
+- **Teams everywhere.** Every player has a `Team`. Damage, roadkills and vehicle boarding check
+  it (no friendly fire, no boarding enemy-occupied vehicles). In sim tests use
+  `spawn_player_on(team, pos)` when it matters who's on which side.
+- **Lag compensation** rewinds players (`PositionHistory`) and vehicles (`PoseHistory`) in
+  `combat.rs`, capped at 20 ticks. Explosions aren't rewound.
+- Bevy 0.20 specifics that differ from older docs: `On<Add<T>>` observers, `Message`/`MessageWriter`
+  (not `Event`/`EventWriter` for buffered events), `BorderRadius` is a `Node` field, `FontSize::Px`.
+- **Read network messages in `Update`, not `FixedUpdate`.** Lightyear drops unread messages at the
+  end of every frame, and not every frame runs a fixed tick, so a `FixedUpdate` reader silently
+  loses some (the log says `Unhandled messages ... Clearing`).

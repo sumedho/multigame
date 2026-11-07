@@ -1,0 +1,31 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+shared.workspace = true
+avian3d.workspace = true
+bevy = { workspace = true, features = [
+  "default_app",
+  "std",
+  "bevy_winit",
+  "default_font",
+  "3d_bevy_render",
+  "ui_bevy_render",
+  "webgpu",
+  "tonemapping_luts",
+] }
+lightyear = { workspace = true, features = ["client"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+bevy = { workspace = true, features = ["multi_threaded", "x11", "wayland"] }
+# Native clients connect to a self-signed dev server without pinning its digest.
+lightyear = { workspace = true, features = ["webtransport_dangerous_configuration"] }
+clap = { version = "4", features = ["derive"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+bevy = { workspace = true, features = ["web"] }
+web-sys = { version = "0.3", features = ["Window", "Location"] }
+console_error_panic_hook = "0.1"

@@ -1,0 +1,273 @@
+//! The network protocol: replicated components and player inputs.
+
+use bevy::ecs::entity::MapEntities;
+use bevy::prelude::*;
+use lightyear::prelude::*;
+use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PlayerId(pub PeerId);
+
+#[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PlayerColor(pub Color);
+
+/// Feet position in world space.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, Reflect, Deref, DerefMut)]
+pub struct Position(pub Vec3);
+
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, Reflect, Deref, DerefMut)]
+pub struct Velocity(pub Vec3);
+
+/// Where the player is looking. Yaw around +Y, pitch around local +X (radians).
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+pub struct Look {
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Lightyear compares predicted vs. server state with `PartialEq` to decide whether to roll back.
+/// The server runs native code and browser clients run WASM, so trig functions can differ in the
+/// last bit. A small tolerance stops those harmless differences from causing a rollback every tick.
+const MISPREDICT_EPSILON: f32 = 1e-3;
+
+impl PartialEq for Position {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.abs_diff_eq(other.0, MISPREDICT_EPSILON)
+    }
+}
+
+impl PartialEq for Velocity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.abs_diff_eq(other.0, MISPREDICT_EPSILON)
+    }
+}
+
+impl Ease for Position {
+    fn interpolating_curve_unbounded(start: Self, end: Self) -> impl Curve<Self> {
+        FunctionCurve::new(Interval::UNIT, move |t| Position(start.0.lerp(end.0, t)))
+    }
+}
+
+impl Ease for Look {
+    fn interpolating_curve_unbounded(start: Self, end: Self) -> impl Curve<Self> {
+        FunctionCurve::new(Interval::UNIT, move |t| Look {
+            yaw: lerp_angle(start.yaw, end.yaw, t),
+            pitch: start.pitch + (end.pitch - start.pitch) * t,
+        })
+    }
+}
+
+/// Interpolate between angles the short way round, so a turn from 179° to -179° goes through 180°
+/// and doesn't spin all the way back.
+fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    let delta = (b - a + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU) - core::f32::consts::PI;
+    a + delta * t
+}
+
+/// Ammo, fire-rate cooldown and reload progress. Predicted, so the shooter's own ammo counter and
+/// fire rate respond instantly.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+pub struct Weapon {
+    pub kind: crate::weapon::WeaponKind,
+    /// Ticks until the next shot is allowed.
+    pub cooldown: u16,
+    pub ammo: u16,
+    /// Ticks of reload remaining; 0 when not reloading.
+    pub reload: u16,
+}
+
+/// Server-authoritative only, never predicted: clients just display it.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Health {
+    pub hp: u16,
+    /// Ticks until respawn. Non-zero means the player is dead.
+    pub respawn_in: u16,
+}
+
+impl Health {
+    pub fn full() -> Self {
+        Self { hp: crate::weapon::MAX_HEALTH, respawn_in: 0 }
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.respawn_in == 0
+    }
+}
+
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+pub struct Score {
+    pub kills: u16,
+    pub deaths: u16,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Messages (server -> client events)
+// ---------------------------------------------------------------------------------------------
+
+/// Someone else fired: draw their projectile. Purely cosmetic on the client.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ShotFired {
+    pub shooter: PeerId,
+    pub kind: crate::weapon::ShotKind,
+    pub origin: Vec3,
+    pub velocity: Vec3,
+}
+
+/// Sent to the shooter when one of their projectiles hits someone (for the hit marker).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HitConfirmed {
+    pub damage: u16,
+    pub headshot: bool,
+    pub kill: bool,
+}
+
+/// Sent to the victim, so they can see which direction they're being shot from.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Damaged {
+    pub from: Vec3,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillCause {
+    Plasma,
+    Headshot,
+    Roadkill,
+    /// Killed when the vehicle you were in blew up.
+    Explosion,
+    Grenade,
+    Mine,
+    /// Tank shell.
+    Shell,
+    /// Gunship nose gun.
+    Autocannon,
+    /// Hit the ground too hard (aircraft).
+    Crash,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct KillFeed {
+    pub killer: PeerId,
+    pub victim: PeerId,
+    pub cause: KillCause,
+}
+
+/// A vehicle was destroyed here.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Exploded {
+    pub at: Vec3,
+    /// Blast radius, for the size of the effect.
+    pub radius: f32,
+}
+
+/// Client -> server: put me on this team.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ChooseTeam(pub crate::conquest::Team);
+
+/// Losing one is fine: used for cosmetic shot effects.
+pub struct UnreliableChannel;
+/// Must arrive: hit confirmations, the kill feed.
+pub struct ReliableChannel;
+
+// ---------------------------------------------------------------------------------------------
+// Inputs
+// ---------------------------------------------------------------------------------------------
+
+/// One tick of player input. The client sends this to the server, and both sides use it to
+/// advance the simulation.
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq, Clone, Reflect)]
+pub struct PlayerInput {
+    /// -1, 0 or 1.
+    pub forward: i8,
+    /// -1 (left), 0 or 1 (right).
+    pub strafe: i8,
+    pub jump: bool,
+    pub sprint: bool,
+    pub fire: bool,
+    pub reload: bool,
+    /// Get in or out of a vehicle (E).
+    pub interact: bool,
+    /// Where to respawn when dead: 0 = automatic, 1..=5 = control point A..E (if your team holds it).
+    pub spawn_at: u8,
+    /// Use your class gadget (G).
+    pub gadget: bool,
+    /// Class to respawn as: 0 = keep, 1..=4 = see `Class::from_choice`.
+    pub class_choice: u8,
+    /// The look direction is absolute (not a delta), so a dropped input packet can't make the
+    /// server's aim drift away from the client's.
+    pub look: Look,
+}
+
+impl MapEntities for PlayerInput {
+    fn map_entities<M: EntityMapper>(&mut self, _entity_mapper: &mut M) {}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Protocol registration
+// ---------------------------------------------------------------------------------------------
+
+pub struct ProtocolPlugin;
+
+impl Plugin for ProtocolPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(input::native::InputPlugin::<PlayerInput> {
+            config: input::InputConfig {
+                // Each input message carries the client's interpolation delay: how far in the past
+                // it's seeing other players. The server uses it for lag compensation.
+                lag_compensation: true,
+                ..default()
+            },
+        });
+
+        app.add_channel::<UnreliableChannel>(ChannelSettings {
+            mode: ChannelMode::UnorderedUnreliable,
+            ..default()
+        })
+        .add_direction(NetworkDirection::ServerToClient);
+        app.add_channel::<ReliableChannel>(ChannelSettings {
+            mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+            ..default()
+        })
+        .add_direction(NetworkDirection::Bidirectional);
+        app.register_message::<ShotFired>().add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<HitConfirmed>().add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<Damaged>().add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<KillFeed>().add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<Exploded>().add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<ChooseTeam>().add_direction(NetworkDirection::ClientToServer);
+
+        app.component::<PlayerId>().replicate();
+        app.component::<PlayerColor>().replicate();
+
+        app.component::<Position>()
+            .replicate()
+            .predict()
+            .add_linear_interpolation();
+        app.component::<Velocity>().replicate().predict();
+        app.component::<Look>()
+            .replicate()
+            .predict()
+            .add_linear_interpolation();
+        app.component::<Weapon>().replicate().predict();
+        app.component::<crate::classes::Class>().replicate();
+        app.component::<crate::classes::Gadget>().replicate().predict();
+        app.component::<crate::classes::GrenadeMarker>().replicate();
+        app.component::<crate::classes::MineMarker>().replicate();
+        app.component::<Health>().replicate();
+        app.component::<Score>().replicate();
+
+        app.component::<crate::vehicle::Vehicle>().replicate();
+        app.component::<crate::vehicle::VehicleHealth>().replicate();
+        app.component::<crate::vehicle::VehicleWeapon>().replicate().predict();
+        app.component::<crate::vehicle::Seated>().replicate();
+
+        app.component::<crate::conquest::Team>().replicate();
+        app.component::<crate::conquest::ControlPoint>().replicate();
+        app.component::<crate::conquest::PointState>().replicate();
+        app.component::<crate::conquest::MatchState>().replicate();
+        // Avian's Position/Rotation/velocities are registered by LightyearAvianPlugin.
+    }
+}

@@ -1,0 +1,135 @@
+# Multigame
+
+A low-poly sci-fi combined-arms shooter: classes, vehicles and aircraft on big maps, in the
+spirit of the early-2000s large-scale team shooters. Everything is Rust:
+
+- **Server:** headless Bevy + [lightyear](https://github.com/cBournhonesque/lightyear), authoritative, 64 Hz tick, 20 Hz snapshots.
+- **Client:** Bevy. Builds natively (Metal/Vulkan/DX12) and for the browser (WASM + WebGPU).
+- **Transport:** WebTransport (QUIC), so browser and native clients both get unreliable datagrams.
+
+## Layout
+
+```
+crates/shared   protocol (replicated components, inputs, messages), movement, weapon rules,
+                ballistics, hitboxes, level layout, vehicle physics (Avian). Runs on BOTH
+                sides, so client prediction matches the server
+crates/server   authoritative server: projectiles, lag-compensated hits, damage, respawns, bots,
+                vehicle seats / roadkills / destruction
+crates/client   renderer, input, prediction/interpolation, tracers, gun model, HUD,
+                vehicle models and timeline switching (you predict the vehicle you drive)
+```
+
+## Running
+
+```sh
+# 1. Server. Prints a browser URL that includes the certificate digest.
+cargo run -p server
+
+# 2a. Native client (as many as you like)
+cargo run -p client                 # connects to 127.0.0.1:5888
+cargo run -p client -- 10.0.0.5:5888
+
+# 2b. Browser client
+cd crates/client && trunk serve     # then open the URL the server printed:
+                                    # http://localhost:8090/#digest=<HEX>
+```
+
+Click the window to capture the mouse. Controls: WASD to move, Space to jump, Shift to sprint,
+left mouse to fire, right mouse to zoom (marksman rifle), R to reload, G to use your gadget, E to
+get in or out of a vehicle, T to switch team, Q to pick your next class, 1-5 to choose where to
+respawn, Esc to release the mouse.
+
+**Classes** (pick with Q while dead; applies when you respawn):
+
+| Class    | Weapon         | Gadget (G)                                                       |
+|----------|----------------|------------------------------------------------------------------|
+| Assault  | Plasma rifle   | Grenades (2)                                                     |
+| Engineer | Carbine        | Hold by a vehicle to repair it; otherwise plant an anti-vehicle mine (3) |
+| Medic    | Carbine        | Hold to heal the nearest hurt teammate (or yourself, slowly)    |
+| Recon    | Marksman rifle | Jetpack (hold G); right mouse zooms; one-shot headshots          |
+
+**Vehicles**: each base has a buggy, a hover tank and a VTOL gunship; two more buggies sit on the
+flanks. Tank: the driver steers and aims the turret with the mouse, LMB fires the cannon (2.5s
+reload), with a gunner in the top hatch. Gunship: W/S/A/D thrust, Space up, Shift down, it turns
+to face your view, LMB fires the nose autocannon; there's a door gunner seat. An empty gunship
+falls out of the sky.
+
+**Map**: *Highlands*, 400 x 400 m of rolling low-poly terrain (`crates/shared/maps/highlands.json`),
+bases about 320 m apart.
+
+**Conquest**: two teams, Cobalt (blue) and Ember (orange), and five control points. A and E are
+the teams' bases and can't be captured; B, C (the central tower, ground or roof) and D start
+neutral. Stand in a point's ring to capture it (faster with more teammates; equal numbers of both
+teams freeze it). An enemy point has to be neutralised first. Every death costs your team a
+ticket, and the team holding fewer points bleeds tickets. First team to zero loses; a new round
+starts 10 seconds later. You respawn at any point your team holds. No friendly fire.
+
+**Hover buggy** (four around the map): E near one to drive, or to ride as gunner if someone's
+already driving. Driving: W/S throttle, A/D steer, Shift boost, Space hop, mouse orbits the chase
+camera. Gunners stand on the back deck and shoot. Buggies can be shot to pieces (killing whoever's
+inside) and respawn 12s later; driving into people at speed kills them; you can stand on a
+buggy's roof and get carried along.
+
+### Training bots
+
+Nobody to play with? The server can add bots:
+
+```sh
+cargo run -p server -- --bots 8 --bots-shoot       # a 4v4 conquest match, mixed classes
+cargo run -p server -- --bots 4                    # bots that capture points but don't shoot
+cargo run -p server -- --bots 4 --bots-shoot       # ...and shoot back
+cargo run -p server -- --bots 3 --bots-move strafe # shooting range: steady side-to-side strafing
+```
+
+`cargo run -p server -- --help` and `cargo run -p client -- --help` list every option.
+
+### Tests
+
+```sh
+cargo test -p shared        # movement, collision, weapon timing, hitboxes
+cargo test -p server        # gameplay simulation tests: real server logic, no network, ~1s
+scripts/e2e.sh all          # real network + headless scripted clients (hits, vehicle, destroy, heavy)
+```
+
+### Developer tools
+
+- **Dev API** (debug server builds, `127.0.0.1:5899`): `GET /state`, `GET /events?since=N`,
+  `POST /cmd` to teleport, damage, seat players, spawn bots and vehicles, or drive a bot.
+- **Event log**: `--events target/dev/events.jsonl` writes every gameplay event as a JSON line.
+- **Headless clients**: `client --headless --script driver|gunner|attacker|autofire`.
+- **Screenshots**: `scripts/shot.sh out.png 6 [client args]` (server + bots + client; renders offscreen with the window hidden). Stage scenes through the dev API with `STAGE=...`; see the script header.
+- The server prints a `READY ...` line when listening, and `--exit-after <secs>` on both binaries
+  makes bounded runs easy.
+
+See CLAUDE.md for how these fit together.
+
+### Notes
+
+- The server's self-signed certificate is kept in `target/dev-cert` and reused for 13 days
+  (browsers accept at most 14), so the browser URL stays the same across restarts. Browsers only
+  trust it through the `#digest=` in the URL.
+- To play from another machine on your LAN, start the server with
+  `cargo run -p server -- --sans 192.168.x.y`, then open
+  `http://<your-ip>:8090/#digest=...&server=192.168.x.y:5888` (and set `addresses` in
+  `crates/client/Trunk.toml` to `0.0.0.0`).
+- Auth is dev-only (a zero netcode key with client-chosen ids). It gets replaced with connect
+  tokens from a backend before anything goes public.
+
+## Roadmap
+
+1. **Netcode skeleton** ✅ Players walk and jump around a blocky arena, with prediction and interpolation.
+2. **One gun, one class** ✅ Plasma rifle with real projectiles (travel time, slight drop), server
+   hit registration with lag compensation, headshots, health, a kill feed, respawning away from
+   enemies, and training bots.
+3. **First vehicle** ✅ Hover buggy on Avian physics: driver and gunner seats, getting in and
+   out, the driver predicts it (lightyear timeline switching), riding on roofs, roadkills, damage,
+   explosions and respawning.
+4. **Conquest** ✅ Two teams, five control points (two uncapturable bases), capturing and
+   contesting, tickets and bleed, rounds, choosing where to respawn, team switching, no friendly
+   fire, and bots that play the objective.
+5. **Classes, heavy vehicles, a real map** ✅
+   - 5a: four classes with data-driven weapons; grenades, mines, repairing, healing, jetpack.
+   - 5b: hover tank with a turret and cannon (splash damage).
+   - 5c: VTOL gunship with an arcade flight model and autocannon; crashes; lag compensation
+     for shots at vehicles.
+   - 5d: a 400 m heightmap map loaded from a data file, shared by server and client.
