@@ -1297,7 +1297,8 @@ fn engineer_bots_take_on_vehicles_with_rockets() {
     let team = sim.team(bot);
     // An enemy buggy parked 35 m away, in front of it (bots face the middle of the map).
     let ahead = (Vec3::ZERO - OPEN_()).with_y(0.0).normalize() * 35.0;
-    let (_, buggy) = crewed(&mut sim, Vehicle::Buggy, team.other(), OPEN_() + ahead, 0.0);
+    let at = OPEN_() + ahead;
+    let (_, buggy) = crewed(&mut sim, Vehicle::Buggy, team.other(), at.with_y(shared::terrain::height_at(at)), 0.0);
     sim.teleport(bot, OPEN_());
     for _ in 0..64 * 12 {
         sim.step(1);
@@ -1723,7 +1724,9 @@ fn the_recon_smg_shreds_up_close_but_fades_with_range() {
 /// range with the launcher out.
 fn aa_setup() -> (Sim, Entity, Entity, Entity) {
     let mut sim = Sim::new();
-    let (pilot, ship) = crewed(&mut sim, Vehicle::Gunship, Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -60.0), 0.0);
+    // (On the ground there: beyond the test range it isn't flat.)
+    let at = OPEN_() + Vec3::new(0.0, 0.0, -60.0);
+    let (pilot, ship) = crewed(&mut sim, Vehicle::Gunship, Team::Ember, at.with_y(shared::terrain::height_at(at)), 0.0);
     sim.hold(pilot, PlayerInput { jump: true, ..default() }, 64 * 2);
     sim.set_input(pilot, PlayerInput::default());
     let eng = sim.spawn_player_on(Team::Cobalt, OPEN_());
@@ -1788,7 +1791,8 @@ fn flares_break_the_lock_and_shake_off_the_missile() {
     track(&mut sim, eng, ship, 1, true);
     // The pilot hears it coming and drops flares.
     sim.hold(pilot, PlayerInput { flares: true, ..default() }, 4);
-    sim.hold(pilot, PlayerInput { strafe: 1, ..default() }, 64 * 3);
+    // (Long enough for the missile to have arrived, short of the flares' burn: 2 of its 3 s.)
+    sim.hold(pilot, PlayerInput { strafe: 1, ..default() }, 64 * 2);
     assert_eq!(sim.hull(ship), hull, "the missile should have been decoyed");
     assert_eq!(sim.events_where(|e| matches!(e, GameEvent::MissileLost { flares: true, .. })).len(), 1);
     // While they burn, no lock builds.

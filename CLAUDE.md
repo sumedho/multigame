@@ -171,7 +171,10 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   same hills), `features` (ridge / trench / plateau / road / river / lake), points, vehicles, structures
   (house / compound / tower / bunker / wall / sandbags / ruin / rocks), crates, test range. Edit with the editor, or
   by hand (one entry per line); `map::parse` validates. After changing the map, run the sim tests
-  (they use the test range, and the house and sandbags at point C) and `scripts/playtest.sh`.
+  (they use the test range, and the house and sandbags at point C) and `scripts/playtest.sh` or the
+  balance tool. Keep Highlands point-symmetric ((x, z) -> (-x, -z) swaps the teams): every
+  structure, feature, supply and vehicle has its mirror (only the test range doesn't). Beyond the
+  test range the ground isn't flat: place things there at `terrain::height_at`.
 - **The map is big (400 m).** End-to-end scenarios are staged with the dev API (teleporting
   players into place) rather than having scripted clients walk across it.
 - **Scripted clients press E once, then wait** a second: seating comes back from the server a few
@@ -197,7 +200,10 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   player twice, step past `SPAWN_SHIELD_TICKS` in between.
 - **Bots** (`bots.rs`): roles rotate every 45 s (assault / flank / defend), field of view and a
   reaction delay, turn-rate-limited aim, per-weapon lead, gadgets, and driving/flying vehicles.
-  `/state` shows each bot's `brain` (role, goal, engaged, ride) for debugging.
+  `/state` shows each bot's `brain` (role, goal, engaged, ride) for debugging. Bots alternate
+  teams by index, so anything about how one plays (which way it dodges or goes round, where it
+  starts) comes from `Bot::mate` (`index / 2`), never the index's parity: that once made Cobalt
+  win twice as often.
 - **Teams everywhere.** Every player has a `Team`. Damage, roadkills and vehicle boarding check
   it (no friendly fire, no boarding enemy-occupied vehicles). In sim tests use
   `spawn_player_on(team, pos)` when it matters who's on which side.

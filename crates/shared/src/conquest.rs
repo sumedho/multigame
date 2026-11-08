@@ -229,10 +229,13 @@ fn spawn_spots(def: &PointDef, seed: u64) -> Vec<Vec3> {
     // Bases are big and safe: spread out around them, clear of the flag. Elsewhere, spawn inside
     // the zone (holding it).
     let ring = if def.home.is_some() { def.radius + 4.0 + (seed % 5) as f32 } else { (def.radius - 2.0).max(1.5) };
+    // The map is point-symmetric, so Ember's base ring is Cobalt's turned half round: the same
+    // seed puts both teams the same way round from their base towards the middle.
+    let turn = if def.home == Some(Team::Ember) { core::f32::consts::PI } else { 0.0 };
     (0..SPOTS)
         .map(|i| {
             let k = (i + seed as usize) % SPOTS;
-            let angle = k as f32 / SPOTS as f32 * core::f32::consts::TAU;
+            let angle = k as f32 / SPOTS as f32 * core::f32::consts::TAU + turn;
             let p = def.pos + Vec3::new(angle.cos(), 0.0, angle.sin()) * ring;
             p.with_y(crate::terrain::height_at(p))
         })

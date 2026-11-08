@@ -188,7 +188,15 @@ impl Bot {
     }
 
     fn reaction_ticks(&self) -> u32 {
-        REACTION_TICKS + (self.index % 3) * 5
+        REACTION_TICKS + (self.mate() % 3) * 5
+    }
+
+    /// Its place in its team. Bots alternate teams by index, so the two with the same `mate` are
+    /// mirror images of each other: anything about how a bot plays (which way it goes round, which
+    /// way it dodges, where it starts) should come from this, not the index, or one team plays
+    /// differently from the other.
+    fn mate(&self) -> u32 {
+        self.index / 2
     }
 }
 
@@ -222,7 +230,8 @@ pub fn spawn_bot(world: &mut World, spawn: Option<Vec3>) -> Entity {
     };
     let peer = PeerId::Local(1000 + index as u64);
     let team = crate::conquest::pick_team(world);
-    let spawn = spawn.unwrap_or_else(|| spawn_spot(&points()[home_point(team)], index as u64));
+    // (`index / 2`, as `Bot::mate`: the two teams' bots start in mirrored spots.)
+    let spawn = spawn.unwrap_or_else(|| spawn_spot(&points()[home_point(team)], (index / 2) as u64));
     let entity = world
         .spawn((
             crate::player_bundle(peer, spawn, team),
@@ -439,7 +448,7 @@ fn bot_think(
             bot.target = None;
             bot.stalls = 0;
             bot.aim = Look { yaw: yaw_towards_center(pos.0), pitch: 0.0 };
-            if bot.role != Role::Defend && (bot.index + bot.lives).is_multiple_of(3) {
+            if bot.role != Role::Defend && (bot.mate() + bot.lives).is_multiple_of(3) {
                 bot.ride = pick_vehicle(pos.0, *team, &world, &claimed);
                 claimed.extend(bot.ride);
             }
@@ -536,7 +545,7 @@ fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &Situation) -
                     let (ea, eb) = (enemies_near(*a), enemies_near(*b));
                     Some(if ea != eb {
                         if ea < eb { *a } else { *b }
-                    } else if (index / 2 + team.index() as u32).is_multiple_of(2) {
+                    } else if (index / 2).is_multiple_of(2) {
                         *a
                     } else {
                         *b
@@ -1141,7 +1150,7 @@ fn on_foot(
     }
 
     let in_goal = in_zone(goal, pos);
-    let side = if bot.index.is_multiple_of(4) { 1.0 } else { -1.0 };
+    let side = if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 };
     let (next, careful) = route_with_care(pos, goal.pos, team, side, world);
 
     // Engineers take on vehicles with the launcher (while it has rockets), everything else with
@@ -1179,7 +1188,7 @@ fn on_foot(
             // Flankers don't stop to trade shots: keep heading for the objective, firing on the move.
             (input.forward, input.strafe) = move_towards(bot.aim.yaw, pos, next);
         } else {
-            let period = 40 + bot.index % 20;
+            let period = 40 + bot.mate() % 20;
             input.strafe = if (bot.ticks / period).is_multiple_of(2) { 1 } else { -1 };
             input.forward = if enemy.dist > 28.0 { 1 } else if enemy.dist < 9.0 { -1 } else { 0 };
         }
@@ -1260,7 +1269,7 @@ fn on_foot(
         input.sprint = true;
         // Weave a little, so they're not trivially easy to hit (not while detouring).
         if detour == 0.0 && !careful {
-            input.strafe = if (bot.ticks / 40 + bot.index).is_multiple_of(2) { 1 } else { -1 };
+            input.strafe = if (bot.ticks / 40 + bot.mate()).is_multiple_of(2) { 1 } else { -1 };
         }
         input.jump = r.is_multiple_of(7) && bot.ticks % 90 < 10;
     }
@@ -1388,7 +1397,7 @@ fn drive(
             if enemy.is_some() {
                 input.forward = 1;
                 // A dodge now and then.
-                input.strafe = if (bot.ticks / 50 + bot.index).is_multiple_of(5) { if bot.index.is_multiple_of(2) { 1 } else { -1 } } else { 0 };
+                input.strafe = if (bot.ticks / 50 + bot.mate()).is_multiple_of(5) { if bot.mate().is_multiple_of(2) { 1 } else { -1 } } else { 0 };
             } else {
                 let ground = shared::terrain::height_at(v.pos);
                 // Keep low: nose down a touch when above skimming height, up a touch below it.
@@ -1431,7 +1440,7 @@ fn drive(
                 goal.pos
             } else {
                 let rel = v.pos - goal.pos;
-                let angle = rel.z.atan2(rel.x) + if bot.index.is_multiple_of(2) { 0.6 } else { -0.6 };
+                let angle = rel.z.atan2(rel.x) + if bot.mate().is_multiple_of(2) { 0.6 } else { -0.6 };
                 goal.pos + Vec3::new(angle.cos(), 0.0, angle.sin()) * 40.0
             };
             if let Some(enemy) = &enemy {
@@ -1454,7 +1463,7 @@ fn drive(
             if bot.reversing > 0 {
                 bot.reversing -= 1;
                 input.forward = -1;
-                input.strafe = if bot.index.is_multiple_of(2) { 1 } else { -1 };
+                input.strafe = if bot.mate().is_multiple_of(2) { 1 } else { -1 };
             } else if !hold {
                 input.strafe = if err > 0.12 {
                     -1

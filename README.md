@@ -110,13 +110,15 @@ starts 10 seconds later (180 tickets each by default). You respawn at any point 
 unless enemies are in its ring (then the nearest safe one), with two seconds of spawn protection
 that ends when you fire. No friendly fire.
 
-**The map** (Highlands): bases at the west and east ends, and three objectives in a line down the
-middle, each the same distance from both bases. Every objective is a two-storey house inside a
+**The map** (Highlands): bases at the west and east ends, and three objectives down the middle:
+C in the centre, and B and D staggered 25 m towards one team each (B is a little nearer Cobalt,
+D nearer Ember), so each side has a point to hold and one to push for. The map is
+point-symmetric: turned half round, Cobalt's side is Ember's. Every objective is a two-storey house inside a
 walled compound: doorways, windows to shoot through, stairs to the first floor and the roof (the
 flag flies up there, and the capture zone covers every floor), and a perimeter wall with gates,
-firing slots and collapsed stretches to vault. B, to the north, sits on a raised plateau with
-open ground round it; C, in the centre, is linked to B and D by trenches; D, to the south, is down
-in a sunken quarry among boulders. A river runs between each base and the middle: on foot you
+firing slots and collapsed stretches to vault. B and D each sit on a low rise with boulders
+round them; C, in the centre, is linked to them by trenches, with ruins and rocks about 35 m out
+on its approaches for cover. A river runs between each base and the middle: on foot you
 cross at its bridges (the centre lane and the roads) or wade the shallow fords (north and south
 lanes). Fall in and you swim: slowly, gun stowed, with six seconds of air before you drown.
 Hover vehicles skim straight over. Ridges split each side into north, centre and south lanes, with gaps to switch
