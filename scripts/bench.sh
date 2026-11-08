@@ -6,6 +6,10 @@
 #
 #   scripts/bench.sh [secs] [bots]        # default 20 s, 16 bots
 #   PROFILE=release scripts/bench.sh      # an optimised build (what players get); default dev
+#   CLIENT=path/to/client scripts/bench.sh  # benchmark a particular client binary
+#   CLIENT_ARGS='--script launcher --class engineer' scripts/bench.sh   # the player's own view
+#   STAGE='...' scripts/bench.sh          # zsh run STAGE_AT seconds (default 8) into the run, e.g.
+#                                         # dev API calls on localhost:5985 to set off effects
 #
 # Results: target/bench/latest.json (and previous.json, the run before). Uses ports 5955 (game)
 # and 5985 (dev API). Run it on an idle machine: anything else using the GPU skews the numbers.
@@ -26,7 +30,8 @@ fi
 [ -f $D/latest.json ] && mv $D/latest.json $D/previous.json
 $BIN/server --port 5955 --dev-api-port 5985 --bots $BOTS --bots-shoot --exit-after $(( SECS + 30 )) > $D/server.log 2>&1 &
 until grep -q READY $D/server.log; do sleep 0.3; done
-NO_COLOR=1 $BIN/client 127.0.0.1:5955 --bench $SECS --bench-out $D/latest.json > $D/client.log 2>&1
+[ -n "${STAGE:-}" ] && ( sleep ${STAGE_AT:-8}; zsh -c "$STAGE" ) > $D/stage.log 2>&1 &
+NO_COLOR=1 ${CLIENT:-$BIN/client} 127.0.0.1:5955 ${=CLIENT_ARGS:-} --bench $SECS --bench-out $D/latest.json > $D/client.log 2>&1
 kill %1 2>/dev/null
 wait 2>/dev/null
 if [ ! -f $D/latest.json ]; then
@@ -37,4 +42,6 @@ jq -r '"\(.adapter)  \(.resolution[0])x\(.resolution[1])  \(.frames) frames  \(.
 show() { jq -r '"avg \(.fps_avg | floor) fps   frame ms: avg \(.frame_ms_avg*100|floor/100)  p50 \(.frame_ms_p50*100|floor/100)  p95 \(.frame_ms_p95*100|floor/100)  p99 \(.frame_ms_p99*100|floor/100)  max \(.frame_ms_max*100|floor/100)"' $1; }
 echo "now:      $(show $D/latest.json)"
 [ -f $D/previous.json ] && echo "previous: $(show $D/previous.json)"
+jq -r '"pipelines compiled during the warm-up: \(.warmup_pipelines), after it: \(.late_pipelines | length)" + (if (.late_pipelines | length) > 0 then "\n  " + ([.late_pipelines[] | "\(.[0] * 10 | floor / 10)s \(.[1])"] | join("\n  ")) else "" end)' $D/latest.json
+jq -r 'if (.spikes | length) > 0 then "hitches (> 50 ms): " + ([.spikes[] | "\(.[1] | floor) ms at \(.[0] * 10 | floor / 10)s"] | join(", ")) else "no hitches over 50 ms" end' $D/latest.json
 exit 0

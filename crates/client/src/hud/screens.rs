@@ -265,7 +265,7 @@ fn update_status(
     } else if !captured {
         "CLICK TO PLAY".to_string()
     } else {
-        format!("{} players   |   Tab scores   Esc release mouse", remotes.iter().count() + 1)
+        format!("{} players   |   Z ping   M map   Tab scores   Esc release mouse", remotes.iter().count() + 1)
     };
     color.0 = if captured || local.is_empty() { MUTED } else { ACCENT };
 }

@@ -38,9 +38,18 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
 - **HUD** (`client/src/hud/`): `style.rs` has the look (Rajdhani font embedded from `fonts/`,
   colours, `plate`/`bar`/`keycap` helpers, `UiScale` from window height); one module per panel
   (`vitals`, `weapon`, `vehicle`, `reticle` arcs drawn with conic `BorderGradient`s, `conquest`,
-  `screens`, `markers`). Several systems mutate `Node`/`BackgroundColor`: overlapping queries
-  panic at startup (B0001), so use `Without<>` filters or a `ParamSet`, and screenshot after
-  changes (a panicking client makes `shot-lib.sh`'s `ready` give up after 30 s).
+  `screens`, `markers`, `minimap` (a picture of the map drawn at startup), `pings`). Several
+  systems mutate `Node`/`BackgroundColor`/`UiTransform`: overlapping queries panic at startup
+  (B0001), so use `Without<>` filters or a `ParamSet`. `hud::tests` builds every HUD system, so
+  `cargo test -p client` catches that.
+- **Pings**: the client works out what's under the crosshair (`hud/pings.rs`) and sends a
+  `PingRequest`; the server (`pings.rs`) rate-limits it and sends `PingPlaced` to that team's
+  players only. Bots queue spots in `PingQueue`. Events: `pinged`.
+- **Pipeline warm-up** (`warmup.rs`): on macOS and in the browser Bevy compiles GPU pipelines
+  synchronously the first time they're needed, which hitches badly with a cold shader cache. So
+  every new material gets an invisible speck in front of the camera for a few frames, and the UI
+  gradient pipeline is used once at startup. A new kind of thing drawn (a new vertex layout, a new
+  material type, a new UI feature) may need adding there; `bench.sh` shows late pipelines.
 - **Sound**: write a `sound::PlaySfx` message (`PlaySfx::at(Sfx::X, pos)` for spatial,
   `PlaySfx::local` for "about you"). All sounds are synthesised in `sound.rs` (tests check they're
   audible, don't clip, decode, and that loops are seamless). Screenshot mode is muted. Spatial
@@ -68,7 +77,10 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
 5. `scripts/bench.sh [secs] [bots]` (`PROFILE=release` for an optimised build): rendering
    benchmark. The client (`--bench`) flies a fixed loop round the middle of the map, offscreen
    and uncapped, against a server full of bots, and reports frame times (avg, p50/p95/p99, max),
-   compared with the previous run. Use it before and after rendering changes.
+   compared with the previous run. Use it before and after rendering changes. It also lists
+   hitches (> 50 ms frames) and "late pipelines" (GPU pipelines first compiled after loading).
+   `CLIENT_ARGS='--script launcher --class engineer'` measures a first-person view instead;
+   `STAGE='...'` runs dev API calls mid-run (dev builds only: release has no dev API).
 
 Run `cargo clippy --workspace --all-targets` (should be clean) and
 `cargo build -p client --target wasm32-unknown-unknown` (the browser build) before finishing.

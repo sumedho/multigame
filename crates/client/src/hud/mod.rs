@@ -4,6 +4,8 @@
 
 mod conquest;
 mod markers;
+mod minimap;
+pub(crate) mod pings;
 mod reticle;
 mod screens;
 mod style;
@@ -35,6 +37,8 @@ impl Plugin for HudPlugin {
                 conquest::ConquestHudPlugin,
                 screens::ScreensPlugin,
                 markers::MarkersPlugin,
+                minimap::MinimapPlugin,
+                pings::PingsPlugin,
             ))
             .add_systems(OnEnter(crate::GameState::Playing), spawn_hud)
             .add_systems(
@@ -87,11 +91,13 @@ const HITMARKER_SECS: f32 = 0.18;
 const INDICATOR_SECS: f32 = 1.4;
 const KILL_FEED_SECS: f32 = 6.0;
 
-fn spawn_hud(mut commands: Commands) {
+fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     // Full-screen red for damage, low health and death (first, so it's underneath), and the
     // health panel.
     vitals::spawn(&mut commands);
     markers::spawn(&mut commands);
+    pings::spawn(&mut commands);
+    minimap::spawn(&mut commands, &mut images);
     weapon::spawn(&mut commands);
     vehicle::spawn(&mut commands);
     reticle::spawn(&mut commands);
@@ -352,4 +358,24 @@ fn update_breath(
     let secs = breath.0 as f32 / shared::FIXED_TIMESTEP_HZ as f32;
     text.0 = format!("OUT OF YOUR DEPTH: GET OUT!  {secs:.1}s of air");
     color.0 = if secs < 2.5 { Color::srgb(1.0, 0.3, 0.25) } else { Color::srgb(0.6, 0.85, 1.0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every HUD system's queries must be compatible (two mutable queries that can match the same
+    /// entity are a panic, but only when the system is first built, i.e. at startup). Build them
+    /// all here so a conflict fails a test rather than the game.
+    #[test]
+    fn hud_systems_have_no_conflicting_queries() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin, bevy::asset::AssetPlugin::default()))
+            .init_state::<crate::GameState>()
+            .add_plugins(HudPlugin);
+        let labels: Vec<_> = app.world().resource::<Schedules>().iter().map(|(_, schedule)| schedule.label()).collect();
+        for label in labels {
+            app.world_mut().schedule_scope(label, |world, schedule| schedule.initialize(world).unwrap());
+        }
+    }
 }

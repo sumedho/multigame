@@ -283,7 +283,7 @@ fn terrain_mesh() -> Mesh {
         .with_inserted_indices(Indices::U32((0..count).collect()))
 }
 
-fn ground_color(height: f32, up: f32, jitter: f32) -> [f32; 4] {
+pub fn ground_color(height: f32, up: f32, jitter: f32) -> [f32; 4] {
     let sand = Vec3::new(0.62, 0.58, 0.42);
     let grass = Vec3::new(0.33, 0.47, 0.30);
     let high_grass = Vec3::new(0.42, 0.50, 0.32);

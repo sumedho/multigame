@@ -228,11 +228,15 @@ fn spawn_remote_tracers(
     mut receivers: Query<&mut MessageReceiver<ShotFired>, With<Client>>,
     assets: Res<CombatAssets>,
     mut sfx: MessageWriter<crate::sound::PlaySfx>,
+    mut recent: ResMut<crate::hud::pings::RecentShots>,
     mut commands: Commands,
 ) {
     for mut receiver in &mut receivers {
         for shot in receiver.receive() {
             sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::shot(shot.kind), shot.origin));
+            // For the minimap: whoever fires gives themselves away for a moment.
+            recent.0.retain(|s| s.0 != shot.shooter);
+            recent.0.push((shot.shooter, shot.origin, 0.0));
             if shot.kind == ShotKind::Rocket {
                 continue;
             }
@@ -417,7 +421,9 @@ pub fn drain_cosmetic_messages(
     mut damaged: Query<&mut MessageReceiver<Damaged>>,
     mut feed: Query<&mut MessageReceiver<KillFeed>>,
     mut exploded: Query<&mut MessageReceiver<Exploded>>,
+    mut pings: Query<&mut MessageReceiver<PingPlaced>>,
 ) {
+    pings.iter_mut().for_each(|mut r| r.receive().for_each(drop));
     shots.iter_mut().for_each(|mut r| r.receive().for_each(drop));
     hits.iter_mut().for_each(|mut r| r.receive().for_each(drop));
     damaged.iter_mut().for_each(|mut r| r.receive().for_each(drop));

@@ -39,6 +39,9 @@ use shared::vehicle::{ENTER_RANGE, Seat, Seated, Vehicle, VehicleHealth, Vehicle
 use shared::level::{NO_RUBBLE, Rubble};
 use shared::weapon::{ShotKind, level_hit, look_direction};
 
+/// A bot spots an enemy for its team at most this often (8 s).
+const SPOT_TICKS: u32 = 8 * 64;
+
 pub struct BotsPlugin;
 
 impl Plugin for BotsPlugin {
@@ -119,6 +122,8 @@ pub struct Bot {
     pub resupplying: bool,
     /// Holding the trigger to steer a rocket in.
     target_rocket: bool,
+    /// When it may next spot an enemy for its team (bot ticks).
+    next_spot: u32,
     /// Ticks until it may press interact / its gadget again.
     interact_wait: u32,
     gadget_wait: u32,
@@ -156,6 +161,7 @@ impl Bot {
             ride: None,
             resupplying: false,
             target_rocket: false,
+            next_spot: 0,
             interact_wait: 0,
             gadget_wait: 0,
             last_goal_dist: f32::MAX,
@@ -271,6 +277,7 @@ struct PlayerInfo {
     hp: u16,
     /// The vehicle they're in.
     vehicle: Option<Entity>,
+    peer: PeerId,
 }
 
 #[derive(Clone, Copy)]
@@ -318,11 +325,12 @@ type BotQuery<'a> = (
 fn bot_think(
     settings: Res<BotSettings>,
     mut bots: Query<BotQuery, Without<ScriptedInput>>,
-    players: Query<(Entity, &Position, &Velocity, &Health, &Team, Option<&Seated>)>,
+    players: Query<(Entity, &Position, &Velocity, &Health, &Team, Option<&Seated>, &PlayerId)>,
     vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &av::LinearVelocity, &VehicleHealth, &VehicleWeapon)>,
     cps: Query<(&ControlPoint, &PointState)>,
     rubble: Query<&Rubble>,
     charges: Query<(&crate::gadgets::Charge, &Position)>,
+    mut pings: ResMut<crate::pings::PingQueue>,
     supply: Query<&SupplyState>,
     pouches: Query<&Position, With<AmmoPouch>>,
     mut nav_cache: Local<NavCache>,
@@ -333,7 +341,7 @@ fn bot_think(
     let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
     let nav = nav_cache.get(rubble);
     let seats: Vec<(Entity, Seat, Team)> =
-        players.iter().filter_map(|(_, _, _, _, t, s)| s.map(|s| (s.vehicle, s.seat, *t))).collect();
+        players.iter().filter_map(|(_, _, _, _, t, s, _)| s.map(|s| (s.vehicle, s.seat, *t))).collect();
     let vehicle_list: Vec<VehicleInfo> = vehicles
         .iter()
         .map(|(entity, kind, pos, rot, vel, hull, gun)| VehicleInfo {
@@ -350,7 +358,7 @@ fn bot_think(
         .collect();
     let player_list: Vec<PlayerInfo> = players
         .iter()
-        .map(|(entity, pos, vel, health, team, seated)| {
+        .map(|(entity, pos, vel, health, team, seated, id)| {
             // Someone in a vehicle moves with it.
             let vel = seated
                 .and_then(|s| vehicle_list.iter().find(|v| v.entity == s.vehicle))
@@ -363,6 +371,7 @@ fn bot_think(
                 alive: health.is_alive(),
                 hp: health.hp,
                 vehicle: seated.map(|s| s.vehicle),
+                peer: id.0,
             }
         })
         .collect();
@@ -429,6 +438,7 @@ fn bot_think(
         bot.goal_role = Some(bot.role);
         bot.alive_goal = alive;
         let goal = points()[goal_index];
+        let target_before = bot.target;
         let mut input = match seated {
             Some(s) => match world.vehicles.iter().find(|v| v.entity == s.vehicle) {
                 Some(v) if s.seat == Seat::Driver => {
@@ -446,6 +456,19 @@ fn bot_think(
                 on_foot(&mut bot, me, pos.0, health, weapon, loadout, *team, *class, gadget, to, &settings, &world)
             }
         };
+
+        // Spot a new enemy for the team (now and then, like a person would).
+        if bot.target != target_before
+            && bot.ticks >= bot.next_spot
+            && let Some(enemy) = bot.target.and_then(|t| world.players.iter().find(|p| p.entity == t))
+        {
+            bot.next_spot = bot.ticks + SPOT_TICKS;
+            let kind = match enemy.vehicle.and_then(|v| world.vehicles.iter().find(|i| i.entity == v)) {
+                Some(v) => PingKind::Vehicle(v.kind),
+                None => PingKind::Enemy,
+            };
+            pings.0.push(crate::pings::QueuedPing { from: me, kind, at: enemy.body, target: Some(enemy.peer) });
+        }
 
         // Set our charges off when the enemy is on top of one and we're clear of it.
         input.detonate = alive && bot.ticks.is_multiple_of(2) && should_detonate(me, pos.0, *team, &world);

@@ -40,7 +40,8 @@ Click the window to capture the mouse. Hold Tab for the scoreboard. Controls: WA
 left mouse to fire, right mouse to aim down the sights (a slight zoom; the marksman rifle's scope
 zooms further), R to reload, 1 / 2 or the mouse wheel to switch weapons (engineer), G to use
 your gadget, F to set off your charges (engineer), E to
-get in or out of a vehicle, T to switch team, Q to pick your next class, 1-5 to choose where to
+get in or out of a vehicle, Z (or the middle mouse button) to ping what you're aiming at for your
+team, M to switch the minimap between close-up and the whole map, T to switch team, Q to pick your next class, 1-5 to choose where to
 respawn, Esc to release the mouse.
 
 **Classes** (pick with Q while dead; applies when you respawn):
@@ -189,6 +190,8 @@ See CLAUDE.md for how these fit together.
    - ✅ Limited ammo and resupplying: spare magazines, ammo crates, dropped pouches, medics
      handing out ammo; health packs; tank shells and an overheating autocannon, with rearm pads
      and engineers. Bots go and resupply.
+   - ✅ Minimap (turns with you; M for the whole map) and pings: spot enemies and vehicles, mark
+     points to attack or defend, or just "here". Bots spot the enemies they fight.
    - ✅ The engineer's guided launcher (steer the rocket while you hold the trigger), with weapon
      switching. Engineer bots use it on vehicles.
    - Hosting: a public server with a real certificate, and the browser build on the web.

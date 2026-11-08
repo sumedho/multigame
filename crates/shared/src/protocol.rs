@@ -250,6 +250,70 @@ pub struct Exploded {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SetName(pub String);
 
+/// What a ping marks.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PingKind {
+    /// "Look here."
+    Here,
+    /// Take this control point (index into `conquest::points()`).
+    Attack(u8),
+    /// Hold this one.
+    Defend(u8),
+    /// An enemy soldier (spotted: the marker follows them).
+    Enemy,
+    /// An enemy vehicle of this kind (followed too).
+    Vehicle(crate::vehicle::Vehicle),
+}
+
+impl PingKind {
+    /// How long the marker stays up.
+    pub fn secs(self) -> f32 {
+        match self {
+            PingKind::Enemy | PingKind::Vehicle(_) => 7.0,
+            PingKind::Here => 10.0,
+            PingKind::Attack(_) | PingKind::Defend(_) => 14.0,
+        }
+    }
+
+    /// What the marker says.
+    pub fn label(self) -> String {
+        let point = |i: u8| crate::conquest::points().get(i as usize).map_or('?', |p| p.name);
+        match self {
+            PingKind::Here => "HERE".into(),
+            PingKind::Attack(i) => format!("ATTACK {}", point(i)),
+            PingKind::Defend(i) => format!("DEFEND {}", point(i)),
+            PingKind::Enemy => "ENEMY".into(),
+            PingKind::Vehicle(v) => format!("ENEMY {}", v.spec().name.to_uppercase()),
+        }
+    }
+
+    /// Marks an enemy (rather than a place).
+    pub fn is_spot(self) -> bool {
+        matches!(self, PingKind::Enemy | PingKind::Vehicle(_))
+    }
+}
+
+/// Client -> server: I'm pinging this. `target` is the enemy soldier spotted (or the driver of the
+/// vehicle), if any.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PingRequest {
+    pub kind: PingKind,
+    pub at: Vec3,
+    pub target: Option<PeerId>,
+}
+
+/// Server -> a team: someone on it pinged.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PingPlaced {
+    pub from: PeerId,
+    pub kind: PingKind,
+    pub at: Vec3,
+    pub target: Option<PeerId>,
+}
+
+/// Seconds between one player's pings.
+pub const PING_COOLDOWN_SECS: f32 = 0.6;
+
 /// Client -> server: put me on this team.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ChooseTeam(pub crate::conquest::Team);
@@ -330,6 +394,8 @@ impl Plugin for ProtocolPlugin {
         app.register_message::<Exploded>().add_direction(NetworkDirection::ServerToClient);
         app.register_message::<ChooseTeam>().add_direction(NetworkDirection::ClientToServer);
         app.register_message::<SetName>().add_direction(NetworkDirection::ClientToServer);
+        app.register_message::<PingRequest>().add_direction(NetworkDirection::ClientToServer);
+        app.register_message::<PingPlaced>().add_direction(NetworkDirection::ServerToClient);
 
         app.component::<PlayerId>().replicate();
         app.component::<PlayerColor>().replicate();

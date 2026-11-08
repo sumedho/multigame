@@ -35,6 +35,7 @@ mod sound;
 mod testing;
 mod vehicles;
 mod supplies;
+mod warmup;
 mod water;
 mod world;
 
@@ -186,6 +187,7 @@ fn main() {
             soldier::SoldierPlugin,
             world::WorldPlugin,
             water::WaterPlugin,
+            warmup::WarmupPlugin,
             player::PlayerViewPlugin,
             combat::CombatPlugin,
             hud::HudPlugin,

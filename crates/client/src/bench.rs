@@ -1,15 +1,28 @@
 //! `--bench <secs>`: a rendering benchmark. The camera flies a fixed loop round the middle of the
 //! map (over the river, the objectives and whatever the bots are doing), rendering offscreen with
-//! no frame cap, while every frame's time is recorded. At the end it prints a summary and writes
+//! no frame cap, while every frame's time is recorded. With a `--script`, it measures the player's
+//! own first-person view instead (e.g. `--script launcher --class engineer`). At the end it prints a summary and writes
 //! it as JSON (`--bench-out`, default `target/bench/latest.json`), then exits. `scripts/bench.sh`
 //! runs it against a server full of bots and compares with the previous run.
 //!
 //! Frame time here is the whole frame (game logic, rendering on the CPU and waiting for the GPU),
 //! which is what decides the frame rate you get.
+//!
+//! It also watches the renderer's pipeline cache: a GPU pipeline that's first needed after the
+//! warm-up (some effect or model nobody had seen yet) is reported as a "late pipeline", with when
+//! it was ready. On macOS and in the browser pipelines are compiled synchronously, so a late one
+//! can stall that frame (badly, if the driver's shader cache is cold).
 
 use crate::player::FpsCamera;
 use bevy::prelude::*;
+use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
+use bevy::render::{Render, RenderApp};
 use serde::Serialize;
+use std::sync::{Arc, Mutex};
+
+/// Pipelines that became ready, as the render world sees them (drained by the main world).
+#[derive(Resource, Clone, Default)]
+struct PipelineLog(Arc<Mutex<Vec<String>>>);
 
 /// Seconds at the start that aren't measured (shaders compiling, assets loading, connecting).
 const WARMUP_SECS: f32 = 4.0;
@@ -20,7 +33,12 @@ pub struct BenchPlugin {
 
 impl Plugin for BenchPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Bench { secs: self.secs, frames: Vec::new(), started: None })
+        let log = PipelineLog::default();
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.insert_resource(log.clone()).add_systems(Render, watch_pipelines);
+        }
+        app.insert_resource(log)
+            .insert_resource(Bench { secs: self.secs, frames: Vec::new(), spikes: Vec::new(), late: Vec::new(), warm_pipelines: 0, started: None })
             .add_systems(Update, record)
             .add_systems(PostUpdate, fly_camera.before(TransformSystems::Propagate).after(crate::player::CameraPlacement));
     }
@@ -31,6 +49,12 @@ struct Bench {
     secs: f32,
     /// Frame times (seconds) since the warm-up ended.
     frames: Vec<f32>,
+    /// Slow frames: (seconds since the client started, milliseconds).
+    spikes: Vec<(f32, f32)>,
+    /// Pipelines first ready after the warm-up: (seconds since start, what).
+    late: Vec<(f32, String)>,
+    /// Pipelines compiled during the warm-up.
+    warm_pipelines: usize,
     /// When measuring started (real seconds).
     started: Option<f32>,
 }
@@ -49,12 +73,53 @@ struct Report {
     meshes: usize,
     adapter: String,
     resolution: [u32; 2],
+    /// Frames over `SPIKE_MS`: [seconds since start, ms], worst first (at most 10).
+    spikes: Vec<[f32; 2]>,
+    /// GPU pipelines first needed after the warm-up (seconds since start, which).
+    late_pipelines: Vec<(f32, String)>,
+    /// How many were compiled during the warm-up.
+    warmup_pipelines: usize,
 }
+
+/// Note each pipeline as it becomes ready.
+fn watch_pipelines(cache: Res<PipelineCache>, log: Res<PipelineLog>, mut ready: Local<Vec<bool>>) {
+    for (i, p) in cache.pipelines().enumerate() {
+        if ready.len() <= i {
+            ready.resize(i + 1, false);
+        }
+        if !ready[i] && matches!(p.state, CachedPipelineState::Ok(_)) {
+            ready[i] = true;
+            let what = match &p.descriptor {
+                bevy::material::descriptor::PipelineDescriptor::RenderPipelineDescriptor(d) => {
+                    format!("{} ({:?})", d.label.as_deref().unwrap_or("render"), d.vertex.shader.path())
+                }
+                bevy::material::descriptor::PipelineDescriptor::MeshPipelineDescriptor(d) => {
+                    format!("{} (mesh)", d.label.as_deref().unwrap_or("mesh"))
+                }
+                bevy::material::descriptor::PipelineDescriptor::ComputePipelineDescriptor(d) => {
+                    format!("{} (compute)", d.label.as_deref().unwrap_or("compute"))
+                }
+            };
+            log.0.lock().unwrap().push(what);
+        }
+    }
+}
+
+/// A frame slower than this is a hitch worth knowing about (3 frames at 60 fps).
+const SPIKE_MS: f32 = 50.0;
 
 /// A loop round the middle of the map at 150 m out and 45 m up, looking in at the centre, once
 /// per run (so every run sees the same views).
-fn fly_camera(time: Res<Time<Real>>, bench: Res<Bench>, mut camera: Query<&mut Transform, With<FpsCamera>>) {
+fn fly_camera(
+    time: Res<Time<Real>>,
+    bench: Res<Bench>,
+    args: Res<crate::Args>,
+    mut camera: Query<&mut Transform, With<FpsCamera>>,
+) {
     let Ok(mut tf) = camera.single_mut() else {
+        return;
+    };
+    if args.script.is_some() {
         return;
     };
     let t = bench.started.map_or(0.0, |s| (time.elapsed_secs() - s) / bench.secs);
@@ -70,17 +135,33 @@ fn record(
     entities: Query<Entity>,
     meshes: Res<Assets<Mesh>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    log: Res<PipelineLog>,
     args: Res<crate::Args>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = time.elapsed_secs();
+    let fresh: Vec<String> = log.0.lock().unwrap().drain(..).collect();
+    if bench.started.is_some() {
+        for what in fresh {
+            warn!("BENCH LATE PIPELINE at {now:.2}s: {what}");
+            bench.late.push((now, what));
+        }
+    } else {
+        bench.warm_pipelines += fresh.len();
+    }
     let Some(started) = bench.started else {
         if now >= WARMUP_SECS {
             bench.started = Some(now);
         }
         return;
     };
-    bench.frames.push(time.delta_secs());
+    let dt = time.delta_secs();
+    bench.frames.push(dt);
+    if dt * 1000.0 > SPIKE_MS {
+        // Logged as it happens, so it can be lined up with the rest of the log.
+        warn!("BENCH SPIKE {:.1} ms at {now:.2}s", dt * 1000.0);
+        bench.spikes.push((now, dt * 1000.0));
+    }
     if now - started < bench.secs {
         return;
     }
@@ -101,6 +182,13 @@ fn record(
         meshes: meshes.len(),
         adapter: adapter.map_or("unknown".into(), |a| a.name.clone()),
         resolution: [1280, 720],
+        spikes: {
+            let mut s = bench.spikes.clone();
+            s.sort_by(|a, b| b.1.total_cmp(&a.1));
+            s.into_iter().take(10).map(|(t, ms)| [t, ms]).collect()
+        },
+        late_pipelines: bench.late.clone(),
+        warmup_pipelines: bench.warm_pipelines,
     };
     let json = serde_json::to_string_pretty(&report).unwrap();
     println!("BENCH {}", serde_json::to_string(&report).unwrap());

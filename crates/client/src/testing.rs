@@ -9,6 +9,7 @@
 //! `--script attacker`: walk to within 15m of a buggy with a driver and shoot it.
 //! `--script tank`: get in your base's tank, drive forward firing the cannon every 3s, get out.
 //! `--script pilot`: get in your base's gunship, climb, fly forward, hover, come down, get out.
+//! `--script pinger`: ping ("here", where it stands) every two seconds.
 //! `--script launcher` (with `--class engineer`): bring out the launcher and keep firing, holding
 //! the trigger and sweeping the aim from side to side, so the rockets weave.
 
@@ -37,6 +38,10 @@ impl Plugin for TestingPlugin {
             app.add_systems(Update, crate::menu::test_fill_and_deploy.run_if(in_state(crate::GameState::Menu)));
             return;
         }
+        if role == "pinger" {
+            app.add_systems(Update, test_pinger);
+            return;
+        }
         if role == "launcher" {
             app.add_systems(
                 FixedPreUpdate,
@@ -52,7 +57,7 @@ impl Plugin for TestingPlugin {
             return;
         }
         if !["driver", "gunner", "attacker", "tank", "pilot"].contains(&role.as_str()) {
-            panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot, autofire, launcher or menu)");
+            panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot, autofire, launcher, pinger or menu)");
         }
         let kind = match role.as_str() {
             "tank" => Some(Vehicle::Tank),
@@ -318,4 +323,23 @@ fn test_launcher(
     let t = *ticks as f32 / 64.0;
     local_look.0 = Look { yaw: base + 0.45 * (t * 1.1).sin(), pitch: 0.03 };
     action.0 = PlayerInput { slot: 2, fire: true, look: local_look.0, ..default() };
+}
+
+/// `--script pinger`: a "here" ping every two seconds, for testing that pings get through.
+fn test_pinger(
+    time: Res<Time>,
+    me: Query<&Position, With<LocalPlayer>>,
+    mut senders: Query<&mut MessageSender<PingRequest>, (With<Client>, With<Connected>)>,
+    mut next: Local<f32>,
+) {
+    let Ok(pos) = me.single() else {
+        return;
+    };
+    if time.elapsed_secs() < *next {
+        return;
+    }
+    *next = time.elapsed_secs() + 2.0;
+    for mut sender in &mut senders {
+        sender.send::<ReliableChannel>(PingRequest { kind: PingKind::Here, at: pos.0, target: None });
+    }
 }

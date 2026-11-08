@@ -57,10 +57,11 @@ run() { # mode
   case $mode in
     hits)
       $client --script autofire --team ember > $dir/client1.log 2>&1 &
+      $client --script pinger --team cobalt > $dir/client2.log 2>&1 &
       # Put the client on the test range, with the enemy bots strafing 25m in front of it.
       wait_state '[.players[] | select(.bot|not) | select(.team=="Ember")] | length == 1' 20
       local tr=$(state | jq -c '.map.test_range')
-      local me=$(state | jq '.players[] | select(.bot|not) | .id')
+      local me=$(state | jq '.players[] | select(.bot|not) | select(.team=="Ember") | .id')
       api "{\"cmd\":\"teleport\",\"id\":$me,\"pos\":$tr}" > /dev/null
       local i=0
       for bot in $(state | jq '.players[] | select(.bot and .team=="Cobalt") | .id'); do
@@ -112,7 +113,8 @@ run() { # mode
   case $mode in
     hits)
       check "player hits" $(count '.type=="player_hit"') ge 10
-      check "kills" $(count '.type=="player_killed"') ge 1 ;;
+      check "kills" $(count '.type=="player_killed"') ge 1
+      check "pings from a client" $(count '.type=="pinged" and (.peer | startswith("client:"))') ge 3 ;;
     vehicle)
       check "switched team on request" $(count '.type=="team_changed" and .team=="Cobalt"') ge 1
       check "got in (driver + gunner)" $(count '.type=="entered_vehicle"') ge 2

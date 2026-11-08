@@ -39,6 +39,8 @@ pub enum GameEvent {
     VehicleSpawned { vehicle: u64, pos: [f32; 3] },
     /// A blast destroyed `blocks` pieces of walls, bridges, crates or sandbags.
     StructureDamaged { by: String, blocks: u32, at: [f32; 3] },
+    /// Marked something for their team (`what`: "ENEMY TANK", "ATTACK B", "HERE"...).
+    Pinged { peer: String, what: String },
     /// Took a health pack or someone's dropped ammo pouch.
     PickedUp { peer: String, item: String },
     /// Got a magazine from an ammo crate (`from: "crate"`) or a medic (`"medic"`).

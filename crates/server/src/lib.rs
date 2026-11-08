@@ -15,6 +15,7 @@ pub mod devapi;
 pub mod events;
 pub mod gadgets;
 pub mod names;
+pub mod pings;
 pub mod sim;
 pub mod supplies;
 pub mod vehicles;
@@ -43,6 +44,7 @@ impl Plugin for GamePlugin {
             vehicles::VehiclesPlugin,
             names::NamesPlugin,
             supplies::SuppliesPlugin,
+            pings::PingsPlugin,
         ));
     }
 }

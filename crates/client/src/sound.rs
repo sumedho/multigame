@@ -73,10 +73,12 @@ pub enum Sfx {
     Overheat,
     /// A rocket leaving the launcher.
     Rocket,
+    /// A teammate pinged something.
+    Ping,
 }
 
 impl Sfx {
-    const ALL: [Sfx; 24] = [
+    const ALL: [Sfx; 25] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Marksman,
@@ -101,6 +103,7 @@ impl Sfx {
         Sfx::Pickup,
         Sfx::Overheat,
         Sfx::Rocket,
+        Sfx::Ping,
     ];
 
     pub fn shot(kind: ShotKind) -> Sfx {
@@ -447,6 +450,8 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::Pickup => s.notes(&[(660.0, 0.0, 0.07), (990.0, 0.06, 0.12)], 0.1),
         // A long falling hiss.
         Sfx::Overheat => s.zap(0.7, 3200.0, 500.0, 1.0),
+        // Two bright, quick notes.
+        Sfx::Ping => s.notes(&[(1568.0, 0.0, 0.06), (2093.0, 0.07, 0.1)], 0.0),
         // A thump and a long rushing hiss.
         Sfx::Rocket => {
             let mut a = s.boom(0.25, 90.0, 50.0, 1500.0, 300.0, 0.0);

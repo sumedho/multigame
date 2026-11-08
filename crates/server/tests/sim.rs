@@ -1303,3 +1303,58 @@ fn engineer_bots_take_on_vehicles_with_rockets() {
     let rocket_hits = sim.events_where(|e| matches!(e, GameEvent::VehicleHit { damage: 420, .. }));
     assert!(!rocket_hits.is_empty(), "with a rocket, not the carbine");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Pings
+// ---------------------------------------------------------------------------------------------
+
+fn ping(sim: &mut Sim, from: Entity, kind: PingKind) {
+    sim.world().resource_mut::<game_server::pings::PingQueue>().0.push(game_server::pings::QueuedPing {
+        from,
+        kind,
+        at: OPEN_(),
+        target: None,
+    });
+}
+
+fn pings(sim: &Sim) -> Vec<String> {
+    sim.events()
+        .into_iter()
+        .filter_map(|r| match r.event {
+            GameEvent::Pinged { what, .. } => Some(what),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pings_are_rate_limited_and_the_dead_cant_ping() {
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.step(1);
+    ping(&mut sim, p, PingKind::Attack(1));
+    ping(&mut sim, p, PingKind::Here);
+    sim.step(1);
+    assert_eq!(pings(&sim), vec!["ATTACK B".to_string()], "the second came too soon");
+    // Out of range point: ignored.
+    sim.step_secs(1.0);
+    ping(&mut sim, p, PingKind::Defend(9));
+    sim.step(1);
+    assert_eq!(pings(&sim).len(), 1);
+    sim.world().get_mut::<Health>(p).unwrap().respawn_in = 100;
+    sim.step_secs(1.0);
+    ping(&mut sim, p, PingKind::Here);
+    sim.step(1);
+    assert_eq!(pings(&sim).len(), 1, "dead players can't ping");
+}
+
+#[test]
+fn bots_spot_the_enemies_they_fight() {
+    let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 0, shoot: true, ..default() });
+    let bot = game_server::bots::spawn_bot(sim.world(), Some(OPEN_()));
+    let team = sim.team(bot);
+    let ahead = (Vec3::ZERO - OPEN_()).with_y(0.0).normalize() * 20.0;
+    sim.spawn_player_on(team.other(), OPEN_() + ahead);
+    sim.step_secs(3.0);
+    assert!(pings(&sim).contains(&"ENEMY".to_string()), "{:?}", pings(&sim));
+}
