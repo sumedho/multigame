@@ -353,6 +353,8 @@ pub struct PlayerInput {
     pub class_choice: u8,
     /// Which weapon to have out: 0 = no preference, 1 = primary, 2 = secondary.
     pub slot: u8,
+    /// Drop flares (X, flying an aircraft): see `crate::lockon`.
+    pub flares: bool,
     /// The look direction is absolute (not a delta), so a dropped input packet can't make the
     /// server's aim drift away from the client's.
     pub look: Look,
@@ -428,6 +430,9 @@ impl Plugin for ProtocolPlugin {
         app.component::<crate::vehicle::VehicleWeapon>().replicate().predict();
         app.component::<crate::vehicle::BikeState>().replicate().predict();
         app.component::<crate::vehicle::Seated>().replicate();
+        app.component::<crate::lockon::LockOn>().replicate();
+        app.component::<crate::lockon::Flares>().replicate();
+        app.component::<crate::lockon::MissileMarker>().replicate();
 
         app.component::<crate::conquest::Team>().replicate();
         app.component::<crate::conquest::ControlPoint>().replicate();

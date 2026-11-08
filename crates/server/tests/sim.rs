@@ -1714,3 +1714,88 @@ fn the_recon_smg_shreds_up_close_but_fades_with_range() {
     assert!(mid < close / 2, "much weaker at 30 m: {mid} vs {close}");
     assert_eq!(far, 0, "out of reach at 50 m");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Anti-aircraft: lock-on and flares
+// ---------------------------------------------------------------------------------------------
+
+/// An Ember gunship hovering 25 m up, 60 m north of the test range; and a Cobalt engineer on the
+/// range with the launcher out.
+fn aa_setup() -> (Sim, Entity, Entity, Entity) {
+    let mut sim = Sim::new();
+    let (pilot, ship) = crewed(&mut sim, Vehicle::Gunship, Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -60.0), 0.0);
+    sim.hold(pilot, PlayerInput { jump: true, ..default() }, 64 * 2);
+    sim.set_input(pilot, PlayerInput::default());
+    let eng = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.set_class(eng, Class::Engineer);
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
+    sim.hold(eng, PlayerInput { slot: 2, ..default() }, shared::weapon::SWITCH_TICKS as u32 + 2);
+    (sim, pilot, ship, eng)
+}
+
+/// Hold the launcher on `target` for `ticks` (re-aiming every tick), firing on the last if `fire`.
+fn track(sim: &mut Sim, eng: Entity, target: Entity, ticks: u32, fire: bool) {
+    for i in 0..ticks {
+        let look = sim.aim_at(eng, sim.vehicle_pose(target).0);
+        sim.set_input(eng, PlayerInput { slot: 2, fire: fire && i + 1 == ticks, look, ..default() });
+        sim.step(1);
+    }
+    let look = sim.get::<Look>(eng);
+    sim.set_input(eng, PlayerInput { slot: 2, look, ..default() });
+}
+
+#[test]
+fn a_locked_missile_hunts_down_a_gunship() {
+    use shared::lockon::{LOCK_TICKS, LockOn};
+    let (mut sim, pilot, ship, eng) = aa_setup();
+    track(&mut sim, eng, ship, LOCK_TICKS as u32 / 2, false);
+    assert!(!sim.get::<LockOn>(eng).locked(), "not yet");
+    track(&mut sim, eng, ship, LOCK_TICKS as u32 / 2 + 2, false);
+    assert!(sim.get::<LockOn>(eng).locked(), "{:?}", sim.get::<LockOn>(eng));
+    let hull = sim.hull(ship);
+    track(&mut sim, eng, ship, 1, true);
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::MissileFired { .. })).len(), 1);
+    // The gunship slides sideways; the missile follows it in.
+    sim.hold(pilot, PlayerInput { strafe: 1, ..default() }, 64 * 3);
+    let hit = hull - sim.hull(ship);
+    assert!(hit >= ShotKind::Missile.spec().vehicle_damage, "missile damage {hit}");
+}
+
+#[test]
+fn only_enemy_crewed_aircraft_can_be_locked() {
+    use shared::lockon::{LOCK_TICKS, LockOn};
+    // A friendly gunship: no lock.
+    let (mut sim, pilot, ship, eng) = aa_setup();
+    sim.world().entity_mut(pilot).insert(Team::Cobalt);
+    track(&mut sim, eng, ship, LOCK_TICKS as u32 + 5, false);
+    assert!(sim.get::<LockOn>(eng).target.is_none(), "friendly");
+    // An enemy Wasp skimming the ground: no lock.
+    let mut sim = Sim::new();
+    let (_, wasp) = crewed(&mut sim, Vehicle::Bike, Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -40.0), 0.0);
+    let eng = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.set_class(eng, Class::Engineer);
+    sim.hold(eng, PlayerInput { slot: 2, ..default() }, shared::weapon::SWITCH_TICKS as u32 + 2);
+    track(&mut sim, eng, wasp, LOCK_TICKS as u32 + 5, false);
+    assert!(sim.get::<LockOn>(eng).target.is_none(), "a low Wasp");
+}
+
+#[test]
+fn flares_break_the_lock_and_shake_off_the_missile() {
+    use shared::lockon::{LOCK_TICKS, LockOn};
+    let (mut sim, pilot, ship, eng) = aa_setup();
+    track(&mut sim, eng, ship, LOCK_TICKS as u32 + 2, false);
+    let hull = sim.hull(ship);
+    track(&mut sim, eng, ship, 1, true);
+    // The pilot hears it coming and drops flares.
+    sim.hold(pilot, PlayerInput { flares: true, ..default() }, 4);
+    sim.hold(pilot, PlayerInput { strafe: 1, ..default() }, 64 * 3);
+    assert_eq!(sim.hull(ship), hull, "the missile should have been decoyed");
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::MissileLost { flares: true, .. })).len(), 1);
+    // While they burn, no lock builds.
+    track(&mut sim, eng, ship, 20, false);
+    assert!(!sim.get::<LockOn>(eng).locked() && sim.get::<LockOn>(eng).progress == 0, "{:?}", sim.get::<LockOn>(eng));
+    // They're spent for a while: pressing X again does nothing.
+    let flares = sim.events_where(|e| matches!(e, GameEvent::FlaresDropped { .. })).len();
+    sim.hold(pilot, PlayerInput { flares: true, ..default() }, 4);
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::FlaresDropped { .. })).len(), flares);
+}

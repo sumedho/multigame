@@ -22,7 +22,7 @@ impl Plugin for VehiclesPlugin {
         app.add_systems(Startup, spawn_initial_vehicles).add_systems(
             FixedUpdate,
             (
-                (handle_interact, pose_seated_players, fire_vehicle_guns).chain().before(CombatSystems),
+                (handle_interact, pose_seated_players, fire_vehicle_guns, drop_flares).chain().before(CombatSystems),
                 (expire_exit_grace, roadkill, crash_damage, self_destruct_abandoned).chain().after(CombatSystems).before(ResolveDamage),
                 // After the round flow, which raises `RoundRestarted` for one tick.
                 respawn_vehicles.after(ResolveDamage).after(crate::conquest::RoundFlow),
@@ -99,6 +99,9 @@ pub fn spawn_vehicle(commands: &mut Commands, kind: Vehicle, home: Vec3, yaw: f3
         ));
     if kind == Vehicle::Bike {
         vehicle.insert(shared::vehicle::BikeState::default());
+    }
+    if let Some(flares) = shared::lockon::flares_for(kind) {
+        vehicle.insert(flares);
     }
     vehicle.id()
 }
@@ -342,11 +345,31 @@ fn fire_vehicle_guns(
             ticks_left: shot.spec().lifetime_ticks,
             delay: controlled_by.and_then(|c| links.get(c.owner).ok()).copied().unwrap_or_default(),
             guided: false,
+            homing: None,
         });
         let msg = ShotFired { shooter: id.0, kind: shot, origin, velocity };
         if let Err(e) = sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::AllExceptSingle(id.0)) {
             warn!("Failed to send ShotFired: {e:?}");
         }
+    }
+}
+
+/// Aircraft pilots drop flares with X (see `shared::lockon`): they break locks and divert missiles.
+fn drop_flares(
+    mut vehicles: Query<(Entity, &Vehicle, &mut shared::lockon::Flares)>,
+    drivers: Query<(&Seated, &ActionState<PlayerInput>, &PlayerId)>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
+) {
+    for (vehicle, kind, mut flares) in &mut vehicles {
+        let pilot = drivers.iter().find(|(s, ..)| s.vehicle == vehicle && s.seat == Seat::Driver);
+        let mut next = *flares;
+        if next.step(pilot.is_some_and(|(_, input, _)| input.0.flares))
+            && let Some((_, _, id)) = pilot
+        {
+            log.push(timeline.tick(), GameEvent::FlaresDropped { peer: peer_name(id.0), kind: *kind });
+        }
+        flares.set_if_neq(next);
     }
 }
 

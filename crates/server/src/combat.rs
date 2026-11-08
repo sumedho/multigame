@@ -22,6 +22,7 @@ use shared::movement::step_player;
 use shared::protocol::*;
 use shared::vehicle::{Seated, Vehicle, VehicleHealth, vehicle_hit, vehicle_obstacles};
 use shared::classes::{Class, Gadget};
+use shared::lockon::{LOCK_GRACE, LOCK_RANGE, LOCK_TICKS, LockOn, MISSILE_SEEKER_CONE, MISSILE_TURN_RATE, MissileMarker, lock_cone, lockable};
 use shared::weapon::{self, RESPAWN_TICKS, ShotKind};
 use std::collections::VecDeque;
 
@@ -40,7 +41,9 @@ impl Plugin for CombatPlugin {
         app.init_resource::<DamageQueue>().init_resource::<Explosions>().init_resource::<BlockHealth>().add_systems(
             FixedUpdate,
             (
-                (simulate_players, drown, record_history, guide_rockets, step_projectiles).chain().in_set(CombatSystems),
+                (update_locks, simulate_players, drown, record_history, guide_rockets, step_projectiles)
+                    .chain()
+                    .in_set(CombatSystems),
                 (resolve_explosions, resolve_damage).chain().in_set(ResolveDamage),
                 respawn_players,
                 wear_off_spawn_shields,
@@ -176,6 +179,8 @@ pub struct Projectile {
     /// A rocket still following its shooter's aim (they're holding the trigger with the launcher
     /// out). Once they let go, it flies straight on.
     pub guided: bool,
+    /// A homing missile's target (an aircraft it was locked onto), until it loses it.
+    pub homing: Option<Entity>,
 }
 
 /// The kill cause for a direct hit or explosion from a shot.
@@ -183,7 +188,7 @@ pub fn shot_cause(kind: ShotKind, headshot: bool) -> KillCause {
     match kind {
         ShotKind::Shell => KillCause::Shell,
         ShotKind::Autocannon => KillCause::Autocannon,
-        ShotKind::Rocket => KillCause::Rocket,
+        ShotKind::Rocket | ShotKind::Missile => KillCause::Rocket,
         ShotKind::Pulse => KillCause::Pulse,
         _ if headshot => KillCause::Headshot,
         _ => KillCause::Plasma,
@@ -244,6 +249,7 @@ pub fn new_player_bundle() -> impl Bundle {
         Score::default(),
         Breath::default(),
         PositionHistory::default(),
+        LockOn::default(),
     )
 }
 
@@ -272,6 +278,9 @@ fn simulate_players(
     vehicles: Query<VehicleMotion, With<Vehicle>>,
     links: Query<&InterpolationDelay, With<ClientOf>>,
     matches: Query<&MatchState>,
+    mut locks: Query<&mut LockOn>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
     mut sender: ServerMultiMessageSender,
     server: Single<&Endpoint, With<Server>>,
     mut commands: Commands,
@@ -300,7 +309,13 @@ fn simulate_players(
         }
         // Shooting gives up your spawn protection.
         commands.entity(entity).remove::<SpawnShield>();
-        let kind = weapon.kind.spec().shot;
+        // The launcher with a full lock on an aircraft fires a homing missile instead.
+        let homing = locks
+            .get(entity)
+            .ok()
+            .filter(|l| weapon.kind == weapon::WeaponKind::Launcher && l.locked())
+            .and_then(|l| l.target);
+        let kind = if homing.is_some() { ShotKind::Missile } else { weapon.kind.spec().shot };
         let (origin, velocity) = weapon::shot_from(pos.0, &look, kind);
         let mut shot = commands.spawn(Projectile {
             shooter: entity,
@@ -316,8 +331,16 @@ fn simulate_players(
                 .copied()
                 .unwrap_or_default(),
             guided: kind == ShotKind::Rocket,
+            homing,
         });
-        if kind == ShotKind::Rocket {
+        if let Some(target) = homing {
+            shot.insert(MissileMarker { target });
+            if let Ok(mut lock) = locks.get_mut(entity) {
+                *lock = LockOn::default();
+            }
+            log.push(timeline.tick(), GameEvent::MissileFired { peer: peer_name(id.0), target: target.to_bits() });
+        }
+        if matches!(kind, ShotKind::Rocket | ShotKind::Missile) {
             // Rockets are steered, so clients can't extrapolate them like other shots: they're
             // replicated, and drawn where the server says.
             shot.insert((
@@ -358,17 +381,96 @@ fn record_history(
     }
 }
 
+type LockSeeker<'a> = (&'a Position, &'a Look, &'a Weapon, &'a Health, &'a Team, Option<&'a Seated>, &'a mut LockOn);
+
+/// Build up (or lose) each launcher-carrying player's lock on an enemy aircraft: see
+/// `shared::lockon`. A target has to be crewed by the enemy, lockable (the gunship, or a Wasp flying
+/// high), in range, near the crosshair, in plain view and not burning flares.
+fn update_locks(
+    mut players: Query<LockSeeker>,
+    vehicles: Query<(Entity, &Vehicle, &av::Position, Option<&shared::lockon::Flares>)>,
+    rubble: Query<&Rubble>,
+) {
+    let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
+    let crews: Vec<(Entity, Team)> = players.iter().filter_map(|q| q.5.map(|s| (s.vehicle, *q.4))).collect();
+    let flaring = |f: Option<&shared::lockon::Flares>| f.is_some_and(|f| f.burning > 0);
+    for (pos, look, weapon, health, team, seated, mut lock) in &mut players {
+        let able = health.is_alive() && seated.is_none() && weapon.kind == weapon::WeaponKind::Launcher;
+        let eye = pos.0 + Vec3::Y * shared::movement::EYE_HEIGHT;
+        let dir = weapon::look_direction(look);
+        let candidate = vehicles
+            .iter()
+            .filter(|_| able)
+            .filter_map(|(v, kind, vpos, flares)| {
+                let enemy_aboard = crews.iter().any(|(cv, t)| *cv == v && t != team);
+                if !enemy_aboard || !lockable(*kind, vpos.0) || flaring(flares) {
+                    return None;
+                }
+                let to = vpos.0 - eye;
+                let d = to.length();
+                let off = dir.angle_between(to / d.max(0.01));
+                (d < LOCK_RANGE && d > 5.0 && off < lock_cone(d) && weapon::level_hit(eye, vpos.0, rubble).is_none())
+                    .then_some((v, off))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|c| c.0);
+        // The current target, if it's still there and not hiding in flares.
+        let target_ok = lock.target.and_then(|t| vehicles.get(t).ok()).is_some_and(|(.., f)| !flaring(f));
+        let mut next = *lock;
+        match candidate {
+            Some(c) if next.target == Some(c) => {
+                next.progress = (next.progress + 1).min(LOCK_TICKS);
+                next.grace = LOCK_GRACE;
+            }
+            Some(c) => next = LockOn { target: Some(c), progress: 1, grace: LOCK_GRACE },
+            // Briefly off the crosshair or behind something: hold on to it a moment.
+            None if able && target_ok && next.grace > 0 => next.grace -= 1,
+            None => next = LockOn::default(),
+        }
+        lock.set_if_neq(next);
+    }
+}
+
 type Target<'a> = (Entity, &'a Position, &'a PositionHistory, &'a Health, &'a Team, Option<&'a Seated>);
 
 /// Guided rockets turn towards whatever their shooter is aiming at, while the shooter holds the
 /// trigger with the launcher out (alive, on foot). Letting go ends the guidance for good.
 fn guide_rockets(
-    mut rockets: Query<&mut Projectile>,
+    mut rockets: Query<(Entity, &mut Projectile)>,
     shooters: Query<(&Position, &Weapon, &Health, &ActionState<PlayerInput>, Option<&Seated>)>,
+    targets: Query<(&av::Position, &av::LinearVelocity, Option<&shared::lockon::Flares>)>,
     rubble: Query<&Rubble>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
+    mut commands: Commands,
 ) {
     let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
-    for mut p in &mut rockets {
+    for (entity, mut p) in &mut rockets {
+        // Homing missiles chase their aircraft (leading it), until flares or a hard turn shake them.
+        if let Some(target) = p.homing {
+            let lost = match targets.get(target) {
+                Ok((_, _, Some(f))) if f.burning > 0 => Some(true),
+                Ok((tpos, tvel, _)) => {
+                    let speed = p.vel.length().max(1.0);
+                    let aim = tpos.0 + tvel.0 * (tpos.0.distance(p.pos) / speed);
+                    let off = p.vel.angle_between(aim - p.pos);
+                    if off > MISSILE_SEEKER_CONE {
+                        Some(false)
+                    } else {
+                        let at = p.pos;
+                        weapon::steer_towards(at, &mut p.vel, aim, MISSILE_TURN_RATE);
+                        None
+                    }
+                }
+                Err(_) => Some(false),
+            };
+            if let Some(flares) = lost {
+                p.homing = None;
+                commands.entity(entity).remove::<MissileMarker>();
+                log.push(timeline.tick(), GameEvent::MissileLost { target: target.to_bits(), flares });
+            }
+            continue;
+        }
         if !p.guided {
             continue;
         }
@@ -403,8 +505,8 @@ fn step_projectiles(
     for (entity, mut p, shown_at) in &mut projectiles {
         let p = &mut *p;
         let spec = p.kind.spec();
-        // Guided rockets fly level; once let go they drop a little.
-        let gravity = if p.guided { 0.0 } else { spec.gravity };
+        // Guided rockets and homing missiles fly level; once let go they drop a little.
+        let gravity = if p.guided || p.homing.is_some() { 0.0 } else { spec.gravity };
         let (a, b) = weapon::step_projectile(&mut p.pos, &mut p.vel, gravity, shared::movement::DT);
         if let Some(mut shown) = shown_at {
             shown.0 = p.pos;

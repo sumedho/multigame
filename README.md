@@ -57,6 +57,13 @@ respawn, Esc to release the mouse.
 long as you hold the trigger; let go and it flies straight on. One rocket wrecks a buggy, two the
 gunship, four the tank. One loaded and three spare (crates and medics restock them).
 
+**Lock-on and flares**: hold the launcher on an enemy aircraft (the gunship, or a Wasp flying more
+than 10 m up) for about a second to lock on (the box closes in, then flashes red); firing then
+launches a fast homing missile instead (three bring a gunship down). Pilots hear a lock warning,
+then a missile alarm, and can drop flares (X): they break every lock, shake off missiles already
+fired, and block new locks while they burn, then take 20 s to recharge. A hard turn or flying
+behind a hill can also shake a missile.
+
 **Ammo and health**: you carry a loaded magazine and four spares (five for the marksman rifle),
 shown as `30 / 120`; reloading uses up the spares. Get more from:
 

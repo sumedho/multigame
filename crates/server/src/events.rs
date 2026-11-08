@@ -52,6 +52,12 @@ pub enum GameEvent {
     /// `cause`: `Crash` when it flew into something (`by` is then its own pilot).
     VehicleDestroyed { vehicle: u64, kind: Vehicle, by: String, cause: KillCause },
     VehicleSpawned { vehicle: u64, pos: [f32; 3] },
+    /// An engineer fired a homing missile at a locked-on aircraft.
+    MissileFired { peer: String, target: u64 },
+    /// A missile lost its target: to flares, or by being out-turned (or the target's gone).
+    MissileLost { target: u64, flares: bool },
+    /// A pilot dropped flares.
+    FlaresDropped { peer: String, kind: Vehicle },
     /// A blast destroyed `blocks` pieces of walls, bridges, crates or sandbags.
     StructureDamaged { by: String, blocks: u32, at: [f32; 3] },
     /// Marked something for their team (`what`: "ENEMY TANK", "ATTACK B", "HERE"...).

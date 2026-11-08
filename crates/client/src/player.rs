@@ -231,6 +231,7 @@ fn buffer_input(
         spawn_at,
         class_choice,
         slot: slot.0,
+        flares: keys.pressed(KeyCode::KeyX),
         look: look.0,
     };
 }

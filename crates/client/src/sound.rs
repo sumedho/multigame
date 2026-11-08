@@ -80,10 +80,13 @@ pub enum Sfx {
     Pulse,
     /// The Wasp's engine: a high, whiny loop.
     BikeEngine,
+    LockTone,
+    LockWarning,
+    Flares,
 }
 
 impl Sfx {
-    const ALL: [Sfx; 28] = [
+    const ALL: [Sfx; 31] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Smg,
@@ -112,6 +115,9 @@ impl Sfx {
         Sfx::Ping,
         Sfx::Pulse,
         Sfx::BikeEngine,
+        Sfx::LockTone,
+        Sfx::LockWarning,
+        Sfx::Flares,
     ];
 
     pub fn shot(kind: ShotKind) -> Sfx {
@@ -122,7 +128,7 @@ impl Sfx {
             ShotKind::Marksman => Sfx::Marksman,
             ShotKind::Autocannon => Sfx::Autocannon,
             ShotKind::Shell => Sfx::Cannon,
-            ShotKind::Rocket => Sfx::Rocket,
+            ShotKind::Rocket | ShotKind::Missile => Sfx::Rocket,
             ShotKind::Pulse => Sfx::Pulse,
         }
     }
@@ -139,6 +145,7 @@ impl Sfx {
             Sfx::GunshipEngine => 14.0,
             Sfx::TankEngine | Sfx::HoverEngine | Sfx::BikeEngine => 8.0,
             Sfx::Pulse => 12.0,
+            Sfx::Flares => 16.0,
             _ => 6.0,
         }
     }
@@ -483,6 +490,8 @@ fn peak(sfx: Sfx) -> f32 {
         Sfx::Kill => 0.45,
         Sfx::HoverEngine | Sfx::TankEngine | Sfx::GunshipEngine | Sfx::BikeEngine | Sfx::Jetpack => 0.5,
         Sfx::Pulse | Sfx::Smg => 0.5,
+        Sfx::LockTone => 0.35,
+        Sfx::LockWarning => 0.5,
         _ => 0.7,
     }
 }
@@ -564,6 +573,12 @@ fn make(sfx: Sfx) -> Vec<f32> {
         }),
         // Two bright, quick notes.
         Sfx::Ping => s.notes(&[(1568.0, 0.0, 0.06), (2093.0, 0.07, 0.1)], 0.0),
+        // The launcher's seeker: a short, clean beep (repeated faster as the lock builds).
+        Sfx::LockTone => s.notes(&[(1760.0, 0.0, 0.05)], 0.2),
+        // In the cockpit: a two-tone alarm (repeated faster with a missile coming).
+        Sfx::LockWarning => s.notes(&[(1175.0, 0.0, 0.08), (880.0, 0.09, 0.08)], 0.6),
+        // Flares: a sharp pop and a hiss.
+        Sfx::Flares => s.boom(0.7, 260.0, 110.0, 4200.0, 900.0, 4.0),
         // A thump and a long rushing hiss.
         Sfx::Rocket => {
             let mut a = s.boom(0.25, 90.0, 50.0, 1500.0, 300.0, 0.0);

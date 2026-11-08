@@ -207,8 +207,8 @@ fn controls(kind: Vehicle, seat: Seat) -> &'static str {
     match (kind, seat) {
         (Vehicle::Buggy, Seat::Driver) => "W/S throttle   A/D steer   Shift boost   Space hop   E get out",
         (Vehicle::Tank, Seat::Driver) => "W/S throttle   A/D steer   mouse aims the turret   LMB fire   E get out",
-        (Vehicle::Gunship, Seat::Driver) => "W/S/A/D thrust   Space up   Shift down   mouse steers   LMB fire in bursts   E get out",
-        (Vehicle::Bike, Seat::Driver) => "W throttle   S brake   mouse steers (pull up at speed to climb)   Space boost   A/D dodge   LMB fire   E get out",
+        (Vehicle::Gunship, Seat::Driver) => "W/S/A/D thrust   Space up   Shift down   mouse steers   LMB fire in bursts   RMB sight   X flares   E get out",
+        (Vehicle::Bike, Seat::Driver) => "W throttle   S brake   mouse steers (pull up at speed to climb)   Space boost   A/D dodge   LMB fire   X flares   E get out",
         (_, Seat::Gunner) => "fire at will   E get out",
     }
 }

@@ -34,7 +34,7 @@ impl Plugin for CombatPlugin {
             .add_observer(grenade_model)
             .add_observer(charge_model)
             .add_observer(rocket_model)
-            .add_systems(Update, (fly_rockets, fade_smoke));
+            .add_systems(Update, (fly_rockets, fade_smoke, drop_flare_effects, fly_flares));
     }
 }
 
@@ -104,7 +104,7 @@ fn bolt_size(kind: ShotKind) -> (f32, f32) {
         ShotKind::Shell => (7.0, 1.6),
         ShotKind::Autocannon => (1.8, 1.0),
         // Rockets are drawn as models (see `rocket_model`), never as bolts.
-        ShotKind::Rocket => (3.0, 0.5),
+        ShotKind::Rocket | ShotKind::Missile => (3.0, 0.5),
         // Fat and long, so the Wasp's stream reads at a distance and at speed.
         ShotKind::Pulse => (2.6, 3.5),
     }
@@ -226,7 +226,7 @@ fn spawn_local_tracers(
         sfx.write(crate::sound::PlaySfx::local(crate::sound::Sfx::shot(shot.kind)).volume(0.45));
         recoil.0 = 1.0;
         // A rocket is replicated from the server (it's steered), and drawn from that.
-        if shot.kind == ShotKind::Rocket {
+        if matches!(shot.kind, ShotKind::Rocket | ShotKind::Missile) {
             continue;
         }
         // The true path starts at the eye; draw it starting at the gun barrel instead. (Vehicle
@@ -237,7 +237,7 @@ fn spawn_local_tracers(
             ShotKind::Carbine => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Carbine)),
             ShotKind::Marksman => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Marksman)),
             ShotKind::Smg => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Smg)),
-            ShotKind::Rocket | ShotKind::Pulse => Vec3::ZERO,
+            ShotKind::Rocket | ShotKind::Missile | ShotKind::Pulse => Vec3::ZERO,
         };
         spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, me, true, shot.kind);
     }
@@ -256,7 +256,7 @@ fn spawn_remote_tracers(
             // For the minimap: whoever fires gives themselves away for a moment.
             recent.0.retain(|s| s.0 != shot.shooter);
             recent.0.push((shot.shooter, shot.origin, 0.0));
-            if shot.kind == ShotKind::Rocket {
+            if matches!(shot.kind, ShotKind::Rocket | ShotKind::Missile) {
                 continue;
             }
             // Start at roughly where their gun would be (right of and below the eye).
@@ -587,5 +587,75 @@ fn fade_smoke(time: Res<Time>, mut puffs: Query<(Entity, &mut Smoke, &mut Transf
         let t = smoke.age / SMOKE_SECS;
         tf.scale = Vec3::splat(smoke.size * (0.2 + 0.45 * t.sqrt() * (1.0 - t * t)));
         tf.translation.y += 0.25 * dt;
+    }
+}
+
+/// A burning flare: a white-hot speck falling away from an aircraft.
+#[derive(Component)]
+struct Flare {
+    vel: Vec3,
+    age: f32,
+}
+
+const FLARE_SECS: f32 = 2.6;
+
+/// When an aircraft drops flares (its `Flares` start burning), throw a fan of them out behind and
+/// below it, with a pop.
+fn drop_flare_effects(
+    aircraft: Query<(Entity, &avian3d::prelude::Position, &avian3d::prelude::Rotation, &avian3d::prelude::LinearVelocity, &shared::lockon::Flares), Changed<shared::lockon::Flares>>,
+    mut burning: Local<bevy::platform::collections::HashMap<Entity, u16>>,
+    assets: Res<CombatAssets>,
+    mut sfx: MessageWriter<crate::sound::PlaySfx>,
+    mut commands: Commands,
+) {
+    for (e, pos, rot, vel, flares) in &aircraft {
+        let was = burning.insert(e, flares.burning).unwrap_or(0);
+        if flares.burning <= was {
+            continue;
+        }
+        sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::Flares, pos.0));
+        let back = rot.0 * Vec3::Z;
+        let right = rot.0 * Vec3::X;
+        for i in 0..10 {
+            let side = (i as f32 - 4.5) / 4.5;
+            let out = back * 6.0 + right * side * 9.0 - Vec3::Y * (2.0 + (i % 3) as f32 * 2.0);
+            commands.spawn((
+                Flare { vel: vel.0 * 0.6 + out, age: -(i as f32) * 0.06 },
+                Mesh3d(assets.impact.clone()),
+                MeshMaterial3d(assets.shell_bolt.clone()),
+                bevy::light::NotShadowCaster,
+                Transform::from_translation(pos.0).with_scale(Vec3::ZERO),
+            ));
+        }
+    }
+}
+
+fn fly_flares(time: Res<Time>, mut flares: Query<(Entity, &mut Flare, &mut Transform)>, assets: Res<CombatAssets>, mut commands: Commands) {
+    let dt = time.delta_secs();
+    for (e, mut f, mut tf) in &mut flares {
+        f.age += dt;
+        if f.age < 0.0 {
+            continue; // Not dropped yet (they go one after another).
+        }
+        if f.age > FLARE_SECS {
+            commands.entity(e).despawn();
+            continue;
+        }
+        f.vel.y -= 6.0 * dt;
+        f.vel *= 1.0 - 0.8 * dt;
+        tf.translation += f.vel * dt;
+        // Big and bright, guttering out.
+        let k = f.age / FLARE_SECS;
+        tf.scale = Vec3::splat(4.0 * (1.0 - k * k) * (1.0 + 0.25 * (f.age * 40.0).sin()));
+        // A wisp of smoke behind each.
+        if ((f.age * 30.0) as u32).is_multiple_of(3) {
+            commands.spawn((
+                Smoke { age: 0.0, size: 0.6 },
+                Mesh3d(assets.smoke.clone()),
+                MeshMaterial3d(assets.smoke_material.clone()),
+                bevy::light::NotShadowCaster,
+                Transform::from_translation(tf.translation).with_scale(Vec3::splat(0.2)),
+            ));
+        }
     }
 }

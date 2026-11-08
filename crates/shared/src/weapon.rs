@@ -85,6 +85,9 @@ pub enum ShotKind {
     Pulse,
     /// The recon's SMG.
     Smg,
+    /// The engineer's launcher fired with a lock on an aircraft: a homing missile (see
+    /// `crate::lockon`).
+    Missile,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -191,6 +194,21 @@ impl ShotKind {
             // Close quarters only: 12 hits kill up close (0.7 s, faster than the rifle), but past
             // 12 m it fades to a third of that by 32 m (so 25+ hits), and it's gone at ~40 m.
             ShotKind::Smg => ShotSpec { lifetime_ticks: 20, falloff: (12.0, 32.0, 0.35), ..bullet(130.0, 9, 20, 4) },
+            // Fast and homing, but it takes three to bring a gunship down (two engineers, or one
+            // that keeps at it): an answer to aircraft, not an instant kill.
+            ShotKind::Missile => ShotSpec {
+                speed: 90.0,
+                gravity: 3.0,
+                lifetime_ticks: 288,
+                body_damage: 60,
+                head_damage: 60,
+                vehicle_damage: 180,
+                splash_radius: 3.0,
+                splash_damage: 40,
+                push: 4.0,
+                wreck: 20,
+                falloff: (0.0, 0.0, 1.0),
+            },
             // Slow enough to steer (and to dodge); a buggy in one, the gunship in two, the tank
             // in four.
             ShotKind::Rocket => ShotSpec {
@@ -333,12 +351,17 @@ pub const SWITCH_TICKS: u16 = 32;
 /// Turn a guided rocket's velocity towards `target` by at most the turn rate for one tick,
 /// keeping its speed.
 pub fn steer_rocket(pos: Vec3, vel: &mut Vec3, target: Vec3) {
+    steer_towards(pos, vel, target, ROCKET_TURN_RATE);
+}
+
+/// Turn a velocity towards `target` by at most `turn_rate` (rad/s) for one tick, keeping its speed.
+pub fn steer_towards(pos: Vec3, vel: &mut Vec3, target: Vec3, turn_rate: f32) {
     let speed = vel.length();
     let (Some(dir), Some(want)) = (vel.try_normalize(), (target - pos).try_normalize()) else {
         return;
     };
     let angle = dir.angle_between(want);
-    let max = ROCKET_TURN_RATE * DT;
+    let max = turn_rate * DT;
     let new_dir = if angle <= max {
         want
     } else {

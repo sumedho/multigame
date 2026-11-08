@@ -20,7 +20,7 @@ const WEAPONS: [(&str, WeaponKind); 5] = [
     ("smg", WeaponKind::Smg),
 ];
 
-const SHOTS: [(&str, ShotKind); 8] = [
+const SHOTS: [(&str, ShotKind); 9] = [
     ("rifle", ShotKind::Rifle),
     ("carbine", ShotKind::Carbine),
     ("marksman", ShotKind::Marksman),
@@ -29,6 +29,7 @@ const SHOTS: [(&str, ShotKind); 8] = [
     ("rocket", ShotKind::Rocket),
     ("pulse", ShotKind::Pulse),
     ("smg", ShotKind::Smg),
+    ("missile", ShotKind::Missile),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]

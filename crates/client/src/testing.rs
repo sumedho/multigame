@@ -333,23 +333,37 @@ fn test_autofire(
     };
 }
 
-/// `--script launcher`: launcher out, trigger held, aim sweeping side to side.
+/// `--script launcher`: launcher out, trigger held, aim sweeping side to side. With an enemy
+/// aircraft about, it locks onto that instead (holding the aim on it, firing once locked).
+#[allow(clippy::type_complexity)]
 fn test_launcher(
-    mut me: Query<&mut ActionState<PlayerInput>, With<LocalPlayer>>,
+    mut me: Query<(&mut ActionState<PlayerInput>, &Position, &Team, Option<&shared::lockon::LockOn>), With<LocalPlayer>>,
+    aircraft: Query<(Entity, &Vehicle, &av::Position)>,
+    crews: Query<(&Seated, &Team)>,
     mut local_look: ResMut<LocalLook>,
     mut ticks: Local<u32>,
     mut base: Local<Option<f32>>,
 ) {
-    let Ok(mut action) = me.single_mut() else {
+    let Ok((mut action, pos, team, lock)) = me.single_mut() else {
         return;
     };
     *ticks += 1;
     let base = *base.get_or_insert(local_look.0.yaw);
     let t = *ticks as f32 / 64.0;
-    local_look.0 = Look { yaw: base + 0.45 * (t * 1.1).sin(), pitch: 0.03 };
     // (Keeping the class and spawn choices, so `--class` still applies.)
     let PlayerInput { class_choice, spawn_at, .. } = action.0;
-    action.0 = PlayerInput { slot: 2, fire: true, look: local_look.0, class_choice, spawn_at, ..default() };
+    let target = aircraft.iter().find(|(v, kind, at)| {
+        kind.is_aircraft() && shared::lockon::lockable(**kind, at.0) && crews.iter().any(|(s, t)| s.vehicle == *v && t != team)
+    });
+    let (look, fire) = match target {
+        Some((_, _, at)) => {
+            let d = (at.0 - (pos.0 + Vec3::Y * EYE_HEIGHT)).normalize_or(Vec3::NEG_Z);
+            (Look { yaw: (-d.x).atan2(-d.z), pitch: d.y.clamp(-1.0, 1.0).asin() }, lock.is_some_and(|l| l.locked()))
+        }
+        None => (Look { yaw: base + 0.45 * (t * 1.1).sin(), pitch: 0.03 }, true),
+    };
+    local_look.0 = look;
+    action.0 = PlayerInput { slot: 2, fire, look, class_choice, spawn_at, ..default() };
 }
 
 /// `--script pinger`: a "here" ping every two seconds, for testing that pings get through.

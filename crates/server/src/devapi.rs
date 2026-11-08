@@ -318,6 +318,7 @@ fn input_arg(cmd: &Value) -> PlayerInput {
         detonate: flag("detonate"),
         class_choice: i.get("class_choice").and_then(Value::as_u64).unwrap_or(0) as u8,
         slot: i.get("slot").and_then(Value::as_u64).unwrap_or(0) as u8,
+        flares: flag("flares"),
         look: Look { yaw: f("yaw"), pitch: f("pitch") },
     }
 }

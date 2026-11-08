@@ -231,7 +231,14 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   (`combat::guide_rockets`, `weapon::steer_rocket`) while they hold the trigger with the launcher
   out. Being steered, they can't be extrapolated like other shots, so they're replicated
   (`RocketMarker` + `Position`) and the client draws those (`combat.rs`), not a tracer.
-  `--script launcher` fires and steers them, for screenshots.
+  `--script launcher` fires and steers them, for screenshots (or, with an enemy aircraft about,
+  locks onto it and fires missiles).
+- **Lock-on and flares** (`shared::lockon`): the server builds each launcher player's `LockOn`
+  (`combat::update_locks`: enemy-crewed, `lockable`, in range and view, not flaring); firing with
+  a full lock spawns a `ShotKind::Missile` with `Projectile::homing` and a `MissileMarker`
+  (removed when it loses the target: flares, a turn past `MISSILE_SEEKER_CONE`). Aircraft have
+  `Flares` (X, `PlayerInput::flares`; `vehicles::drop_flares`). All server-side and replicated for
+  the HUD (`hud/lockon.rs`). Events: `missile_fired`, `missile_lost`, `flares_dropped`.
 - **Lag compensation** rewinds players (`PositionHistory`) and vehicles (`PoseHistory`) in
   `combat.rs`, capped at 20 ticks. Explosions aren't rewound.
 - Bevy 0.20 specifics that differ from older docs: `On<Add<T>>` observers, `Message`/`MessageWriter`

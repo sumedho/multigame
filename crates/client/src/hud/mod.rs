@@ -4,6 +4,7 @@
 
 mod conquest;
 mod gunsight;
+mod lockon;
 mod markers;
 mod minimap;
 pub(crate) mod pings;
@@ -36,6 +37,7 @@ impl Plugin for HudPlugin {
                 vehicle::VehicleHudPlugin,
                 reticle::ReticlePlugin,
                 gunsight::GunsightPlugin,
+                lockon::LockOnHudPlugin,
                 conquest::ConquestHudPlugin,
                 screens::ScreensPlugin,
                 markers::MarkersPlugin,
@@ -104,6 +106,7 @@ fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     vehicle::spawn(&mut commands);
     reticle::spawn(&mut commands);
     gunsight::spawn(&mut commands);
+    lockon::spawn(&mut commands);
     conquest::spawn(&mut commands);
     screens::spawn(&mut commands);
 

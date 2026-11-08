@@ -251,16 +251,17 @@ fn short_name(kind: shared::weapon::WeaponKind) -> &'static str {
 }
 
 fn update_reticle_hint(
-    local: Query<(&Weapon, &Health, Option<&Seated>, &PlayerId), With<LocalPlayer>>,
+    local: Query<(&Weapon, &Health, Option<&Seated>, &PlayerId, Option<&shared::lockon::LockOn>), With<LocalPlayer>>,
     rockets: Query<&RocketMarker>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut hint: Single<(&mut Text, &mut TextColor), With<ReticleHint>>,
 ) {
     let (text, color) = &mut *hint;
-    let Ok((weapon, health, seated, me)) = local.single() else {
+    let Ok((weapon, health, seated, me, lock)) = local.single() else {
         text.0.clear();
         return;
     };
+    let lock = lock.copied().unwrap_or_default();
     let spec = weapon.kind.spec();
     let launcher = weapon.kind == shared::weapon::WeaponKind::Launcher;
     let steering = launcher && mouse.pressed(MouseButton::Left) && rockets.iter().any(|r| r.0 == me.0);
@@ -274,8 +275,12 @@ fn update_reticle_hint(
         ("NO AMMO", DANGER)
     } else if weapon.ammo == 0 {
         ("[R] RELOAD", WARN)
+    } else if launcher && weapon.ammo > 0 && lock.locked() {
+        ("LOCKED: FIRE", DANGER)
+    } else if launcher && weapon.ammo > 0 && lock.target.is_some() {
+        ("LOCKING...", WARN)
     } else if launcher && weapon.ammo > 0 {
-        ("HOLD FIRE TO STEER", MUTED)
+        ("HOLD FIRE TO STEER   AIM AT AIRCRAFT TO LOCK", MUTED)
     } else if weapon.reserve == 0 && weapon.ammo <= spec.magazine / 3 {
         ("LOW AMMO", WARN)
     } else {

@@ -175,6 +175,9 @@ struct Report {
     /// otherwise (abandoned, crashed), kills made with it.
     vehicles: BTreeMap<String, [Stat; 4]>,
     captures_per_match: Stat,
+    /// Anti-aircraft, per match: missiles fired, missiles shaken off by flares, flares dropped.
+    #[serde(default)]
+    anti_air: [Stat; 3],
     /// Deaths within 5 s of spawning, as a share of deaths (%).
     spawn_deaths: Stat,
     median_life_secs: Stat,
@@ -189,6 +192,7 @@ fn weapon_name(s: ShotKind) -> String {
         ShotKind::Shell => "tank shell",
         ShotKind::Autocannon => "gunship cannon",
         ShotKind::Rocket => "rocket",
+        ShotKind::Missile => "missile",
         ShotKind::Pulse => "wasp gun",
     }
     .to_string()
@@ -222,6 +226,7 @@ fn report(args: &Args, results: &[MatchResult]) -> Report {
         ShotKind::Marksman,
         ShotKind::Smg,
         ShotKind::Rocket,
+        ShotKind::Missile,
         ShotKind::Shell,
         ShotKind::Autocannon,
         ShotKind::Pulse,
@@ -234,6 +239,7 @@ fn report(args: &Args, results: &[MatchResult]) -> Report {
     let mut other: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     let mut vehicles: BTreeMap<String, [Vec<f32>; 4]> = BTreeMap::new();
     let (mut captures, mut spawn_deaths, mut lives) = (Vec::new(), Vec::new(), Vec::new());
+    let mut anti_air: [Vec<f32>; 3] = Default::default();
 
     for m in results {
         let kills: Vec<&GameEvent> = m.events.iter().map(|e| &e.event).filter(|e| matches!(e, GameEvent::PlayerKilled { .. })).collect();
@@ -293,6 +299,10 @@ fn report(args: &Args, results: &[MatchResult]) -> Report {
             }
         }
         captures.push(m.events.iter().filter(|e| matches!(e.event, GameEvent::PointCaptured { .. })).count() as f32);
+        let count = |f: &dyn Fn(&GameEvent) -> bool| m.events.iter().filter(|e| f(&e.event)).count() as f32;
+        anti_air[0].push(count(&|e| matches!(e, GameEvent::MissileFired { .. })));
+        anti_air[1].push(count(&|e| matches!(e, GameEvent::MissileLost { flares: true, .. })));
+        anti_air[2].push(count(&|e| matches!(e, GameEvent::FlaresDropped { .. })));
 
         // Lives: from each respawn to the next death of that player.
         let mut spawned: BTreeMap<&str, u32> = BTreeMap::new();
@@ -323,6 +333,7 @@ fn report(args: &Args, results: &[MatchResult]) -> Report {
     r.other_causes = other.into_iter().map(|(k, v)| (k, stat(&v))).collect();
     r.vehicles = vehicles.into_iter().map(|(k, v)| (k, v.map(|x| stat(&x)))).collect();
     r.captures_per_match = stat(&captures);
+    r.anti_air = anti_air.map(|v| stat(&v));
     r.spawn_deaths = stat(&spawn_deaths);
     r.median_life_secs = stat(&lives);
     let _ = args;
@@ -387,6 +398,13 @@ fn render(r: &Report, prev: Option<&Report>) -> String {
     for (k, v) in &r.other_causes {
         line(format!("  {k:<15} {}", show(*v, prev.and_then(|p| p.other_causes.get(k).copied()), 1)));
     }
+    let pa = prev.map(|p| p.anti_air);
+    line(format!(
+        "-- anti-air per match: missiles fired {}   shaken off by flares {}   flares dropped {}",
+        show(r.anti_air[0], pa.map(|p| p[0]), 1),
+        show(r.anti_air[1], pa.map(|p| p[1]), 1),
+        show(r.anti_air[2], pa.map(|p| p[2]), 1)
+    ));
     line("-- vehicles per match: boarded, destroyed by the enemy, lost otherwise, kills made".into());
     for (k, v) in &r.vehicles {
         let pv = prev.and_then(|p| p.vehicles.get(k));

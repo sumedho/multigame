@@ -145,6 +145,8 @@ pub struct Bot {
     stalled: u32,
     reversing: u32,
     stalls: u32,
+    /// Has a full lock on an aircraft (with the launcher), so firing sends a homing missile.
+    locked: bool,
 }
 
 impl Bot {
@@ -181,6 +183,7 @@ impl Bot {
             stalled: 0,
             reversing: 0,
             stalls: 0,
+            locked: false,
         }
     }
 
@@ -317,6 +320,8 @@ struct Situation<'a> {
     /// Which health packs are taken, and where dropped ammo pouches are.
     supply: SupplyState,
     pouches: &'a [Vec3],
+    /// Homing missiles in flight: (where, the vehicle they're after).
+    missiles: &'a [(Vec3, Entity)],
 }
 
 type BotQuery<'a> = (
@@ -331,6 +336,7 @@ type BotQuery<'a> = (
     &'a Gadget,
     Option<&'a Seated>,
     &'a mut ActionState<PlayerInput>,
+    &'a shared::lockon::LockOn,
 );
 
 fn bot_think(
@@ -344,8 +350,10 @@ fn bot_think(
     mut pings: ResMut<crate::pings::PingQueue>,
     supply: Query<&SupplyState>,
     pouches: Query<&Position, With<AmmoPouch>>,
+    projectiles: Query<&crate::combat::Projectile>,
     mut nav_cache: Local<NavCache>,
 ) {
+    let missile_list: Vec<(Vec3, Entity)> = projectiles.iter().filter_map(|p| p.homing.map(|t| (p.pos, t))).collect();
     let pouch_list: Vec<Vec3> = pouches.iter().map(|p| p.0).collect();
     let supply = supply.iter().next().copied().unwrap_or_default();
     let charge_list: Vec<(Entity, Vec3)> = charges.iter().map(|(c, p)| (c.owner, p.0)).collect();
@@ -402,13 +410,15 @@ fn bot_think(
         charges: &charge_list,
         supply,
         pouches: &pouch_list,
+        missiles: &missile_list,
     };
 
     // Vehicles already spoken for by a bot walking to them.
     let mut claimed: Vec<Entity> = bots.iter().filter_map(|q| q.1.ride).collect();
 
-    for (me, mut bot, pos, health, weapon, loadout, team, class, gadget, seated, mut action) in &mut bots {
+    for (me, mut bot, pos, health, weapon, loadout, team, class, gadget, seated, mut action, lock) in &mut bots {
         bot.ticks += 1;
+        bot.locked = lock.locked();
         bot.interact_wait = bot.interact_wait.saturating_sub(1);
         bot.gadget_wait = bot.gadget_wait.saturating_sub(1);
         if settings.strafe_only {
@@ -980,6 +990,21 @@ fn spot_enemy(bot: &Bot, me: Entity, team: Team, eye: Vec3, range: f32, world: &
         .map(sighting)
 }
 
+/// The nearest enemy pilot of a lockable aircraft within missile range, in plain view.
+fn spot_aircraft(me: Entity, team: Team, eye: Vec3, world: &Situation) -> Option<Sighting> {
+    world
+        .players
+        .iter()
+        .filter(|p| p.entity != me && p.alive && p.team != team)
+        .filter_map(|p| {
+            let v = world.vehicles.iter().find(|v| Some(v.entity) == p.vehicle && v.driver)?;
+            let dist = v.pos.distance(eye);
+            (shared::lockon::lockable(v.kind, v.pos) && dist < 150.0 && level_hit(eye, v.pos, world.rubble).is_none())
+                .then_some(Sighting { entity: p.entity, at: v.pos, vel: v.vel, dist, vehicle: p.vehicle })
+        })
+        .min_by(|a, b| a.dist.total_cmp(&b.dist))
+}
+
 /// Remember who it's looking at, and for how long.
 fn track(bot: &mut Bot, sighting: Option<&Sighting>) {
     bot.engaged = sighting.is_some();
@@ -1077,6 +1102,14 @@ fn on_foot(
     let swimming = shared::terrain::is_swimming(pos);
     // Out of ammo: no point picking a fight (it's off to resupply).
     let enemy = if settings.shoot && !swimming && !weapon.is_dry() { spot_enemy(bot, me, team, eye, 45.0, world) } else { None };
+    // Engineers with rockets left go after enemy aircraft (heard from far off, wherever they're
+    // looking), unless someone's right on top of them.
+    let has_rockets = class == Class::Engineer && loadout.secondary(weapon).is_some_and(|l| !l.is_dry());
+    let enemy = if settings.shoot && !swimming && has_rockets && enemy.as_ref().is_none_or(|e| e.dist > 15.0 && e.vehicle.is_none()) {
+        spot_aircraft(me, team, eye, world).or(enemy)
+    } else {
+        enemy
+    };
     track(bot, enemy.as_ref());
 
     // Heading for a vehicle to drive?
@@ -1169,9 +1202,19 @@ fn on_foot(
             input.gadget = true;
             bot.gadget_wait = 400;
         } else if weapon.kind == shared::weapon::WeaponKind::Launcher {
-            // Hold the trigger, steering the rocket all the way in.
-            input.fire = ready || bot.target_rocket;
-            bot.target_rocket = input.fire;
+            let aircraft = enemy
+                .vehicle
+                .and_then(|v| world.vehicles.iter().find(|i| i.entity == v))
+                .is_some_and(|v| shared::lockon::lockable(v.kind, v.pos));
+            if aircraft {
+                // Hold it on the aircraft until the lock's full, then fire a homing missile.
+                input.fire = ready && bot.locked;
+                bot.target_rocket = false;
+            } else {
+                // Hold the trigger, steering the rocket all the way in.
+                input.fire = ready || bot.target_rocket;
+                bot.target_rocket = input.fire;
+            }
             input.reload = weapon.ammo == 0;
         } else {
             // Fire in bursts.
@@ -1293,6 +1336,11 @@ fn drive(
     let mut input = PlayerInput::default();
     let spec = v.kind.spec();
     bot.ride = None;
+    // A missile closing in: flares. (Not every pilot reacts in time: some lives, never.)
+    if v.kind.is_aircraft() {
+        let incoming = world.missiles.iter().any(|(at, t)| *t == v.entity && at.distance(v.pos) < 90.0);
+        input.flares = incoming && !hash(bot.index * 31 + bot.lives).is_multiple_of(4);
+    }
     // Bail out of a wreck, or out of a buggy at the objective (to capture on foot).
     let flat_to_goal = (goal.pos - v.pos).with_y(0.0);
     let arrived = flat_to_goal.length() < goal.radius + 2.0;
@@ -1520,7 +1568,7 @@ mod tests {
     fn flank_routes_go_round_enemy_points() {
         // Ember at D heading for B, with Cobalt holding C in between.
         let owner = [Some(Team::Cobalt), Some(Team::Cobalt), Some(Team::Cobalt), Some(Team::Ember), Some(Team::Ember)];
-        let world = Situation { players: &[], vehicles: &[], owner, attacked: [false; POINT_COUNT], rubble: &NO_RUBBLE, nav: nav(), supply: SupplyState::default(), pouches: &[], charges: &[] };
+        let world = Situation { players: &[], vehicles: &[], owner, attacked: [false; POINT_COUNT], rubble: &NO_RUBBLE, nav: nav(), supply: SupplyState::default(), pouches: &[], charges: &[], missiles: &[] };
         let (b, c, d) = (points()[1].pos, points()[2].pos, points()[3].pos);
         let next = route_ignoring_water(d, b, Team::Ember, 1.0, &world);
         assert!(next.with_y(0.0).distance(c.with_y(0.0)) > 70.0, "should detour round C, got {next}");

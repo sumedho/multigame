@@ -10,6 +10,7 @@ pub mod analysis;
 pub mod classes;
 pub mod conquest;
 pub mod level;
+pub mod lockon;
 pub mod map;
 pub mod movement;
 pub mod protocol;
