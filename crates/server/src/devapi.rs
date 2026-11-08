@@ -146,7 +146,7 @@ fn state(world: &mut World) -> Value {
         &shared::classes::Class,
         &shared::classes::Gadget,
         Option<&Seated>,
-        Has<crate::bots::Bot>,
+        Option<&crate::bots::Bot>,
         Option<&ScriptedInput>,
     )>();
     for (e, id, name, pos, vel, look, health, weapon, score, team, class, gadget, seated, bot, scripted) in q.iter(world) {
@@ -158,7 +158,13 @@ fn state(world: &mut World) -> Value {
             "class": class.name(),
             "gadget": {"charges": gadget.charges, "fuel": gadget.fuel},
             "weapon": weapon.kind.spec().name,
-            "bot": bot,
+            "bot": bot.is_some(),
+            "brain": bot.map(|b| json!({
+                "role": format!("{:?}", b.role),
+                "goal": shared::conquest::points()[b.goal].name.to_string(),
+                "engaged": b.engaged,
+                "ride": b.ride.map(|v| v.to_bits()),
+            })),
             "scripted": scripted.is_some(),
             "pos": v3(pos.0),
             "vel": v3(vel.0),

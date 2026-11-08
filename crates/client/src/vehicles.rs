@@ -31,7 +31,8 @@ impl Plugin for VehicleViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, init_assets)
             .add_systems(Update, (spawn_explosions, fade_explosions, aim_turrets))
-            .add_observer(add_vehicle_model);
+            .add_observer(add_vehicle_model)
+            .add_observer(find_gun_parts);
     }
 }
 
@@ -110,184 +111,87 @@ fn init_assets(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mat
     });
 }
 
-/// A low-poly model for a newly replicated vehicle.
+/// Give a vehicle its model (see `models.rs`).
 fn add_vehicle_model(
     trigger: On<Add<Vehicle>>,
     kinds: Query<&Vehicle>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    models: Res<crate::models::Models>,
     mut commands: Commands,
 ) {
     let Ok(kind) = kinds.get(trigger.entity) else {
         return;
     };
-    let mut mat = |c: Color, glow: Option<LinearRgba>| {
-        materials.add(StandardMaterial {
-            base_color: c,
-            emissive: glow.unwrap_or(LinearRgba::BLACK),
-            perceptual_roughness: 0.6,
-            metallic: 0.2,
-            ..default()
-        })
-    };
-    let dark = mat(Color::srgb(0.16, 0.17, 0.2), None);
-    let glow = mat(Color::srgb(0.2, 0.9, 1.0), Some(LinearRgba::rgb(0.5, 4.0, 5.0)));
-    let glass = mat(Color::srgb(0.25, 0.55, 0.7), Some(LinearRgba::rgb(0.1, 0.4, 0.6)));
-    let h = kind.half();
-
-    // (size, position, material) boxes making up the hull.
-    let (paint, parts): (Handle<StandardMaterial>, Vec<(Vec3, Vec3, u8)>) = match kind {
-        Vehicle::Buggy => (
-            mat(Color::srgb(0.85, 0.5, 0.15), None),
-            vec![
-                // Main hull, and a raised nose.
-                (Vec3::new(h.x * 2.0, h.y * 1.2, h.z * 2.0), Vec3::new(0.0, -0.15, 0.0), 0),
-                (Vec3::new(h.x * 1.6, 0.35, 0.9), Vec3::new(0.0, 0.25, -h.z + 0.45), 0),
-                // Driver's seat back and dash.
-                (Vec3::new(0.7, 0.6, 0.15), Vec3::new(-0.45, 0.6, 0.1), 1),
-                (Vec3::new(1.8, 0.2, 0.3), Vec3::new(0.0, 0.5, -0.75), 1),
-                // Roll bar over the cockpit.
-                (Vec3::new(0.12, 1.0, 0.12), Vec3::new(-1.0, 0.95, 0.35), 1),
-                (Vec3::new(0.12, 1.0, 0.12), Vec3::new(1.0, 0.95, 0.35), 1),
-                (Vec3::new(2.12, 0.12, 0.12), Vec3::new(0.0, 1.45, 0.35), 1),
-                // Gunner's rail on the back deck.
-                (Vec3::new(1.6, 0.1, 0.1), Vec3::new(0.0, 1.0, h.z - 0.2), 1),
-                // Glowing strips down the sides.
-                (Vec3::new(0.05, 0.1, h.z * 1.8), Vec3::new(-h.x - 0.01, 0.0, 0.0), 2),
-                (Vec3::new(0.05, 0.1, h.z * 1.8), Vec3::new(h.x + 0.01, 0.0, 0.0), 2),
-            ],
-        ),
-        Vehicle::Tank => (
-            mat(Color::srgb(0.42, 0.50, 0.38), None),
-            vec![
-                // Hull: a wide lower deck and a sloped glacis at the front.
-                (Vec3::new(h.x * 2.0, h.y * 1.4, h.z * 2.0), Vec3::new(0.0, -0.2, 0.0), 0),
-                (Vec3::new(h.x * 1.8, 0.4, 1.0), Vec3::new(0.0, 0.35, -h.z + 0.6), 0),
-                // Side skirts.
-                (Vec3::new(0.25, 0.6, h.z * 2.05), Vec3::new(-h.x - 0.05, -0.35, 0.0), 1),
-                (Vec3::new(0.25, 0.6, h.z * 2.05), Vec3::new(h.x + 0.05, -0.35, 0.0), 1),
-                // The gunner's hatch.
-                (Vec3::new(0.7, 0.15, 0.7), Vec3::new(0.8, h.y * 0.9, 1.2), 1),
-                (Vec3::new(0.05, 0.12, h.z * 1.8), Vec3::new(-h.x - 0.2, -0.2, 0.0), 2),
-                (Vec3::new(0.05, 0.12, h.z * 1.8), Vec3::new(h.x + 0.2, -0.2, 0.0), 2),
-                // Engine deck at the back: a raised block with two glowing exhaust vents, so the
-                // chase camera's view of the tank isn't a blank slab.
-                (Vec3::new(h.x * 1.6, 0.3, 1.2), Vec3::new(0.0, h.y * 0.75, h.z - 0.7), 1),
-                (Vec3::new(0.9, 0.25, 0.05), Vec3::new(-0.75, 0.1, h.z + 0.01), 2),
-                (Vec3::new(0.9, 0.25, 0.05), Vec3::new(0.75, 0.1, h.z + 0.01), 2),
-            ],
-        ),
-        Vehicle::Gunship => (
-            mat(Color::srgb(0.55, 0.58, 0.62), None),
-            vec![
-                // Fuselage, tapering tail boom, cockpit glass.
-                (Vec3::new(h.x * 0.9, h.y * 1.6, h.z * 1.4), Vec3::new(0.0, 0.0, -0.4), 0),
-                (Vec3::new(0.6, 0.6, h.z * 1.2), Vec3::new(0.0, 0.2, h.z * 0.75), 0),
-                (Vec3::new(1.3, 0.7, 1.2), Vec3::new(0.0, 0.25, -h.z + 0.7), 3),
-                // Stub wings with engine pods.
-                (Vec3::new(h.x * 2.0, 0.15, 1.1), Vec3::new(0.0, 0.1, 0.2), 0),
-                (Vec3::new(0.7, 0.7, 1.6), Vec3::new(-h.x + 0.2, 0.1, 0.2), 1),
-                (Vec3::new(0.7, 0.7, 1.6), Vec3::new(h.x - 0.2, 0.1, 0.2), 1),
-                // Glowing thrusters under the pods.
-                (Vec3::new(0.5, 0.06, 1.2), Vec3::new(-h.x + 0.2, -0.27, 0.2), 2),
-                (Vec3::new(0.5, 0.06, 1.2), Vec3::new(h.x - 0.2, -0.27, 0.2), 2),
-                // Tail fin and the nose gun.
-                (Vec3::new(0.1, 1.0, 0.8), Vec3::new(0.0, 0.8, h.z * 1.2), 0),
-                (Vec3::new(0.15, 0.15, 1.0), Vec3::new(0.0, -0.7, -h.z), 1),
-            ],
-        ),
-    };
-    let material = |i: u8| match i {
-        0 => paint.clone(),
-        1 => dark.clone(),
-        2 => glow.clone(),
-        _ => glass.clone(),
-    };
-
-    commands.entity(trigger.entity).insert(Visibility::default()).with_children(|v| {
-        for (size, at, m) in parts {
-            v.spawn((Mesh3d(meshes.add(Cuboid::from_size(size))), MeshMaterial3d(material(m)), Transform::from_translation(at)));
-        }
-        // Hover pads: dark housings with glowing undersides.
-        for pad in kind.spec().pads {
-            let r = if *kind == Vehicle::Tank { 0.55 } else { 0.38 };
-            v.spawn((Mesh3d(meshes.add(Cylinder::new(r, 0.22))), MeshMaterial3d(dark.clone()), Transform::from_translation(*pad - Vec3::Y * 0.05)));
-            v.spawn((
-                Mesh3d(meshes.add(Cylinder::new(r * 0.8, 0.04))),
-                MeshMaterial3d(glow.clone()),
-                Transform::from_translation(*pad - Vec3::Y * 0.17),
-            ));
-        }
-        // The tank's turret turns to where its driver is aiming.
-        if let (Vehicle::Tank, Some(gun)) = (kind, kind.spec().gun) {
-            v.spawn((Turret, Transform::from_translation(gun.pivot), Visibility::default())).with_children(|t| {
-                // Turret body, an angled front, a commander's cupola and a team-neutral glow band.
-                t.spawn((Mesh3d(meshes.add(Cuboid::new(2.4, 0.85, 2.6))), MeshMaterial3d(paint.clone()), Transform::from_xyz(0.0, -0.1, 0.35)));
-                t.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(2.0, 0.6, 0.8))),
-                    MeshMaterial3d(paint.clone()),
-                    Transform::from_xyz(0.0, -0.15, -1.05).with_rotation(Quat::from_rotation_x(-0.45)),
-                ));
-                t.spawn((Mesh3d(meshes.add(Cylinder::new(0.35, 0.35))), MeshMaterial3d(dark.clone()), Transform::from_xyz(-0.55, 0.45, 0.8)));
-                t.spawn((Mesh3d(meshes.add(Cuboid::new(2.42, 0.08, 2.0))), MeshMaterial3d(glow.clone()), Transform::from_xyz(0.0, 0.05, 0.6)));
-                let along = Quat::from_rotation_x(core::f32::consts::FRAC_PI_2);
-                t.spawn((Barrel, Transform::default(), Visibility::default())).with_children(|b| {
-                    // Mantlet, barrel and muzzle brake.
-                    b.spawn((Mesh3d(meshes.add(Cuboid::new(0.7, 0.5, 0.5))), MeshMaterial3d(dark.clone()), Transform::from_xyz(0.0, 0.0, -0.2)));
-                    b.spawn((
-                        Mesh3d(meshes.add(Cylinder::new(0.2, gun.barrel))),
-                        MeshMaterial3d(dark.clone()),
-                        Transform::from_xyz(0.0, 0.0, -gun.barrel / 2.0).with_rotation(along),
-                    ));
-                    b.spawn((
-                        Mesh3d(meshes.add(Cuboid::new(0.55, 0.4, 0.6))),
-                        MeshMaterial3d(dark.clone()),
-                        Transform::from_xyz(0.0, 0.0, -gun.barrel + 0.25),
-                    ));
-                });
-            });
-        }
-    });
+    let vehicle = trigger.entity;
+    commands.entity(vehicle).insert(Visibility::default()).with_child((
+        VehicleModel(vehicle),
+        models.vehicle(*kind),
+        Transform::default(),
+    ));
 }
 
+/// The root of a vehicle's model; holds the vehicle it belongs to.
 #[derive(Component)]
-struct Turret;
+struct VehicleModel(Entity);
+
+/// The part of a gun mount that turns (yaw), and the part that pitches; both pivot on the gun's
+/// pivot. They're named nodes in the model.
+#[derive(Component)]
+struct Turret(Entity);
 #[derive(Component)]
 struct Barrel;
+
+fn find_gun_parts(
+    ready: On<bevy::world_serialization::WorldInstanceReady>,
+    models: Query<&VehicleModel>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    mut commands: Commands,
+) {
+    let Ok(VehicleModel(vehicle)) = models.get(ready.entity) else {
+        return;
+    };
+    if let Some(turret) = crate::models::find_named(ready.entity, "Turret", &children, &names) {
+        commands.entity(turret).insert(Turret(*vehicle));
+    }
+    if let Some(barrel) = crate::models::find_named(ready.entity, "Barrel", &children, &names) {
+        commands.entity(barrel).insert(Barrel);
+    }
+}
 
 /// Point turrets where their driver is aiming: yours from your mouse, others' from their
 /// (replicated) look direction.
 fn aim_turrets(
-    vehicles: Query<(Entity, &Vehicle, &av::Rotation, &Children)>,
+    vehicles: Query<(&Vehicle, &av::Rotation)>,
     drivers: Query<(&Seated, &Look, Has<LocalPlayer>)>,
     local_look: Res<crate::player::LocalLook>,
-    mut turrets: Query<(&mut Transform, &Children), (With<Turret>, Without<Barrel>)>,
+    mut turrets: Query<(&Turret, &mut Transform, &Children), Without<Barrel>>,
     mut barrels: Query<&mut Transform, (With<Barrel>, Without<Turret>)>,
 ) {
-    for (vehicle, kind, rot, children) in &vehicles {
+    for (Turret(vehicle), mut turret, children) in &mut turrets {
+        let Ok((kind, rot)) = vehicles.get(*vehicle) else {
+            continue;
+        };
         let Some(gun) = kind.spec().gun else {
             continue;
         };
-        let Some(look) = drivers
+        let look = drivers
             .iter()
-            .find(|(s, ..)| s.vehicle == vehicle && s.seat == Seat::Driver)
-            .map(|(_, look, mine)| if mine { local_look.0 } else { *look })
-        else {
-            continue;
+            .find(|(s, ..)| s.vehicle == *vehicle && s.seat == Seat::Driver)
+            .map(|(_, look, mine)| if mine { local_look.0 } else { *look });
+        // Unmanned guns rest pointing forward.
+        let (yaw, pitch) = match look {
+            Some(look) => {
+                let aim = shared::vehicle::gun_aim(&gun, &look);
+                // Aim in the hull's frame: yaw for the turret, pitch for the barrel.
+                let local = rot.0.inverse() * aim;
+                ((-local.x).atan2(-local.z), local.y.clamp(-1.0, 1.0).asin())
+            }
+            None => (0.0, 0.0),
         };
-        let aim = shared::vehicle::gun_aim(&gun, &look);
-        // Aim in the hull's frame: yaw for the turret, pitch for the barrel.
-        let local = rot.0.inverse() * aim;
-        let yaw = (-local.x).atan2(-local.z);
-        let pitch = local.y.clamp(-1.0, 1.0).asin();
-        for child in children.iter() {
-            if let Ok((mut t, turret_children)) = turrets.get_mut(child) {
-                t.rotation = Quat::from_rotation_y(yaw);
-                for c in turret_children.iter() {
-                    if let Ok(mut b) = barrels.get_mut(c) {
-                        b.rotation = Quat::from_rotation_x(pitch);
-                    }
-                }
+        turret.rotation = Quat::from_rotation_y(yaw);
+        for c in children.iter() {
+            if let Ok(mut b) = barrels.get_mut(c) {
+                b.rotation = Quat::from_rotation_x(pitch);
             }
         }
     }

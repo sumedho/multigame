@@ -30,7 +30,8 @@ pub enum GameEvent {
     EnteredVehicle { peer: String, vehicle: u64, seat: Seat },
     ExitedVehicle { peer: String, vehicle: u64 },
     PlayerHit { attacker: String, victim: String, damage: u16, cause: KillCause, hp_left: u16 },
-    PlayerKilled { killer: String, victim: String, cause: KillCause },
+    /// `distance`: metres from where the damage came from to the victim.
+    PlayerKilled { killer: String, victim: String, cause: KillCause, distance: f32 },
     PlayerRespawned { peer: String, pos: [f32; 3] },
     VehicleHit { attacker: String, vehicle: u64, damage: u16, hull_left: u16 },
     VehicleDestroyed { vehicle: u64, by: String },

@@ -135,12 +135,14 @@ pub struct PointState {
     pub capture: f32,
     /// Both teams present in equal numbers.
     pub contested: bool,
+    /// The owner's enemies are in the zone. Nobody can spawn at an attacked point.
+    pub attacked: bool,
 }
 
 impl PointState {
     pub fn initial(def: &PointDef) -> Self {
         let capture = def.home.map_or(0.0, |t| t.sign());
-        Self { owner: def.home, capture, contested: false }
+        Self { owner: def.home, capture, contested: false, attacked: false }
     }
 }
 
@@ -165,6 +167,7 @@ pub enum CaptureChange {
 pub fn step_capture(def: &PointDef, state: &mut PointState, present: [u32; 2], dt: f32) -> Option<CaptureChange> {
     let (cobalt, ember) = (present[0], present[1]);
     state.contested = cobalt > 0 && cobalt == ember;
+    state.attacked = state.owner.is_some_and(|owner| present[owner.other().index()] > 0);
     if def.home.is_some() || cobalt == ember {
         return None;
     }
@@ -192,7 +195,9 @@ pub fn step_capture(def: &PointDef, state: &mut PointState, present: [u32; 2], d
 /// level. `seed` picks which (spread players out).
 pub fn spawn_spot(def: &PointDef, seed: u64) -> Vec3 {
     const SPOTS: usize = 12;
-    let ring = (def.radius - 2.0).max(1.5);
+    // Bases are big and safe: spread out around them, clear of the flag. Elsewhere, spawn inside
+    // the zone (holding it).
+    let ring = if def.home.is_some() { def.radius + 4.0 + (seed % 5) as f32 } else { (def.radius - 2.0).max(1.5) };
     (0..SPOTS)
         .map(|i| {
             let k = (i + seed as usize) % SPOTS;
@@ -219,7 +224,7 @@ pub fn near_objective(aabb: &Aabb) -> bool {
 // Tickets and the round
 // ---------------------------------------------------------------------------------------------
 
-pub const DEFAULT_TICKETS: u16 = 120;
+pub const DEFAULT_TICKETS: u16 = 180;
 /// How often the team holding fewer points bleeds.
 pub const BLEED_SECS: f32 = 5.0;
 /// Pause between rounds.
@@ -297,7 +302,7 @@ mod tests {
     #[test]
     fn enemy_points_are_neutralised_then_captured_faster_with_more_players() {
         let def = points()[1];
-        let mut s = PointState { owner: Some(Team::Ember), capture: 1.0, contested: false };
+        let mut s = PointState { owner: Some(Team::Ember), capture: 1.0, contested: false, attacked: false };
         // Three Cobalt: 3x speed, so neutral after CAPTURE_SECS / 3, captured after twice that.
         let changes = run(&def, &mut s, [3, 0], CAPTURE_SECS * 2.0 / 3.0 + 0.05);
         assert_eq!(

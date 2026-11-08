@@ -174,7 +174,7 @@ fn spawn_menu(mut commands: Commands, settings: Res<Settings>, args: Res<Args>) 
                     .with_child((Text::new("DEPLOY"), font(26.0), TextColor(ACCENT)));
                 panel.spawn((ErrorText, Text::new(""), font(14.0), TextColor(Color::srgb(1.0, 0.45, 0.4))));
                 panel.spawn((
-                    Text::new("Tab: next field   Enter: deploy\nIn game: WASD, mouse, E vehicles, G gadget, Tab scores"),
+                    Text::new("Tab: next field   Enter: deploy\nIn game: WASD, mouse (right: aim), E vehicles, G gadget, Tab scores"),
                     font(12.0),
                     TextColor(DIM),
                 ));

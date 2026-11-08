@@ -188,7 +188,8 @@ impl Vehicle {
             Vehicle::Gunship => VehicleSpec {
                 name: "Gunship",
                 half: Vec3::new(2.0, 0.8, 3.0),
-                max_health: 700,
+                // Fragile enough that a few riflemen can bring it down.
+                max_health: 500,
                 density: 40.0,
                 pads: &[],
                 hover_rest: 0.0,
@@ -207,7 +208,7 @@ impl Vehicle {
                 ],
                 gun: Some(GunSpec {
                     shot: ShotKind::Autocannon,
-                    interval: 7,
+                    interval: 9,
                     pivot: Vec3::new(0.0, -0.7, -3.2),
                     barrel: 0.6,
                     min_pitch: -1.2,

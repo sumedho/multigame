@@ -44,10 +44,10 @@ pub struct WeaponSpec {
 impl WeaponKind {
     pub fn spec(self) -> WeaponSpec {
         match self {
-            // ~10.7 shots/s, 1.75s reload.
-            WeaponKind::Rifle => WeaponSpec { name: "Plasma rifle", fire_interval: 6, magazine: 30, reload_ticks: 112, shot: ShotKind::Rifle },
-            // ~12.8 shots/s, 1.5s reload.
-            WeaponKind::Carbine => WeaponSpec { name: "Carbine", fire_interval: 5, magazine: 24, reload_ticks: 96, shot: ShotKind::Carbine },
+            // ~9.1 shots/s, 1.75s reload. 9 body hits (~0.9s) to kill.
+            WeaponKind::Rifle => WeaponSpec { name: "Plasma rifle", fire_interval: 7, magazine: 30, reload_ticks: 112, shot: ShotKind::Rifle },
+            // ~10.7 shots/s, 1.5s reload. 10 body hits (~0.85s) to kill, but less reach.
+            WeaponKind::Carbine => WeaponSpec { name: "Carbine", fire_interval: 6, magazine: 24, reload_ticks: 96, shot: ShotKind::Carbine },
             // ~1.6 shots/s, 2.3s reload.
             WeaponKind::Marksman => WeaponSpec { name: "Marksman rifle", fire_interval: 40, magazine: 6, reload_ticks: 150, shot: ShotKind::Marksman },
         }
@@ -95,9 +95,10 @@ impl ShotKind {
             splash_damage: 0,
         };
         match self {
-            ShotKind::Rifle => bullet(150.0, 18, 40, 18),
-            ShotKind::Carbine => bullet(140.0, 14, 32, 14),
-            ShotKind::Marksman => ShotSpec { gravity: 2.0, lifetime_ticks: 128, ..bullet(320.0, 55, 120, 30) },
+            ShotKind::Rifle => bullet(PROJECTILE_SPEED, BODY_DAMAGE, HEAD_DAMAGE, BODY_DAMAGE),
+            ShotKind::Carbine => bullet(140.0, 10, 24, 10),
+            // Three body shots, or one to the head.
+            ShotKind::Marksman => ShotSpec { gravity: 2.0, lifetime_ticks: 128, ..bullet(320.0, 45, 120, 30) },
             ShotKind::Shell => ShotSpec {
                 speed: 90.0,
                 gravity: 9.0,
@@ -112,19 +113,23 @@ impl ShotKind {
                 speed: 220.0,
                 gravity: 3.0,
                 lifetime_ticks: 96,
-                body_damage: 30,
-                head_damage: 45,
+                // Strong against vehicles; against infantry about a rifle's worth per hit plus a
+                // little splash (playtests had the gunship dominating otherwise).
+                body_damage: 18,
+                head_damage: 30,
                 vehicle_damage: 40,
                 splash_radius: 2.5,
-                splash_damage: 25,
+                splash_damage: 15,
             },
         }
     }
 }
 
 // Rifle numbers, which the tests and the original HUD use.
-pub const BODY_DAMAGE: u16 = 18;
-pub const HEAD_DAMAGE: u16 = 40;
+/// The plasma rifle's damage. Time to kill is a bit under a second: long enough to react, take
+/// cover or get healed.
+pub const BODY_DAMAGE: u16 = 12;
+pub const HEAD_DAMAGE: u16 = 30;
 pub const PROJECTILE_SPEED: f32 = 150.0;
 
 impl Weapon {

@@ -42,9 +42,30 @@ impl Plugin for CombatPlugin {
                 (simulate_players, record_history, step_projectiles).chain().in_set(CombatSystems),
                 (resolve_explosions, resolve_damage).chain().in_set(ResolveDamage),
                 respawn_players,
+                wear_off_spawn_shields,
             )
                 .chain(),
         );
+    }
+}
+
+/// Just respawned: no damage from others for a moment, so you can't be killed the instant you
+/// appear. Ends early when you fire.
+#[derive(Component, Debug)]
+pub struct SpawnShield(pub u16);
+
+/// Two seconds.
+pub const SPAWN_SHIELD_TICKS: u16 = 128;
+
+fn wear_off_spawn_shields(
+    mut players: Query<(Entity, &mut SpawnShield, &ActionState<PlayerInput>)>,
+    mut commands: Commands,
+) {
+    for (player, mut shield, input) in &mut players {
+        shield.0 = shield.0.saturating_sub(1);
+        if shield.0 == 0 || input.0.fire {
+            commands.entity(player).remove::<SpawnShield>();
+        }
     }
 }
 
@@ -382,7 +403,16 @@ fn resolve_explosions(
     }
 }
 
-type Victim<'a> = (Entity, &'a PlayerId, &'a mut Health, &'a mut Score, &'a Team, Option<&'a Seated>);
+type Victim<'a> = (
+    Entity,
+    &'a PlayerId,
+    &'a mut Health,
+    &'a mut Score,
+    &'a Team,
+    Option<&'a Seated>,
+    &'a Position,
+    Has<SpawnShield>,
+);
 
 /// Apply all queued damage: hurt and kill players, damage and destroy vehicles (killing whoever
 /// is inside), and tell everyone involved.
@@ -406,12 +436,13 @@ fn resolve_damage(
     while let Some(d) = pending.pop() {
         let attacker_peer = players.get(d.attacker).ok().map(|q| q.1.0);
         let attacker_team = players.get(d.attacker).ok().map(|q| *q.4);
+        let attacker_pos = players.get(d.attacker).ok().map(|q| q.6.0);
         // "world" for damage with no player behind it (dev API commands, or a disconnected attacker).
         let attacker_name = attacker_peer.map_or_else(|| "world".to_string(), peer_name);
         match d.target {
             DamageTarget::Vehicle(vehicle) => {
                 // No friendly fire: a vehicle carrying the attacker's teammates is safe from them.
-                let friendly_aboard = players.iter().any(|(e, _, _, _, team, seated)| {
+                let friendly_aboard = players.iter().any(|(e, _, _, _, team, seated, ..)| {
                     e != d.attacker && seated.is_some_and(|s| s.vehicle == vehicle) && Some(*team) == attacker_team
                 });
                 if friendly_aboard {
@@ -440,7 +471,7 @@ fn resolve_damage(
                     commands.entity(vehicle).despawn();
                     send_reliable(&mut sender, &server, &Exploded { at, radius: 6.0 }, NetworkTarget::All);
                     // Everyone inside goes with it.
-                    for (occupant, _, _, _, _, seated) in &players {
+                    for (occupant, _, _, _, _, seated, ..) in &players {
                         if seated.is_some_and(|s| s.vehicle == vehicle) {
                             pending.push(Damage {
                                 attacker: d.attacker,
@@ -454,9 +485,16 @@ fn resolve_damage(
                 }
             }
             DamageTarget::Player(victim) => {
-                let Ok((_, victim_id, mut health, mut score, victim_team, seated)) = players.get_mut(victim) else {
+                let Ok((_, victim_id, mut health, mut score, victim_team, seated, victim_pos, shielded)) =
+                    players.get_mut(victim)
+                else {
                     continue;
                 };
+                // Just respawned: protected for a moment (from everyone but yourself).
+                if shielded && d.attacker != victim {
+                    continue;
+                }
+                let victim_at = victim_pos.0;
                 // No friendly fire (you can still hurt yourself).
                 if d.attacker != victim && attacker_team == Some(*victim_team) {
                     continue;
@@ -492,6 +530,8 @@ fn resolve_damage(
                         killer: attacker_name.clone(),
                         victim: peer_name(victim_peer),
                         cause: d.cause,
+                        // How far apart they were (0 when there's no attacker, e.g. a crash).
+                        distance: attacker_pos.map_or(0.0, |a| (a.distance(victim_at) * 10.0).round() / 10.0),
                     });
                 }
                 send_reliable(&mut sender, &server, &Damaged { from: d.from }, NetworkTarget::Single(victim_peer));
@@ -505,7 +545,7 @@ fn resolve_damage(
                 }
                 if kill {
                     if d.attacker != victim
-                        && let Ok((_, _, _, mut killer_score, _, _)) = players.get_mut(d.attacker)
+                        && let Ok((_, _, _, mut killer_score, ..)) = players.get_mut(d.attacker)
                     {
                         killer_score.kills += 1;
                     }
@@ -549,9 +589,10 @@ fn respawn_players(
     points: Query<(&ControlPoint, &PointState)>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<EventLog>,
+    mut commands: Commands,
 ) {
-    let owners = crate::conquest::owners(&points);
-    for (_, id, team, input, mut class, mut gadget, mut health, mut pos, mut vel, mut look, mut weapon, mut history) in
+    let spawnable = crate::conquest::spawnable(&points);
+    for (player, id, team, input, mut class, mut gadget, mut health, mut pos, mut vel, mut look, mut weapon, mut history) in
         &mut players
     {
         if health.respawn_in == 0 {
@@ -563,7 +604,8 @@ fn respawn_players(
         }
         // At the point they picked, if their team holds it; otherwise at their base.
         let seed = id.0.to_bits().wrapping_add(timeline.tick().0 as u64);
-        let spawn = crate::conquest::spawn_position(*team, input.0.spawn_at, &owners, seed);
+        let spawn = crate::conquest::spawn_position(*team, input.0.spawn_at, &spawnable, seed);
+        commands.entity(player).insert(SpawnShield(SPAWN_SHIELD_TICKS));
         *health = Health::full();
         pos.0 = spawn;
         vel.0 = Vec3::ZERO;

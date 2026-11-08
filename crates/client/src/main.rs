@@ -21,8 +21,10 @@ mod conquest;
 mod hud;
 mod net;
 mod menu;
+mod models;
 mod player;
 mod settings;
+mod soldier;
 mod sound;
 #[cfg(all(debug_assertions, not(target_family = "wasm")))]
 mod testing;
@@ -157,6 +159,8 @@ fn main() {
     } else {
         // Presentation: everything you see.
         app.add_plugins((
+            models::ModelsPlugin,
+            soldier::SoldierPlugin,
             world::WorldPlugin,
             player::PlayerViewPlugin,
             combat::CombatPlugin,

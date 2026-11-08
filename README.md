@@ -37,7 +37,8 @@ cd crates/client && trunk serve     # then open the URL the server printed:
 ```
 
 Click the window to capture the mouse. Hold Tab for the scoreboard. Controls: WASD to move, Space to jump, Shift to sprint,
-left mouse to fire, right mouse to zoom (marksman rifle), R to reload, G to use your gadget, E to
+left mouse to fire, right mouse to aim down the sights (a slight zoom; the marksman rifle's scope
+zooms further), R to reload, G to use your gadget, E to
 get in or out of a vehicle, T to switch team, Q to pick your next class, 1-5 to choose where to
 respawn, Esc to release the mouse.
 
@@ -64,7 +65,9 @@ the teams' bases and can't be captured; B, C (the central tower, ground or roof)
 neutral. Stand in a point's ring to capture it (faster with more teammates; equal numbers of both
 teams freeze it). An enemy point has to be neutralised first. Every death costs your team a
 ticket, and the team holding fewer points bleeds tickets. First team to zero loses; a new round
-starts 10 seconds later. You respawn at any point your team holds. No friendly fire.
+starts 10 seconds later (180 tickets each by default). You respawn at any point your team holds,
+unless enemies are in its ring (then the nearest safe one), with two seconds of spawn protection
+that ends when you fire. No friendly fire.
 
 **Hover buggy** (four around the map): E near one to drive, or to ride as gunner if someone's
 already driving. Driving: W/S throttle, A/D steer, Shift boost, Space hop, mouse orbits the chase
@@ -140,5 +143,7 @@ See CLAUDE.md for how these fit together.
      captures and rounds, with spatial audio and looping vehicle engines and jetpack.
    - ✅ Start menu (callsign, server, team, class, volume, mouse sensitivity), remembered
      settings, player names everywhere, bot callsigns, Tab scoreboard.
+   - ✅ Models: our own low-poly hard-surface vehicles, guns and an animated soldier, made by
+     Blender scripts in `art/` (`scripts/build-art.sh`).
    - Hosting: a public server with a real certificate, and the browser build on the web.
    - Tuning from real play.

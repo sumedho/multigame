@@ -12,7 +12,7 @@ use lightyear::prelude::client::input::InputSystems;
 use lightyear::prelude::input::native::{ActionState, InputMarker};
 use lightyear::prelude::*;
 use shared::level::yaw_towards_center;
-use shared::movement::{EYE_HEIGHT, PLAYER_HALF_EXTENTS, step_player};
+use shared::movement::{EYE_HEIGHT, step_player};
 use shared::protocol::*;
 use shared::vehicle::{Seat, Seated, Vehicle, seat_eye, seat_feet, vehicle_obstacles, yaw_of};
 use shared::weapon;
@@ -43,14 +43,17 @@ pub struct PlayerViewPlugin;
 impl Plugin for PlayerViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_camera)
-            .add_systems(Update, (grab_cursor, mouse_look, zoom).run_if(in_state(crate::GameState::Playing)))
+            .init_resource::<Aim>()
+            .add_systems(
+                Update,
+                (grab_cursor, aim_down_sights, mouse_look).chain().run_if(in_state(crate::GameState::Playing)),
+            )
             .add_systems(
                 PostUpdate,
                 (follow_local_player, place_remote_players)
                     .after(FrameInterpolationSystems::Interpolate)
                     .before(TransformSystems::Propagate),
-            )
-            .add_observer(on_remote_player);
+            );
     }
 }
 
@@ -110,63 +113,6 @@ fn on_local_player(
     info!("Spawned local player {entity:?}");
 }
 
-/// Another player appeared: give them a blocky body.
-fn on_remote_player(
-    trigger: On<Add<Interpolated>>,
-    players: Query<&PlayerColor, With<PlayerId>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut commands: Commands,
-) {
-    let Ok(color) = players.get(trigger.entity) else {
-        return;
-    };
-    let body = materials.add(StandardMaterial { base_color: color.0, perceptual_roughness: 0.8, ..default() });
-    let dark = materials.add(StandardMaterial { base_color: Color::srgb(0.12, 0.13, 0.15), ..default() });
-    let pack = materials.add(StandardMaterial {
-        base_color: color.0,
-        emissive: LinearRgba::from(color.0) * 4.0,
-        ..default()
-    });
-    let visor = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.1, 0.9, 1.0),
-        emissive: LinearRgba::rgb(0.2, 2.0, 2.4),
-        ..default()
-    });
-    let size = PLAYER_HALF_EXTENTS * 2.0;
-    commands.entity(trigger.entity).insert((Transform::default(), Visibility::default())).with_children(|p| {
-        // Torso and legs.
-        p.spawn((
-            Mesh3d(meshes.add(Cuboid::new(size.x, size.y * 0.75, size.z * 0.7))),
-            MeshMaterial3d(body.clone()),
-            Transform::from_xyz(0.0, size.y * 0.375, 0.0),
-        ));
-        // Head with a glowing visor on the front (-Z), so you can see which way they face.
-        p.spawn((
-            Mesh3d(meshes.add(Cuboid::new(0.5, 0.42, 0.5))),
-            MeshMaterial3d(body),
-            Transform::from_xyz(0.0, size.y * 0.75 + 0.21, 0.0),
-        ))
-        .with_child((
-            Mesh3d(meshes.add(Cuboid::new(0.42, 0.12, 0.05))),
-            MeshMaterial3d(visor),
-            Transform::from_xyz(0.0, 0.03, -0.26),
-        ));
-        // A backpack glowing in the team colour, so you can tell sides apart from behind too.
-        p.spawn((
-            Mesh3d(meshes.add(Cuboid::new(size.x * 0.6, size.y * 0.3, 0.18))),
-            MeshMaterial3d(pack),
-            Transform::from_xyz(0.0, size.y * 0.55, size.z * 0.35 + 0.09),
-        ));
-        // A rifle held at the hip, pointing forward.
-        p.spawn((
-            Mesh3d(meshes.add(Cuboid::new(0.1, 0.12, 0.7))),
-            MeshMaterial3d(dark),
-            Transform::from_xyz(0.32, size.y * 0.55, -0.3),
-        ));
-    });
-}
-
 fn grab_cursor(
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -186,12 +132,18 @@ fn mouse_look(
     motion: Res<AccumulatedMouseMotion>,
     cursor: Single<&CursorOptions, With<PrimaryWindow>>,
     settings: Res<crate::settings::Settings>,
+    projection: Single<&Projection, With<FpsCamera>>,
     mut look: ResMut<LocalLook>,
 ) {
+    // Slower when zoomed in, so the view moves the same on screen.
+    let zoom = match *projection {
+        Projection::Perspective(p) => p.fov / HIP_FOV.to_radians(),
+        _ => 1.0,
+    };
     if !is_mouse_captured(&cursor) {
         return;
     }
-    let d = motion.delta * MOUSE_SENSITIVITY * settings.sensitivity;
+    let d = motion.delta * MOUSE_SENSITIVITY * settings.sensitivity * zoom;
     look.0.yaw = (look.0.yaw - d.x).rem_euclid(core::f32::consts::TAU);
     look.0.pitch = (look.0.pitch - d.y).clamp(-1.54, 1.54);
 }
@@ -384,23 +336,49 @@ fn place_remote_players(
             None => pos.0,
         };
         transform.rotation = Quat::from_rotation_y(look.yaw);
-        *visibility = if health.is_alive() { Visibility::Inherited } else { Visibility::Hidden };
+        // Dead players stay visible: their body plays its death animation until they respawn.
+        let _ = health;
+        visibility.set_if_neq(Visibility::Inherited);
     }
 }
 
-/// Hold right mouse to zoom with the marksman rifle.
-fn zoom(
+/// How far the gun is raised to your eye: 0 at the hip, 1 looking down the sights. Hold right
+/// mouse. Purely visual (zoom, viewmodel, HUD); shots go where you look either way.
+#[derive(Resource, Default)]
+pub struct Aim(pub f32);
+
+impl Aim {
+    /// Eased, for blending positions and zoom.
+    pub fn eased(&self) -> f32 {
+        self.0 * self.0 * (3.0 - 2.0 * self.0)
+    }
+}
+
+const HIP_FOV: f32 = 80.0;
+/// Seconds to raise the gun (or lower it).
+const AIM_SECS: f32 = 0.13;
+
+fn aim_down_sights(
     mouse: Res<ButtonInput<MouseButton>>,
+    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
     local: Query<(&Weapon, &Health, Option<&Seated>), With<LocalPlayer>>,
+    mut aim: ResMut<Aim>,
     mut projection: Single<&mut Projection, With<FpsCamera>>,
     time: Res<Time>,
 ) {
-    let scoped = local.single().is_ok_and(|(w, h, s)| {
-        w.kind == shared::weapon::WeaponKind::Marksman && h.is_alive() && s.is_none() && mouse.pressed(MouseButton::Right)
-    });
+    let (kind, can_aim) = match local.single() {
+        Ok((w, h, seated)) => (
+            w.kind,
+            h.is_alive() && !w.is_reloading() && seated.is_none_or(|s| s.seat.can_shoot()),
+        ),
+        Err(_) => (shared::weapon::WeaponKind::Rifle, false),
+    };
+    let wanted = can_aim && is_mouse_captured(&cursor) && mouse.pressed(MouseButton::Right);
+    let step = time.delta_secs() / AIM_SECS;
+    aim.0 = (aim.0 + if wanted { step } else { -step }).clamp(0.0, 1.0);
     if let Projection::Perspective(p) = &mut **projection {
-        let target = if scoped { 25f32 } else { 80f32 }.to_radians();
-        p.fov += (target - p.fov) * (time.delta_secs() * 14.0).min(1.0);
+        let fov = HIP_FOV + (crate::models::aim_fov(kind) - HIP_FOV) * aim.eased();
+        p.fov = fov.to_radians();
     }
 }
 

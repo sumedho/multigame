@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 use game_server::events::GameEvent;
+use game_server::combat::SPAWN_SHIELD_TICKS;
 use game_server::sim::Sim;
 use shared::classes::{Class, Gadget, JET_FUEL};
 use shared::conquest::{CAPTURE_SECS, Team, points};
@@ -100,12 +101,15 @@ fn six_body_shots_kill_and_the_victim_respawns() {
 }
 
 #[test]
-fn headshots_kill_in_three() {
+fn headshots_kill_in_four() {
     let mut sim = Sim::new();
     let shooter = sim.spawn_player_on(Team::Cobalt, OPEN_());
     let target = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -12.0));
     shoot_at(&mut sim, shooter, |s| s.pos(target) + Vec3::Y * 1.6, 40);
-    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::PlayerHit { .. })).len(), 3);
+    assert_eq!(
+        sim.events_where(|e| matches!(e, GameEvent::PlayerHit { .. })).len() as u16,
+        MAX_HEALTH.div_ceil(shared::weapon::HEAD_DAMAGE)
+    );
     assert_eq!(kills(&sim, KillCause::Headshot), 1);
 }
 
@@ -192,8 +196,9 @@ fn buggy_is_destroyed_by_rifle_fire_killing_the_driver_then_respawns() {
     let shooter = sim.spawn_player_on(Team::Ember, firing_spot(sim.vehicle_pose(v).0, 14.0));
     let spawned_before = sim.events_where(|e| matches!(e, GameEvent::VehicleSpawned { .. })).len();
 
-    // Aim low at the hull so shots hit the buggy, not the driver's head. Stop once it's gone.
-    for _ in 0..64 * 5 {
+    // Aim low at the hull so shots hit the buggy, not the driver's head. Stop once it's gone
+    // (it takes more than a magazine, so this includes a reload).
+    for _ in 0..64 * 8 {
         if !sim.exists(v) {
             break;
         }
@@ -340,14 +345,24 @@ fn you_respawn_at_the_point_you_choose_if_your_team_holds_it() {
     let d = points()[3];
     assert!((sim.pos(p) - d.pos).with_y(0.0).length() < d.radius, "should spawn at D: {}", sim.pos(p));
 
-    // C isn't Ember's, so asking for it gets you your base instead.
+    // C isn't Ember's, so asking for it gets you the nearest point Ember does hold: D.
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
     sim.teleport(p, OPEN_());
     sim.set_input(p, PlayerInput { spawn_at: 3, ..default() });
-    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.6, 60);
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.6, 90);
     sim.set_input(p, PlayerInput { spawn_at: 3, ..default() });
     sim.step(RESPAWN_TICKS as u32 + 2);
+    assert!((sim.pos(p) - d.pos).with_y(0.0).length() < d.radius, "should spawn at D: {}", sim.pos(p));
+
+    // No choice: your base, in a ring around its flag.
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
+    sim.teleport(p, OPEN_());
+    sim.set_input(p, PlayerInput::default());
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.6, 90);
+    sim.step(RESPAWN_TICKS as u32 + 2);
     let e = points()[4];
-    assert!((sim.pos(p) - e.pos).with_y(0.0).length() < e.radius, "should spawn at base E: {}", sim.pos(p));
+    let from_flag = (sim.pos(p) - e.pos).with_y(0.0).length();
+    assert!(from_flag > e.radius && from_flag < e.radius + 10.0, "should spawn around base E: {}", sim.pos(p));
 }
 
 #[test]
@@ -377,7 +392,7 @@ fn a_round_ends_at_zero_tickets_and_a_new_one_starts() {
     assert_eq!(sim.get::<Score>(shooter).kills, 0, "scores reset");
     assert_eq!(sim.events_where(|e| matches!(e, GameEvent::RoundStarted)).len(), 1);
     let a = points()[0];
-    assert!((sim.pos(shooter) - a.pos).with_y(0.0).length() < a.radius, "back at base");
+    assert!((sim.pos(shooter) - a.pos).with_y(0.0).length() < a.radius + 10.0, "back at base");
 }
 
 #[test]
@@ -663,4 +678,68 @@ fn players_and_bots_have_names() {
     // A player has a placeholder name until their client sends one.
     let p = sim.spawn_player(OPEN_());
     assert!(sim.get::<PlayerName>(p).0.starts_with("Player-"));
+}
+
+#[test]
+fn you_cant_spawn_at_a_point_under_attack() {
+    let mut sim = Sim::new();
+    sim.set_point('D', Some(Team::Ember));
+    let p = sim.spawn_player_on(Team::Ember, OPEN_());
+    let enemy = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(0.0, 0.0, -12.0));
+    // An attacker standing on D.
+    let d = points()[3];
+    let raider = sim.spawn_player_on(Team::Cobalt, d.pos);
+    sim.step(2);
+    assert!(sim.point('D').attacked);
+    sim.set_input(p, PlayerInput { spawn_at: 4, ..default() });
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.6, 90);
+    sim.set_input(p, PlayerInput { spawn_at: 4, ..default() });
+    sim.step(RESPAWN_TICKS as u32 + 2);
+    assert!((sim.pos(p) - d.pos).with_y(0.0).length() > d.radius + 20.0, "shouldn't spawn at attacked D: {}", sim.pos(p));
+    let _ = raider;
+}
+
+#[test]
+fn respawning_gives_a_moment_of_protection() {
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Ember, OPEN_());
+    let enemy = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(0.0, 0.0, -12.0));
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.6, 90);
+    assert!(!sim.health(p).is_alive());
+    sim.step(RESPAWN_TICKS as u32 + 1);
+    assert!(sim.health(p).is_alive());
+    // Shot at straight after respawning (wherever that is): unharmed while the shield lasts.
+    let spawned_at = sim.pos(p);
+    sim.teleport(enemy, spawned_at + Vec3::new(0.0, 0.0, -10.0));
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.0, 60);
+    assert_eq!(sim.health(p).hp, MAX_HEALTH, "shielded");
+    // Firing drops it.
+    sim.hold(p, PlayerInput { fire: true, look: sim.get::<Look>(p), ..default() }, 2);
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.0, 30);
+    assert!(sim.health(p).hp < MAX_HEALTH, "the shield should drop when you fire");
+}
+
+#[test]
+fn bots_drive_vehicles_to_the_objective() {
+    // Enough bots that some pick vehicles on spawning at their bases.
+    let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 12, ..default() });
+    sim.step_secs(25.0);
+    let drove = sim.events_where(|e| matches!(e, GameEvent::EnteredVehicle { seat: Seat::Driver, .. })).len();
+    assert!(drove >= 1, "no bot got into a vehicle");
+    // Some vehicle has left its spawn.
+    let moved = sim.vehicles().iter().any(|&v| {
+        let pos = sim.vehicle_pose(v).0;
+        shared::vehicle::vehicle_spawns().iter().all(|(_, home, _)| (pos - *home).with_y(0.0).length() > 15.0)
+    });
+    assert!(moved, "bot drivers should head off");
+}
+
+#[test]
+fn bots_spread_over_several_objectives() {
+    let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 12, ..default() });
+    sim.step_secs(45.0);
+    // Without shooting, bots capture: more than just the nearest point each way should have
+    // changed hands (flankers go for the second one).
+    let captured = sim.events_where(|e| matches!(e, GameEvent::PointCaptured { .. })).len();
+    assert!(captured >= 3, "only {captured} captures");
 }

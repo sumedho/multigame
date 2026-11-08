@@ -19,6 +19,11 @@ bevy = { workspace = true, features = [
   "bevy_ui_widgets",
   "ui_picking",
   "bevy_clipboard",
+  # Models (glTF, made by art/*.py) and their animations.
+  "bevy_gltf",
+  "scene",
+  "bevy_animation",
+  "gltf_animation",
   # Sound effects are synthesised at startup and played as in-memory WAVs.
   "bevy_audio",
   "wav",

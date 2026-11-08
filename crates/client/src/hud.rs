@@ -37,6 +37,7 @@ impl Plugin for HudPlugin {
                         update_round_text,
                         update_gadget_text,
                         update_scoreboard,
+                        update_sights,
                     ),
                 )
                     .chain(),
@@ -174,6 +175,54 @@ fn spawn_hud(mut commands: Commands) {
         BackgroundColor(Color::NONE),
     ));
 
+    // Scope view (marksman rifle, fully aimed): black all round a circle, with a fine crosshair.
+    // The circle is a round node with a huge black outline.
+    commands
+        .spawn((
+            ScopeOverlay,
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            Visibility::Hidden,
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node { width: vh(88), height: vh(88), border_radius: BorderRadius::MAX, ..default() },
+                Outline::new(px(4000), px(0), Color::BLACK),
+                BorderColor::all(Color::srgb(0.05, 0.05, 0.05)),
+            ))
+            .with_children(|lens| {
+                let line = Color::srgba(0.0, 0.0, 0.0, 0.85);
+                lens.spawn((
+                    Node { position_type: PositionType::Absolute, left: percent(0), top: percent(50), width: percent(100), height: px(1), ..default() },
+                    BackgroundColor(line),
+                ));
+                lens.spawn((
+                    Node { position_type: PositionType::Absolute, top: percent(0), left: percent(50), width: px(1), height: percent(100), ..default() },
+                    BackgroundColor(line),
+                ));
+                lens.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: percent(50),
+                        top: percent(50),
+                        width: px(4),
+                        height: px(4),
+                        margin: UiRect { left: px(-1.5), top: px(-1.5), ..default() },
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(1.0, 0.25, 0.2)),
+                ));
+            });
+        });
+
     // Crosshair: a dot, plus four diagonal ticks that flash when you land a hit.
     commands
         .spawn(Node {
@@ -186,6 +235,7 @@ fn spawn_hud(mut commands: Commands) {
         })
         .with_children(|root| {
             root.spawn((
+                CrosshairDot,
                 Node { width: px(4), height: px(4), border_radius: BorderRadius::MAX, ..default() },
                 BackgroundColor(Color::WHITE),
             ));
@@ -811,4 +861,30 @@ fn update_scoreboard(
             }
         });
     }
+}
+
+#[derive(Component)]
+struct CrosshairDot;
+
+#[derive(Component)]
+struct ScopeOverlay;
+
+/// Aiming down the sights: the crosshair dot becomes the sight's glowing dot; a scope shows the
+/// scope view.
+fn update_sights(
+    aim: Res<crate::player::Aim>,
+    local: Query<&Weapon, With<LocalPlayer>>,
+    mut dot: Single<(&mut BackgroundColor, &mut Node, &mut Visibility), With<CrosshairDot>>,
+    mut scope: Single<&mut Visibility, (With<ScopeOverlay>, Without<CrosshairDot>)>,
+) {
+    let kind = local.single().map_or(shared::weapon::WeaponKind::Rifle, |w| w.kind);
+    let scoped = crate::models::has_scope(kind) && aim.0 > 0.85;
+    scope.set_if_neq(if scoped { Visibility::Inherited } else { Visibility::Hidden });
+    let (color, node, visibility) = &mut *dot;
+    visibility.set_if_neq(if scoped { Visibility::Hidden } else { Visibility::Inherited });
+    let a = aim.eased();
+    color.0 = Color::WHITE.mix(&Color::srgb(0.3, 1.0, 1.0), a);
+    let size = 4.0 + 1.0 * a;
+    node.width = px(size);
+    node.height = px(size);
 }

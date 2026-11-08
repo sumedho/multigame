@@ -10,7 +10,7 @@ use lightyear::prelude::*;
 use shared::protocol::*;
 use shared::vehicle::{Seated, Vehicle, vehicle_hit};
 use shared::classes::{GrenadeMarker, MineMarker};
-use shared::weapon::{self, ShotKind};
+use shared::weapon::{self, ShotKind, WeaponKind};
 
 pub struct CombatPlugin;
 
@@ -24,6 +24,7 @@ impl Plugin for CombatPlugin {
                     (spawn_local_tracers, spawn_remote_tracers),
                     fly_tracers,
                     fade_impacts,
+                    swap_viewmodel_gun,
                     animate_viewmodel,
                     place_props,
                 )
@@ -64,8 +65,6 @@ struct CombatAssets {
     impact_material: Handle<StandardMaterial>,
 }
 
-/// Gun barrel position in camera space. Bolts start here visually.
-const MUZZLE: Vec3 = Vec3::new(0.2, -0.16, -0.75);
 /// How long a bolt takes to converge from the barrel onto its true path (which starts at the eye).
 const CONVERGE_SECS: f32 = 0.08;
 const IMPACT_SECS: f32 = 0.25;
@@ -192,7 +191,9 @@ fn spawn_local_tracers(
         // guns' shots already start at their barrel.)
         let offset = match shot.kind {
             ShotKind::Shell | ShotKind::Autocannon => Vec3::ZERO,
-            _ => camera.rotation() * MUZZLE,
+            ShotKind::Rifle => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Rifle)),
+            ShotKind::Carbine => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Carbine)),
+            ShotKind::Marksman => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Marksman)),
         };
         spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, me, true, shot.kind);
         recoil.0 = 1.0;
@@ -284,24 +285,14 @@ fn fade_impacts(time: Res<Time>, mut impacts: Query<(Entity, &mut Impact, &mut T
     }
 }
 
-/// A chunky low-poly rifle, parented to the camera.
+/// The gun in your hands (the models from `models.rs`), parented to the camera. The model is
+/// swapped by `swap_viewmodel_gun` when your weapon changes.
 fn attach_viewmodel(
     trigger: On<Add<FpsCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
 ) {
-    let body = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.18, 0.2, 0.24),
-        perceptual_roughness: 0.5,
-        metallic: 0.3,
-        ..default()
-    });
-    let accent = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.2, 0.9, 1.0),
-        emissive: LinearRgba::rgb(0.3, 2.5, 3.0),
-        ..default()
-    });
     let flash = materials.add(StandardMaterial {
         base_color: Color::srgb(0.6, 1.0, 1.0),
         emissive: LinearRgba::rgb(4.0, 14.0, 16.0),
@@ -311,27 +302,39 @@ fn attach_viewmodel(
     commands.entity(trigger.entity).with_children(|cam| {
         cam.spawn((Viewmodel, Transform::from_translation(VIEWMODEL_REST), Visibility::default()))
             .with_children(|gun| {
-                let mut part = |size: Vec3, at: Vec3, mat: &Handle<StandardMaterial>| {
-                    gun.spawn((
-                        Mesh3d(meshes.add(Cuboid::from_size(size))),
-                        MeshMaterial3d(mat.clone()),
-                        Transform::from_translation(at),
-                    ));
-                };
-                part(Vec3::new(0.09, 0.11, 0.45), Vec3::ZERO, &body); // receiver
-                part(Vec3::new(0.05, 0.05, 0.3), Vec3::new(0.0, 0.015, -0.35), &body); // barrel
-                part(Vec3::new(0.06, 0.14, 0.07), Vec3::new(0.0, -0.11, 0.08), &body); // grip
-                part(Vec3::new(0.07, 0.16, 0.09), Vec3::new(0.0, -0.1, -0.1), &body); // magazine
-                part(Vec3::new(0.095, 0.02, 0.3), Vec3::new(0.0, 0.06, -0.02), &accent); // glow strip
                 gun.spawn((
                     MuzzleFlash,
                     Mesh3d(meshes.add(Cuboid::new(0.08, 0.08, 0.08))),
                     MeshMaterial3d(flash),
-                    Transform::from_xyz(0.0, 0.015, -0.53).with_rotation(Quat::from_rotation_z(0.785)),
+                    Transform::from_translation(crate::models::muzzle(WeaponKind::Rifle))
+                        .with_rotation(Quat::from_rotation_z(0.785)),
                     Visibility::Hidden,
                 ));
             });
     });
+}
+
+/// The gun model currently in the viewmodel.
+#[derive(Component)]
+struct ViewmodelGun(WeaponKind);
+
+fn swap_viewmodel_gun(
+    local: Query<&Weapon, With<LocalPlayer>>,
+    viewmodel: Single<Entity, With<Viewmodel>>,
+    current: Query<(Entity, &ViewmodelGun)>,
+    mut flash: Single<&mut Transform, With<MuzzleFlash>>,
+    models: Res<crate::models::Models>,
+    mut commands: Commands,
+) {
+    let kind = local.single().map_or(WeaponKind::Rifle, |w| w.kind);
+    if current.iter().any(|(_, g)| g.0 == kind) {
+        return;
+    }
+    for (e, _) in &current {
+        commands.entity(e).despawn();
+    }
+    commands.spawn((ViewmodelGun(kind), models.weapon(kind), Transform::default(), ChildOf(*viewmodel)));
+    flash.translation = crate::models::muzzle(kind);
 }
 
 const VIEWMODEL_REST: Vec3 = Vec3::new(0.2, -0.2, -0.4);
@@ -339,6 +342,7 @@ const VIEWMODEL_REST: Vec3 = Vec3::new(0.2, -0.2, -0.4);
 fn animate_viewmodel(
     time: Res<Time>,
     mut recoil: ResMut<Recoil>,
+    aim: Res<crate::player::Aim>,
     local: Query<(&Weapon, &Health, Option<&Seated>), With<LocalPlayer>>,
     mut gun: Single<(&mut Transform, &mut Visibility), (With<Viewmodel>, Without<MuzzleFlash>)>,
     mut flash: Single<&mut Visibility, With<MuzzleFlash>>,
@@ -349,7 +353,9 @@ fn animate_viewmodel(
         Err(_) => (Weapon::default(), false),
     };
     let (transform, visibility) = &mut *gun;
-    **visibility = if alive { Visibility::Inherited } else { Visibility::Hidden };
+    // Looking through a scope, you see the scope view instead of the gun.
+    let scoped = crate::models::has_scope(weapon.kind) && aim.0 > 0.85;
+    **visibility = if alive && !scoped { Visibility::Inherited } else { Visibility::Hidden };
 
     let r = recoil.0;
     **flash = if r > 0.75 { Visibility::Inherited } else { Visibility::Hidden };
@@ -362,14 +368,12 @@ fn animate_viewmodel(
     } else {
         0.0
     };
-    transform.translation = VIEWMODEL_REST + Vec3::new(0.0, -0.18 * dip, 0.06 * r);
-    // A longer gun for the marksman rifle, a stubbier one for the carbine.
-    transform.scale = match weapon.kind {
-        shared::weapon::WeaponKind::Rifle => Vec3::ONE,
-        shared::weapon::WeaponKind::Carbine => Vec3::new(0.95, 0.95, 0.8),
-        shared::weapon::WeaponKind::Marksman => Vec3::new(1.0, 1.0, 1.4),
-    };
-    transform.rotation = Quat::from_euler(EulerRot::XYZ, 0.1 * r - 0.7 * dip, 0.0, 0.4 * dip);
+    // Aiming: bring the sight line up to the eye. Recoil kicks less when shouldered.
+    let a = aim.eased();
+    let rest = VIEWMODEL_REST.lerp(-crate::models::sight_eye(weapon.kind), a);
+    let kick = 1.0 - 0.6 * a;
+    transform.translation = rest + Vec3::new(0.0, -0.18 * dip, 0.06 * r * kick);
+    transform.rotation = Quat::from_euler(EulerRot::XYZ, 0.1 * r * kick - 0.7 * dip, 0.0, 0.4 * dip);
 }
 
 /// Headless clients: read and discard the purely cosmetic messages so they don't pile up.

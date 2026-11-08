@@ -24,6 +24,12 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   entering it; the HUD spawns then). `--headless`, `--script`, `--screenshot` and `--play` skip the
   menu; `--menu` forces it; `--script menu` fills it in and deploys. Gameplay input systems run
   only in `Playing`.
+- **Models**: made by Blender Python scripts in `art/` (see `art/README.md`), built with
+  `scripts/build-art.sh` (`PREVIEW=1` renders PNGs to `target/art-preview/` to check the look
+  without the game). The `.glb`s are committed in `crates/client/src/models/` and embedded
+  (`models.rs`). Vehicle models are built from the Rust specs (dumped by `shared`'s `dump_specs`
+  example), so rebuild the art after changing a vehicle's size, seats or gun pivot. Remote players
+  are animated in `soldier.rs` from their movement, look, seat and health.
 - **Sound**: write a `sound::PlaySfx` message (`PlaySfx::at(Sfx::X, pos)` for spatial,
   `PlaySfx::local` for "about you"). All sounds are synthesised in `sound.rs` (tests check they're
   audible, don't clip, decode, and that loops are seamless). Screenshot mode is muted. Spatial
@@ -43,6 +49,10 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
    network (~30-50s each, no windows, port 5988). Needed only for prediction, interpolation,
    lag compensation, timeline switching. Exits non-zero on failure; logs and `events.jsonl` in
    `target/e2e/<mode>/`.
+
+4. `scripts/playtest.sh [secs] [bots]`: a real bot match (default 5 min, 16 bots) with a report:
+   kills by cause and distance, captures over time, life lengths and spawn deaths, vehicle use,
+   tick rate. Use it for balance and bot-behaviour changes, and compare before/after numbers.
 
 Run `cargo clippy --workspace --all-targets` (should be clean) and
 `cargo build -p client --target wasm32-unknown-unknown` (the browser build) before finishing.
@@ -117,6 +127,13 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Explosions** go through `combat::Explosions` (falloff damage with a line-of-sight check, plus the
   client effect). Direct hits are separate `Damage`s, and the hit thing is excluded from the splash.
 - **Crash damage is for aircraft only**; ground vehicles bump off walls.
+- **Spawning**: you can't spawn at a point with enemies in its zone (`PointState::attacked`,
+  `conquest::spawnable`); a choice you can't have falls back to your nearest spawnable point.
+  Respawning gives a `SpawnShield` (2 s, ends when you fire). In sim tests that kill the same
+  player twice, step past `SPAWN_SHIELD_TICKS` in between.
+- **Bots** (`bots.rs`): roles rotate every 45 s (assault / flank / defend), field of view and a
+  reaction delay, turn-rate-limited aim, per-weapon lead, gadgets, and driving/flying vehicles.
+  `/state` shows each bot's `brain` (role, goal, engaged, ride) for debugging.
 - **Teams everywhere.** Every player has a `Team`. Damage, roadkills and vehicle boarding check
   it (no friendly fire, no boarding enemy-occupied vehicles). In sim tests use
   `spawn_player_on(team, pos)` when it matters who's on which side.
