@@ -21,9 +21,15 @@ impl Default for ConquestSettings {
     }
 }
 
-/// Set for one tick when a new round starts, so other modules can reset (e.g. vehicles).
+/// Set for one tick when a new round starts, so other modules can reset (e.g. vehicles). It's
+/// raised in [`RoundFlow`] and lowered there again next tick, so whatever reads it must run
+/// after that set (or it may miss it: unordered systems can run in either order).
 #[derive(Resource, Default)]
 pub struct RoundRestarted(pub bool);
+
+/// Ending a round and starting the next.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RoundFlow;
 
 pub struct ConquestPlugin;
 
@@ -39,7 +45,7 @@ impl Plugin for ConquestPlugin {
                 FixedUpdate,
                 (
                     (capture_points, bleed_tickets).chain().after(CombatSystems).before(ResolveDamage),
-                    round_flow.after(ResolveDamage),
+                    round_flow.after(ResolveDamage).in_set(RoundFlow),
                 ),
             );
     }
@@ -78,8 +84,6 @@ pub fn pick_team(world: &mut World) -> Team {
     smaller_team(counts)
 }
 
-/// Where a player of `team` respawns: the point they asked for if their team holds it, otherwise
-/// their home base. `seed` spreads players around the point.
 /// Where to respawn. `choice` 1..=5 picks a point; it has to be one the team holds that isn't
 /// under attack (see [`spawnable`]). If it isn't, the nearest one that is; with no choice (0), the
 /// base.

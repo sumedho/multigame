@@ -20,6 +20,10 @@ impl Plugin for PingsPlugin {
     }
 }
 
+/// No ping is further out than this from the middle of the map, on any axis (the map is ~400 m
+/// across; this leaves plenty of room for aircraft).
+const PING_MAX_COORD: f32 = 2000.0;
+
 /// Pings waiting to go out (from players' requests and from bots).
 #[derive(Resource, Default)]
 pub struct PingQueue(pub Vec<QueuedPing>);
@@ -61,10 +65,13 @@ fn send_pings(
         let Ok((_, id, team, health)) = players.get(ping.from) else {
             continue;
         };
-        let valid = match ping.kind {
-            PingKind::Attack(i) | PingKind::Defend(i) => (i as usize) < POINT_COUNT,
-            _ => true,
-        };
+        // (A modified client could send anything: keep it to a real place on the map.)
+        let on_map = ping.at.is_finite() && ping.at.abs().max_element() < PING_MAX_COORD;
+        let valid = on_map
+            && match ping.kind {
+                PingKind::Attack(i) | PingKind::Defend(i) => (i as usize) < POINT_COUNT,
+                _ => true,
+            };
         if !health.is_alive() || !valid || last.get(&ping.from).is_some_and(|t| now - t < PING_COOLDOWN_SECS) {
             continue;
         }

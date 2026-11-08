@@ -78,20 +78,18 @@ fn drown(
 }
 
 /// Just respawned: no damage from others for a moment, so you can't be killed the instant you
-/// appear. Ends early when you fire.
+/// appear. Ends early when you fire a shot (just holding the trigger with nothing to fire doesn't
+/// count).
 #[derive(Component, Debug)]
 pub struct SpawnShield(pub u16);
 
 /// Two seconds.
 pub const SPAWN_SHIELD_TICKS: u16 = 128;
 
-fn wear_off_spawn_shields(
-    mut players: Query<(Entity, &mut SpawnShield, &ActionState<PlayerInput>)>,
-    mut commands: Commands,
-) {
-    for (player, mut shield, input) in &mut players {
+fn wear_off_spawn_shields(mut players: Query<(Entity, &mut SpawnShield)>, mut commands: Commands) {
+    for (player, mut shield) in &mut players {
         shield.0 = shield.0.saturating_sub(1);
-        if shield.0 == 0 || input.0.fire {
+        if shield.0 == 0 {
             commands.entity(player).remove::<SpawnShield>();
         }
     }
@@ -294,6 +292,8 @@ fn simulate_players(
         if !weapon::step_weapon(&mut weapon, &input.0, can_shoot) {
             continue;
         }
+        // Shooting gives up your spawn protection.
+        commands.entity(entity).remove::<SpawnShield>();
         let kind = weapon.kind.spec().shot;
         let (origin, velocity) = weapon::shot_from(pos.0, &look, kind);
         let mut shot = commands.spawn(Projectile {
@@ -633,7 +633,10 @@ fn resolve_damage(
     if matches.iter().next().is_some_and(|m| !m.live()) {
         return;
     }
-    while let Some(d) = pending.pop() {
+    // In the order it happened (kills from a vehicle's destruction are added at the end).
+    let mut next = 0;
+    while let Some(&d) = pending.get(next) {
+        next += 1;
         let attacker_peer = players.get(d.attacker).ok().map(|q| q.1.0);
         let attacker_team = players.get(d.attacker).ok().map(|q| *q.4);
         let attacker_pos = players.get(d.attacker).ok().map(|q| q.6.0);
@@ -642,15 +645,23 @@ fn resolve_damage(
         match d.target {
             DamageTarget::Vehicle(vehicle) => {
                 // No friendly fire: a vehicle carrying the attacker's teammates is safe from them.
+                // Unless the attacker is aboard it themselves (a crash, or their own shell's
+                // splash): then it's their vehicle hurting itself, whoever else is riding.
+                let attacker_aboard =
+                    players.get(d.attacker).ok().and_then(|q| q.5).is_some_and(|s| s.vehicle == vehicle);
                 let friendly_aboard = players.iter().any(|(e, _, _, _, team, seated, ..)| {
                     e != d.attacker && seated.is_some_and(|s| s.vehicle == vehicle) && Some(*team) == attacker_team
                 });
-                if friendly_aboard {
+                if friendly_aboard && !attacker_aboard {
                     continue;
                 }
                 let Ok((mut hp, pos, _)) = vehicles.get_mut(vehicle) else {
-                    continue; // Already destroyed this tick.
+                    continue;
                 };
+                // Already destroyed (this tick: it's only despawned once the tick's commands run).
+                if hp.0 == 0 {
+                    continue;
+                }
                 hp.0 = hp.0.saturating_sub(d.amount);
                 let destroyed = hp.0 == 0;
                 debug!("Vehicle {vehicle:?} took {} ({} left)", d.amount, hp.0);

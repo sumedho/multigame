@@ -1594,3 +1594,97 @@ fn the_wasps_rider_takes_half_damage_but_dies_with_it() {
     sim.step(2);
     assert!(!sim.health(rider).is_alive());
 }
+
+#[test]
+fn a_vehicle_hit_twice_as_it_dies_is_destroyed_once() {
+    use game_server::combat::{Damage, DamageQueue, DamageTarget};
+    let mut sim = Sim::new();
+    let (driver, buggy) = crewed(&mut sim, Vehicle::Buggy, Team::Cobalt, OPEN_(), 0.0);
+    let enemy = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -20.0));
+    sim.set_hull(buggy, 5);
+    // Two hits on the same tick, each enough to finish it.
+    for _ in 0..2 {
+        sim.world().resource_mut::<DamageQueue>().0.push(Damage {
+            attacker: enemy,
+            target: DamageTarget::Vehicle(buggy),
+            amount: 10,
+            cause: KillCause::Plasma,
+            from: OPEN_(),
+        });
+    }
+    sim.step(1);
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::VehicleDestroyed { .. })).len(), 1);
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::PlayerKilled { .. })).len(), 1);
+    assert!(!sim.health(driver).is_alive());
+}
+
+#[test]
+fn a_gunship_with_a_gunner_aboard_still_takes_crash_damage() {
+    let crash = |gunner: bool| {
+        let mut sim = Sim::new();
+        let (_, ship) = crewed(&mut sim, Vehicle::Gunship, Team::Cobalt, OPEN_(), 0.0);
+        if gunner {
+            let g = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::X * 6.0);
+            sim.seat_in(g, ship, Seat::Gunner);
+            sim.step(2);
+        }
+        let before = sim.hull(ship);
+        // A hard landing: 20 m/s lost in one tick.
+        sim.world().get_mut::<game_server::vehicles::LastVelocity>(ship).unwrap().0 = Vec3::new(0.0, -20.0, 0.0);
+        sim.step(1);
+        before - sim.hull(ship)
+    };
+    let alone = crash(false);
+    assert!(alone > 0);
+    assert_eq!(crash(true), alone, "a teammate aboard mustn't stop the gunship hurting itself");
+}
+
+#[test]
+fn e_boards_the_free_wasp_next_to_a_taken_one() {
+    let mut sim = Sim::new();
+    let bikes: Vec<Entity> = sim.vehicles().into_iter().filter(|v| sim.get::<Vehicle>(*v) == Vehicle::Bike).collect();
+    let (taken, free) = (bikes[0], bikes[1]);
+    sim.place_vehicle(taken, OPEN_() + Vec3::Y, 0.0);
+    sim.place_vehicle(free, OPEN_() + Vec3::new(4.0, 1.0, 0.0), 0.0);
+    let mate = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(0.0, 0.0, 6.0));
+    sim.seat_in(mate, taken, Seat::Driver);
+    // Nearer the taken one, but in reach of the free one.
+    let me = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(1.0, 0.0, 2.0));
+    sim.step(5);
+    sim.interact(me);
+    assert_eq!(sim.seat(me).map(|s| s.vehicle), Some(free));
+}
+
+#[test]
+fn the_spawn_shield_holds_while_the_trigger_fires_nothing() {
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Ember, OPEN_());
+    let enemy = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(0.0, 0.0, -12.0));
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.6, 90);
+    sim.step(RESPAWN_TICKS as u32 + 1);
+    assert!(sim.health(p).is_alive());
+    // Respawned with nothing to shoot: pulling the trigger fires nothing, so the shield stays.
+    sim.world().get_mut::<Weapon>(p).unwrap().ammo = 0;
+    sim.world().get_mut::<Weapon>(p).unwrap().reserve = 0;
+    sim.hold(p, PlayerInput { fire: true, look: sim.get::<Look>(p), ..default() }, 4);
+    sim.teleport(enemy, sim.pos(p) + Vec3::new(0.0, 0.0, -10.0));
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.0, 40);
+    assert_eq!(sim.health(p).hp, MAX_HEALTH, "still shielded");
+}
+
+#[test]
+fn pings_off_the_map_are_dropped() {
+    use game_server::pings::{PingQueue, QueuedPing};
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.step(1);
+    let pinged = |sim: &Sim| sim.events_where(|e| matches!(e, GameEvent::Pinged { .. })).len();
+    for at in [Vec3::NAN, Vec3::splat(f32::INFINITY), Vec3::new(1e7, 0.0, 0.0)] {
+        sim.world().resource_mut::<PingQueue>().0.push(QueuedPing { from: p, kind: PingKind::Here, at, target: None });
+        sim.step(1);
+    }
+    assert_eq!(pinged(&sim), 0);
+    sim.world().resource_mut::<PingQueue>().0.push(QueuedPing { from: p, kind: PingKind::Here, at: OPEN_(), target: None });
+    sim.step(1);
+    assert_eq!(pinged(&sim), 1);
+}

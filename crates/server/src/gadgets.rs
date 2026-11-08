@@ -28,7 +28,7 @@ impl Plugin for GadgetsPlugin {
                     .chain()
                     .after(CombatSystems)
                     .before(ResolveDamage),
-                clear_on_new_round,
+                clear_on_new_round.after(crate::conquest::RoundFlow),
             ),
         );
     }

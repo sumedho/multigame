@@ -24,7 +24,8 @@ impl Plugin for VehiclesPlugin {
             (
                 (handle_interact, pose_seated_players, fire_vehicle_guns).chain().before(CombatSystems),
                 (expire_exit_grace, roadkill, crash_damage, self_destruct_abandoned).chain().after(CombatSystems).before(ResolveDamage),
-                respawn_vehicles.after(ResolveDamage),
+                // After the round flow, which raises `RoundRestarted` for one tick.
+                respawn_vehicles.after(ResolveDamage).after(crate::conquest::RoundFlow),
             ),
         );
     }
@@ -200,11 +201,14 @@ fn handle_interact(
             continue;
         }
 
-        // You can't climb into a vehicle the enemy is using.
+        // You can't climb into a vehicle the enemy is using, or one that's full (so a free one
+        // parked next to a taken one is still yours).
         let enemy_aboard = |v: Entity| taken.iter().any(|t| t.0 == v && t.2 != *team);
+        let free_seat =
+            |v: Entity, kind: Vehicle| Seat::ALL.into_iter().find(|s| kind.has_seat(*s) && !taken.iter().any(|t| (t.0, t.1) == (v, *s)));
         let nearest = vehicles
             .iter()
-            .filter(|(e, ..)| !enemy_aboard(*e))
+            .filter(|(e, kind, ..)| !enemy_aboard(*e) && free_seat(*e, **kind).is_some())
             .filter(|(_, kind, vpos, ..)| {
                 // Close enough, allowing for the vehicle's size (and not one hovering overhead).
                 let h = kind.half();
@@ -218,9 +222,8 @@ fn handle_interact(
         let Ok((_, kind, ..)) = vehicles.get(vehicle) else {
             continue;
         };
-        let free = |s: &Seat| kind.has_seat(*s) && !taken.iter().any(|t| (t.0, t.1) == (vehicle, *s));
-        let Some(seat) = Seat::ALL.into_iter().find(free) else {
-            continue; // Full.
+        let Some(seat) = free_seat(vehicle, *kind) else {
+            continue;
         };
         taken.push((vehicle, seat, *team));
         commands.entity(player).insert(Seated { vehicle, seat });
