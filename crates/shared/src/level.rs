@@ -119,6 +119,9 @@ pub fn blocks() -> Vec<Block> {
 pub const PALETTE_SANDBAGS: u8 = 7;
 pub const PALETTE_ROCK: u8 = 8;
 pub const PALETTE_RUIN: u8 = 9;
+pub const PALETTE_HOUSE: u8 = 10;
+pub const PALETTE_FLOOR: u8 = 11;
+pub const PALETTE_COMPOUND: u8 = 12;
 
 /// The blocks for any map and its terrain.
 pub fn build_blocks(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> Vec<Block> {
@@ -135,6 +138,8 @@ pub fn build_blocks(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> Vec<
             }
             "ruin" => ruin(&mut out, s, grid),
             "rocks" => rocks(&mut out, s, grid),
+            "house" => house(&mut out, s, g),
+            "compound" => compound(&mut out, s, g),
             other => panic!("unknown structure kind {other:?} in the map"),
         }
     }
@@ -203,6 +208,207 @@ fn ruin(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::terra
         let (px, pz) = (x0 + 2.0 + next() * (s.w - 4.0).max(0.0), z0 + 2.0 + next() * (s.d - 4.0).max(0.0));
         let h = top * (0.5 + 0.5 * next());
         out.push(on_ground((px - 0.5, pz - 0.5), Vec3::new(1.0, h, 1.0), grid.height(px, pz), PALETTE_RUIN));
+    }
+}
+
+/// An axis-aligned box from `min` to `max`.
+fn solid(out: &mut Vec<Block>, min: Vec3, max: Vec3, palette: u8) {
+    if (max - min).min_element() > 0.01 {
+        out.push(Block::new(min, max - min, palette));
+    }
+}
+
+/// A gap in a wall: centred `at` metres along it, `width` wide, from `bottom` to `top` above the
+/// wall's base. (A doorway has bottom 0; a window or firing slot has a sill.)
+#[derive(Clone, Copy)]
+struct Opening {
+    at: f32,
+    width: f32,
+    bottom: f32,
+    top: f32,
+}
+
+/// A straight wall from `a0` to `a1` along X (`along_x`) or Z, at `f` on the other axis, from
+/// height `y0` to `y1`, with openings cut out.
+#[allow(clippy::too_many_arguments)]
+fn wall_with_openings(
+    out: &mut Vec<Block>,
+    along_x: bool,
+    a0: f32,
+    a1: f32,
+    f: f32,
+    thick: f32,
+    y0: f32,
+    y1: f32,
+    openings: &[Opening],
+    palette: u8,
+) {
+    let mut push = |s0: f32, s1: f32, b0: f32, b1: f32| {
+        let (min, max) = if along_x {
+            (Vec3::new(s0, b0, f - thick / 2.0), Vec3::new(s1, b1, f + thick / 2.0))
+        } else {
+            (Vec3::new(f - thick / 2.0, b0, s0), Vec3::new(f + thick / 2.0, b1, s1))
+        };
+        solid(out, min, max, palette);
+    };
+    let mut cursor = a0;
+    let mut sorted = openings.to_vec();
+    sorted.sort_by(|a, b| a.at.total_cmp(&b.at));
+    for o in sorted {
+        let (o0, o1) = ((a0 + o.at - o.width / 2.0).max(cursor), (a0 + o.at + o.width / 2.0).min(a1));
+        if o1 <= o0 {
+            continue;
+        }
+        push(cursor, o0, y0, y1);
+        push(o0, o1, y0, y0 + o.bottom);
+        push(o0, o1, y0 + o.top, y1);
+        cursor = o1;
+    }
+    push(cursor, a1, y0, y1);
+}
+
+/// Window positions along a wall of `len` metres: every `spacing`, clear of the corners and of
+/// any doors.
+fn windows(len: f32, spacing: f32, width: f32, doors: &[f32]) -> Vec<f32> {
+    let count = ((len - 2.0) / spacing).floor().max(0.0) as usize;
+    let start = (len - (count.saturating_sub(1)) as f32 * spacing) / 2.0;
+    (0..count)
+        .map(|i| start + i as f32 * spacing)
+        .filter(|&at| at > 1.0 + width / 2.0 && at < len - 1.0 - width / 2.0)
+        .filter(|&at| doors.iter().all(|d| (at - d).abs() > (width + DOOR_WIDTH) / 2.0 + 0.4))
+        .collect()
+}
+
+const STORY: f32 = 3.2;
+const HOUSE_WALL: f32 = 0.4;
+const SLAB: f32 = 0.3;
+const DOOR_WIDTH: f32 = 1.6;
+const DOOR_HEIGHT: f32 = 2.4;
+const STAIR_WIDTH: f32 = 1.4;
+const STEPS: usize = 8;
+const TREAD: f32 = 0.6;
+
+/// A two-storey building `w` x `d` (default 14 x 10): doorways in the middle of both X-facing
+/// walls (towards the bases) and one Z-facing wall, windows all round on both floors (too small
+/// to climb through, but you can shoot through them), stairs up to the first floor along the
+/// north wall and on up to a roof with a low parapet along the south wall.
+fn house(out: &mut Vec<Block>, s: &crate::map::StructureJson, g: f32) {
+    let (w, d) = (if s.w > 0.0 { s.w } else { 14.0 }, if s.d > 0.0 { s.d } else { 10.0 });
+    let (x0, x1, z0, z1) = (s.x - w / 2.0, s.x + w / 2.0, s.z - d / 2.0, s.z + d / 2.0);
+    let base = g - SINK;
+    let t = HOUSE_WALL;
+    // Inside faces of the walls.
+    let (ix0, ix1, iz0, iz1) = (x0 + t, x1 - t, z0 + t, z1 - t);
+    let top = g + 2.0 * STORY;
+    let parapet = top + 0.9;
+    // Which Z wall gets the third door varies with the seed.
+    let south_door = s.seed.is_multiple_of(2);
+
+    for story in 0..2 {
+        let (y0, y1) = if story == 0 { (base, g + STORY) } else { (g + STORY, top) };
+        // Openings are measured from the floor (the ground floor's walls start below ground).
+        let sill = |h: f32| if story == 0 { h + (g - base) } else { h };
+        let (win_w, spacing) = if story == 0 { (1.2, 3.0) } else { (1.4, 2.6) };
+        let window = |at: f32| Opening { at, width: win_w, bottom: sill(1.0), top: sill(2.2) };
+        let door = |at: f32| Opening { at, width: DOOR_WIDTH, bottom: 0.0, top: sill(DOOR_HEIGHT) };
+        // X-facing walls (the full depth, so they meet the Z walls at the corners).
+        for x in [x0 + t / 2.0, x1 - t / 2.0] {
+            let doors: Vec<f32> = if story == 0 { vec![d / 2.0] } else { vec![] };
+            let mut ops: Vec<Opening> = doors.iter().map(|&at| door(at)).collect();
+            ops.extend(windows(d, spacing, win_w, &doors).into_iter().map(window));
+            wall_with_openings(out, false, z0, z1, x, t, y0, y1, &ops, PALETTE_HOUSE);
+        }
+        // Z-facing walls, between the X walls.
+        for (z, has_door) in [(z0 + t / 2.0, south_door), (z1 - t / 2.0, !south_door)] {
+            let len = ix1 - ix0;
+            // Off-centre door, clear of the stairs that run along the inside of this wall.
+            let doors: Vec<f32> = if story == 0 && has_door { vec![len * 0.78] } else { vec![] };
+            let mut ops: Vec<Opening> = doors.iter().map(|&at| door(at)).collect();
+            ops.extend(windows(len, spacing, win_w, &doors).into_iter().map(window));
+            wall_with_openings(out, true, ix0, ix1, z, t, y0, y1, &ops, PALETTE_HOUSE);
+        }
+    }
+    // Roof parapet.
+    for x in [x0 + t / 2.0, x1 - t / 2.0] {
+        wall_with_openings(out, false, z0, z1, x, t, top, parapet, &[], PALETTE_HOUSE);
+    }
+    for z in [z0 + t / 2.0, z1 - t / 2.0] {
+        wall_with_openings(out, true, ix0, ix1, z, t, top, parapet, &[], PALETTE_HOUSE);
+    }
+
+    // Stairs: ground to first floor along the north wall (going +X), first floor to roof along
+    // the south wall (going -X). Each step is a solid column, so there's nothing to fall through.
+    let riser = STORY / STEPS as f32;
+    let run = TREAD * STEPS as f32;
+    let (n0, n1) = (iz1 - STAIR_WIDTH, iz1);
+    let (s0, s1) = (iz0, iz0 + STAIR_WIDTH);
+    let up_x = ix0 + 1.0;
+    let down_x = ix1 - 1.0;
+    for k in 0..STEPS {
+        let h = (k + 1) as f32 * riser;
+        let ax = up_x + k as f32 * TREAD;
+        solid(out, Vec3::new(ax, base, n0), Vec3::new(ax + TREAD, g + h, n1), PALETTE_FLOOR);
+        let bx = down_x - (k + 1) as f32 * TREAD;
+        solid(out, Vec3::new(bx, g + STORY, s0), Vec3::new(bx + TREAD, g + STORY + h, s1), PALETTE_FLOOR);
+    }
+
+    // Floors, with stairwells cut out over each flight.
+    let slab = |out: &mut Vec<Block>, y: f32, hole_x: (f32, f32), hole_z: (f32, f32)| {
+        let (hx0, hx1) = hole_x;
+        let (hz0, hz1) = hole_z;
+        solid(out, Vec3::new(ix0, y - SLAB, iz0), Vec3::new(ix1, y, hz0), PALETTE_FLOOR);
+        solid(out, Vec3::new(ix0, y - SLAB, hz1), Vec3::new(ix1, y, iz1), PALETTE_FLOOR);
+        solid(out, Vec3::new(ix0, y - SLAB, hz0), Vec3::new(hx0, y, hz1), PALETTE_FLOOR);
+        solid(out, Vec3::new(hx1, y - SLAB, hz0), Vec3::new(ix1, y, hz1), PALETTE_FLOOR);
+    };
+    // A concrete ground floor (a step's worth above the ground, so the stairs start from it).
+    solid(out, Vec3::new(ix0, base, iz0), Vec3::new(ix1, g + 0.02, iz1), PALETTE_FLOOR);
+    slab(out, g + STORY, (up_x, up_x + run), (n0, n1));
+    slab(out, top, (down_x - run, down_x), (s0, s1));
+}
+
+/// A wall round a `w` x `d` yard (height `h`, default 2.6): a gate in the middle of each side,
+/// chest-high firing slots along it, and a couple of collapsed stretches low enough to vault.
+fn compound(out: &mut Vec<Block>, s: &crate::map::StructureJson, g: f32) {
+    const THICK: f32 = 0.5;
+    const GATE: f32 = 3.5;
+    const PIECE: f32 = 2.8;
+    let (w, d) = (if s.w > 0.0 { s.w } else { 30.0 }, if s.d > 0.0 { s.d } else { 26.0 });
+    let h = if s.h > 0.0 { s.h } else { 2.6 };
+    let (x0, x1, z0, z1) = (s.x - w / 2.0, s.x + w / 2.0, s.z - d / 2.0, s.z + d / 2.0);
+    let base = g - SINK;
+    let lift = g - base;
+    let mut k = s.seed.wrapping_mul(2654435761).wrapping_add(99);
+    let mut next = || {
+        k = k.wrapping_add(0x9E37_79B9);
+        rand01(k)
+    };
+    let sides = [(true, x0, x1, z0), (true, x0, x1, z1), (false, z0 + THICK, z1 - THICK, x0), (false, z0 + THICK, z1 - THICK, x1)];
+    for (along_x, a0, a1, f) in sides {
+        let len = a1 - a0;
+        let f = if along_x {
+            if f == z0 { z0 + THICK / 2.0 } else { z1 - THICK / 2.0 }
+        } else if f == x0 {
+            x0 + THICK / 2.0
+        } else {
+            x1 - THICK / 2.0
+        };
+        // Firing slots every PIECE metres, except by the gate.
+        let mut ops = vec![Opening { at: len / 2.0, width: GATE, bottom: 0.0, top: h + lift + 1.0 }];
+        let mut at = PIECE;
+        while at < len - 1.0 {
+            if (at - len / 2.0).abs() > GATE / 2.0 + 0.8 {
+                ops.push(Opening { at, width: 0.5, bottom: lift + 1.15, top: lift + 1.7 });
+            }
+            at += PIECE;
+        }
+        // Knock a stretch down to vaulting height now and then.
+        if next() < 0.5 {
+            let at = if next() < 0.5 { len * 0.22 } else { len * 0.78 };
+            ops.retain(|o| (o.at - at).abs() > 2.5);
+            ops.push(Opening { at, width: 3.0, bottom: lift + 0.9, top: h + lift + 1.0 });
+        }
+        wall_with_openings(out, along_x, a0, a1, f, THICK, base, g + h, &ops, PALETTE_COMPOUND);
     }
 }
 

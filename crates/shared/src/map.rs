@@ -118,7 +118,9 @@ pub struct VehicleJson {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StructureJson {
     /// "tower", "bunker", "wall", "sandbags" (a low wall), "ruin" (broken walls round a w x d
-    /// footprint) or "rocks" (a cluster of boulders within `w` metres).
+    /// footprint), "rocks" (a cluster of boulders within `w` metres), "house" (a two-storey
+    /// building, w x d, with stairs to the first floor and roof) or "compound" (a wall round a
+    /// w x d yard with gates and firing slots).
     pub kind: String,
     pub x: f32,
     pub z: f32,

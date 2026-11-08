@@ -11,7 +11,7 @@ pub struct WorldPlugin;
 pub const SKY: Color = Color::srgb(0.53, 0.70, 0.86);
 
 /// Sci-fi-ish palette, indexed by `Block::palette`.
-const PALETTE: [Color; 10] = [
+const PALETTE: [Color; 13] = [
     Color::srgb(0.32, 0.36, 0.42), // bunker: gunmetal
     Color::srgb(0.85, 0.55, 0.20), // bunker steps: hazard orange
     Color::srgb(0.22, 0.26, 0.33), // tower: dark slate
@@ -22,6 +22,9 @@ const PALETTE: [Color; 10] = [
     Color::srgb(0.66, 0.60, 0.44), // sandbags
     Color::srgb(0.48, 0.46, 0.43), // rock
     Color::srgb(0.55, 0.55, 0.52), // ruins: weathered concrete
+    Color::srgb(0.70, 0.68, 0.62), // house walls: pale render
+    Color::srgb(0.36, 0.34, 0.32), // floors and stairs
+    Color::srgb(0.58, 0.52, 0.42), // compound walls: rammed earth
 ];
 
 impl Plugin for WorldPlugin {
@@ -68,6 +71,23 @@ fn spawn_world(
         emissive: LinearRgba::rgb(0.3, 2.2, 2.6),
         ..default()
     });
+    // Lights inside the houses (their walls and floors shut out the sun): one per floor, soft
+    // and cool, no shadows (cheap).
+    for st in shared::map::map().structures.iter().filter(|st| st.kind == "house") {
+        let ground = shared::terrain::height(st.x, st.z);
+        for floor in 0..2 {
+            commands.spawn((
+                PointLight {
+                    color: Color::srgb(0.85, 0.95, 1.0),
+                    intensity: 120_000.0,
+                    range: 14.0,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(st.x, ground + 2.6 + floor as f32 * 3.2, st.z),
+            ));
+        }
+    }
     for block in level::blocks() {
         commands.spawn((
             Mesh3d(cube.clone()),

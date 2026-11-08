@@ -17,7 +17,7 @@ impl Plugin for UiPlugin {
     }
 }
 
-const STRUCTURE_KINDS: [&str; 7] = ["tower", "bunker", "wall", "sandbags", "ruin", "rocks", "tower"];
+const STRUCTURE_KINDS: [&str; 8] = ["house", "compound", "tower", "bunker", "wall", "sandbags", "ruin", "rocks"];
 
 fn panels(
     mut contexts: EguiContexts,
@@ -177,9 +177,11 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
         }
     });
     ui.horizontal_wrapped(|ui| {
-        for kind in &STRUCTURE_KINDS[..6] {
+        for kind in &STRUCTURE_KINDS {
             if ui.button(*kind).clicked() {
                 let (w, h, d) = match *kind {
+                    "house" => (12.0, 0.0, 10.0),
+                    "compound" => (30.0, 2.6, 26.0),
                     "wall" => (12.0, 3.0, 1.0),
                     "sandbags" => (8.0, 1.1, 1.0),
                     "ruin" => (14.0, 3.5, 10.0),
@@ -244,7 +246,7 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
             Selection::Structure(i) => {
                 let s = &mut m.structures[i];
                 egui::ComboBox::from_label("kind").selected_text(s.kind.clone()).show_ui(ui, |ui| {
-                    for k in &STRUCTURE_KINDS[..6] {
+                    for k in &STRUCTURE_KINDS {
                         c |= ui.selectable_value(&mut s.kind, k.to_string(), *k).changed();
                     }
                 });
@@ -253,14 +255,17 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
                 let (wl, hl, dl) = match s.kind.as_str() {
                     "rocks" => ("radius", "max size", "count"),
                     "tower" | "bunker" => ("", "", ""),
+                    "house" => ("width (x)", "", "depth (z)"),
                     _ => ("width (x)", "height", "depth (z)"),
                 };
                 if !wl.is_empty() {
                     c |= drag(ui, wl, &mut s.w, 0.1);
-                    c |= drag(ui, hl, &mut s.h, 0.1);
+                    if !hl.is_empty() {
+                        c |= drag(ui, hl, &mut s.h, 0.1);
+                    }
                     c |= drag(ui, dl, &mut s.d, 0.1);
                 }
-                if matches!(s.kind.as_str(), "ruin" | "rocks") {
+                if matches!(s.kind.as_str(), "ruin" | "rocks" | "house" | "compound") {
                     ui.horizontal(|ui| {
                         ui.label("variation");
                         c |= ui.add(egui::DragValue::new(&mut s.seed)).changed();

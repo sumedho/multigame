@@ -29,8 +29,11 @@ the game's own code (`shared::terrain::Grid::build`, `shared::level::build_block
 - **Features**: `ridge` (raised along a path: splits lanes, blocks sightlines), `trench` (sunken
   path: covered routes), `plateau` (raised or sunk level area), `road` (levelled track for
   vehicles).
-- **Structures**: `tower`, `bunker`, `wall`, `sandbags`, `ruin` (broken walls with gaps,
-  generated from `seed`), `rocks` (a boulder cluster: radius `w`, size `h`, count `d`).
+- **Structures**: `house` (two storeys, `w` x `d`: doorways, windows you can shoot through, stairs
+  up to the first floor and the roof), `compound` (a wall round a `w` x `d` yard: a gate in each
+  side, firing slots, a collapsed stretch or two to vault), `tower`, `bunker`, `wall`,
+  `sandbags`, `ruin` (broken walls with gaps), `rocks` (a boulder cluster: radius `w`, size `h`,
+  count `d`). `seed` varies the generated ones.
 - Control points, vehicle spawns, scattered crates and the test range (a flat empty circle the
   automated tests use; keep it clear).
 

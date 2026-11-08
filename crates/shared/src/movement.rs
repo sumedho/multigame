@@ -173,8 +173,12 @@ fn push_out_of(o: &Obstacle, pos: &mut Position, vel: &mut Velocity) {
     }
 }
 
+/// The highest ledge you walk straight up onto (stairs, kerbs) without jumping.
+pub const STEP_UP: f32 = 0.55;
+
 /// Move one axis at a time and push the player out of any block they end up overlapping.
-/// Crude, but stable and deterministic for an axis-aligned blocky world.
+/// Crude, but stable and deterministic for an axis-aligned blocky world. Walking into something
+/// at most [`STEP_UP`] high lifts you onto it (stairs), if there's room.
 fn move_and_collide(pos: &mut Position, vel: &mut Velocity) {
     for axis in 0..3 {
         let step = vel.0[axis] * DT;
@@ -182,11 +186,22 @@ fn move_and_collide(pos: &mut Position, vel: &mut Velocity) {
             continue;
         }
         pos.0[axis] += step;
-        let aabb = player_aabb(pos.0);
         for block in level_blocks() {
             let b = block.aabb();
-            if !aabb.intersects(&b) {
+            // (Recomputed per block: a step-up moves the player.)
+            if !player_aabb(pos.0).intersects(&b) {
                 continue;
+            }
+            // A step: climb onto it rather than stopping, if you'd fit up there.
+            if axis != 1 {
+                let rise = b.max.y - pos.0.y;
+                if rise > 0.0 && rise <= STEP_UP {
+                    let lifted = pos.0.with_y(b.max.y + SKIN);
+                    if !collides_with_level(lifted) {
+                        pos.0 = lifted;
+                        continue;
+                    }
+                }
             }
             // Push back out through the face we came in from. Relative to `pos` (the feet), the
             // player spans [-h, +h] on X/Z and [0, 2h] on Y.
@@ -227,24 +242,44 @@ mod tests {
         }
     }
 
+    /// The house at point C (14 x 10, so its walls are 7 m either side of it on X and 5 m on Z).
+    fn c() -> Vec3 {
+        crate::conquest::points()[2].pos
+    }
+
+    const EAST: Look = Look { yaw: -core::f32::consts::FRAC_PI_2, pitch: 0.0 };
+    const WEST: Look = Look { yaw: core::f32::consts::FRAC_PI_2, pitch: 0.0 };
+
     #[test]
     fn walls_stop_the_player() {
-        // The tower at point C spans 3m either side of it. Walk at it from the -X side.
-        let c = crate::conquest::points()[2].pos;
-        let mut pos = Position(c + Vec3::new(-8.0, 0.0, 0.0));
-        let input = PlayerInput { strafe: 1, look: Look::default(), ..default() };
-        run(&mut pos, &input, 200);
-        assert!((pos.x - (c.x - 3.0 - PLAYER_HALF_EXTENTS.x)).abs() < 0.01, "{:?}", pos.0);
+        // Walk east at the house's west wall, away from its doorway.
+        let mut pos = Position(c() + Vec3::new(-11.0, 0.0, 3.0));
+        run(&mut pos, &PlayerInput { forward: 1, look: EAST, ..default() }, 200);
+        assert!((pos.x - (c().x - 7.0 - PLAYER_HALF_EXTENTS.x)).abs() < 0.05, "{:?}", pos.0);
     }
 
     #[test]
-    fn can_jump_onto_a_one_metre_step() {
-        // The tower's bottom step is 12m to its +Z side, 1m high.
-        let c = crate::conquest::points()[2].pos;
-        let mut pos = Position(c + Vec3::new(0.0, 0.0, 16.0));
-        let input = PlayerInput { forward: 1, jump: true, ..default() };
-        run(&mut pos, &input, 40);
-        assert!(pos.y >= c.y + 1.0 - 1e-3, "should be standing on or above the step: {:?}", pos.0);
+    fn low_cover_stops_you_but_you_can_vault_it() {
+        // Sandbags 1.1 m high run north-south at x = c - 12 (1 m thick).
+        let start = c() + Vec3::new(-15.0, 0.0, -8.0);
+        let mut pos = Position(start);
+        run(&mut pos, &PlayerInput { forward: 1, look: EAST, ..default() }, 128);
+        assert!(pos.x < c().x - 12.5, "walked through: {:?}", pos.0);
+        let mut pos = Position(start);
+        run(&mut pos, &PlayerInput { forward: 1, jump: true, look: EAST, ..default() }, 128);
+        assert!(pos.x > c().x - 11.5, "should have jumped over: {:?}", pos.0);
+    }
+
+    #[test]
+    fn you_walk_up_stairs_to_the_first_floor_and_the_roof() {
+        // The first flight runs east along the inside of the north wall.
+        let mut pos = Position(c() + Vec3::new(-6.2, 0.0, 3.9));
+        run(&mut pos, &PlayerInput { forward: 1, look: EAST, ..default() }, 192);
+        assert!((pos.y - (c().y + 3.2)).abs() < 0.05, "should be on the first floor: {:?}", pos.0);
+        // The second runs west along the south wall, from the first floor to the roof.
+        let mut pos = Position(c() + Vec3::new(6.1, 3.21, -3.9));
+        run(&mut pos, &PlayerInput { forward: 1, look: WEST, ..default() }, 192);
+        assert!((pos.y - (c().y + 6.4)).abs() < 0.05, "should be on the roof: {:?}", pos.0);
     }
 
     #[test]

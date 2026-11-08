@@ -83,8 +83,8 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|autofire|menu`
   and `--class <name>`, with or
   without `--headless`. `--team cobalt|ember` asks for a team (otherwise auto-balanced). The
-  scripts' navigation is naive (straight lines, sidestep when stuck); the central tower and its
-  stairs are the usual obstacle.
+  scripts' navigation is naive (straight lines, sidestep when stuck); the compounds round the objectives
+  (walls, houses) are the usual obstacle.
 - **Saved settings**: a real client saves to `~/.config/multigame/settings.json` on Deploy.
   Scripted and headless runs never read or write it, so tests don't clobber the player's settings.
 - **Screenshots** (works from the agent shell): `scripts/shot.sh <out.png> <secs> [client args]`
@@ -124,11 +124,13 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   native and WASM agree exactly; keep it that way (no trig in anything prediction depends on).
 - **Yaw convention**: forward is `(-sin yaw, 0, -cos yaw)` (yaw 0 faces -Z), so the yaw towards
   direction `d` is `(-d.x).atan2(-d.z)`. `level::yaw_towards_center` has a test for it.
+- **Stairs**: movement steps you up onto anything at most `movement::STEP_UP` (0.55 m) high, so
+  houses' 0.4 m stairs are walked, not jumped. Higher ledges (1.1 m sandbags) need a jump.
 - **Maps** (`crates/shared/maps/*.json`): terrain settings (with `symmetry` so both teams get the
   same hills), `features` (ridge / trench / plateau / road), points, vehicles, structures
-  (tower / bunker / wall / sandbags / ruin / rocks), crates, test range. Edit with the editor, or
+  (house / compound / tower / bunker / wall / sandbags / ruin / rocks), crates, test range. Edit with the editor, or
   by hand (one entry per line); `map::parse` validates. After changing the map, run the sim tests
-  (they use the test range and point C's tower) and `scripts/playtest.sh`.
+  (they use the test range, and the house and sandbags at point C) and `scripts/playtest.sh`.
 - **The map is big (400 m).** End-to-end scenarios are staged with the dev API (teleporting
   players into place) rather than having scripted clients walk across it.
 - **Scripted clients press E once, then wait** a second: seating comes back from the server a few

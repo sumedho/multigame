@@ -94,6 +94,9 @@ pub struct Bot {
     pub role: Role,
     /// The control point it's heading for (index into `points()`).
     pub goal: usize,
+    /// The role it chose `goal` for, and whether it was alive (a respawn re-picks).
+    goal_role: Option<Role>,
+    alive_goal: bool,
     wander_yaw: f32,
     /// For noticing it's stuck against something.
     last_pos: Vec3,
@@ -132,6 +135,8 @@ impl Bot {
             was_alive: false,
             role: role_for(index, 0),
             goal: 0,
+            goal_role: None,
+            alive_goal: false,
             wander_yaw: yaw,
             last_pos: spawn,
             recover: 0,
@@ -359,8 +364,17 @@ fn bot_think(
         bot.was_alive = alive;
         bot.role = role_for(bot.index, bot.ticks / ROLE_TICKS);
 
-        let goal_index = objective(bot.role, *team, pos.0, bot.index, &world);
+        // Stick with an objective until it's done (or the role changes): re-picking every tick
+        // makes bots dither between two points that are about as far away as each other.
+        let role_changed = bot.goal_role != Some(bot.role);
+        let goal_index = if role_changed || !bot.alive_goal || !still_wanted(bot.role, *team, bot.goal, &world) {
+            objective(bot.role, *team, pos.0, bot.index, &world)
+        } else {
+            bot.goal
+        };
         bot.goal = goal_index;
+        bot.goal_role = Some(bot.role);
+        bot.alive_goal = alive;
         let goal = points()[goal_index];
         let mut input = match seated {
             Some(s) => match world.vehicles.iter().find(|v| v.entity == s.vehicle) {
@@ -400,7 +414,30 @@ fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &Situation) -
     let home = home_point(team);
     match role {
         Role::Assault => targets.first().copied().or(under_attack).or(frontline).unwrap_or(home),
-        Role::Flank => targets.get(1).or(targets.first()).copied().or(under_attack).or(frontline).unwrap_or(home),
+        Role::Flank => {
+            // The second-nearest; if the next ones are about as far (a symmetric map), spread the
+            // flankers between them.
+            let rest = targets.get(1..).unwrap_or(&[]);
+            // Flankers go where the enemy isn't.
+            let enemies_near = |i: usize| {
+                world.players.iter().filter(|p| p.alive && p.team != team && p.body.distance(defs[i].pos) < 40.0).count()
+            };
+            let pick = match rest {
+                [a, b, ..] if (dist(*a) - dist(*b)).abs() < 25.0 => {
+                    let (ea, eb) = (enemies_near(*a), enemies_near(*b));
+                    Some(if ea != eb {
+                        if ea < eb { *a } else { *b }
+                    } else if (index / 2 + team.index() as u32).is_multiple_of(2) {
+                        *a
+                    } else {
+                        *b
+                    })
+                }
+                [a, ..] => Some(*a),
+                [] => None,
+            };
+            pick.or(targets.first().copied()).or(under_attack).or(frontline).unwrap_or(home)
+        }
         Role::Defend => under_attack.or(frontline).or(targets.first().copied()).unwrap_or(home),
     }
 }
@@ -409,6 +446,10 @@ fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &Situation) -
 /// a point the enemy holds, in which case round it via a spot well off to one side (beyond the
 /// range its defenders would see you at).
 fn route(pos: Vec3, goal: Vec3, team: Team, side: f32, world: &Situation) -> Vec3 {
+    // A walled compound round the objective: go in through a gate.
+    if let Some(gate) = compound_gate(pos, goal) {
+        return gate;
+    }
     let flat = |v: Vec3| v.with_y(0.0);
     let (a, b) = (flat(pos), flat(goal));
     let line = b - a;
@@ -433,6 +474,45 @@ fn route(pos: Vec3, goal: Vec3, team: Team, side: f32, world: &Situation) -> Vec
             via.with_y(shared::terrain::height(via.x, via.z))
         }
         None => goal,
+    }
+}
+
+/// If `goal` is inside a compound and we're outside it: the spot to head for to get in, just
+/// outside the gate that's quickest (a gate's in the middle of each side), or the gate itself once
+/// we're lined up with it.
+fn compound_gate(pos: Vec3, goal: Vec3) -> Option<Vec3> {
+    let c = shared::map::map().structures.iter().find(|s| {
+        s.kind == "compound" && (goal.x - s.x).abs() < s.w / 2.0 && (goal.z - s.z).abs() < s.d / 2.0
+    })?;
+    let (hw, hd) = (c.w / 2.0, c.d / 2.0);
+    if (pos.x - c.x).abs() < hw && (pos.z - c.z).abs() < hd {
+        return None; // Inside already.
+    }
+    let centre = Vec3::new(c.x, goal.y, c.z);
+    let gates = [Vec3::new(-hw, 0.0, 0.0), Vec3::new(hw, 0.0, 0.0), Vec3::new(0.0, 0.0, -hd), Vec3::new(0.0, 0.0, hd)];
+    let outward = |g: Vec3| g.normalize_or_zero();
+    let (gate, out) = gates
+        .iter()
+        .map(|&g| (centre + g, outward(g)))
+        .min_by(|a, b| {
+            let cost = |(g, _): &(Vec3, Vec3)| (*g - pos).with_y(0.0).length() + (*g - goal).with_y(0.0).length();
+            cost(a).total_cmp(&cost(b))
+        })?;
+    let approach = gate + out * 4.0;
+    // Lined up in front of the gate: walk straight through it.
+    if (pos - approach).with_y(0.0).length() < 2.5 || (pos - gate).with_y(0.0).length() < 4.0 {
+        return Some(goal);
+    }
+    Some(approach.with_y(shared::terrain::height(approach.x, approach.z)))
+}
+
+/// Whether a bot's objective still needs doing: a point to take that we don't hold yet (attackers),
+/// or one of ours (defenders).
+fn still_wanted(role: Role, team: Team, goal: usize, world: &Situation) -> bool {
+    let p = points()[goal];
+    match role {
+        Role::Assault | Role::Flank => world.owner[goal] != Some(team) && p.home != Some(team.other()),
+        Role::Defend => world.owner[goal] == Some(team) && p.home.is_none(),
     }
 }
 

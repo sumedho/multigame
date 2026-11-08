@@ -70,10 +70,12 @@ unless enemies are in its ring (then the nearest safe one), with two seconds of 
 that ends when you fire. No friendly fire.
 
 **The map** (Highlands): bases at the west and east ends, and three objectives in a line down the
-middle, each the same distance from both bases. B, to the north, sits on a raised plateau: open,
-vehicle-friendly high ground. C, in the centre, is a tower ringed by ruins and sandbags, linked to
-B and D by trenches: the infantry fight. D, to the south, is in a sunken quarry full of boulders:
-close quarters. Ridges split each side into north, centre and south lanes, with gaps to switch
+middle, each the same distance from both bases. Every objective is a two-storey house inside a
+walled compound: doorways, windows to shoot through, stairs to the first floor and the roof (the
+flag flies up there, and the capture zone covers every floor), and a perimeter wall with gates,
+firing slots and collapsed stretches to vault. B, to the north, sits on a raised plateau with
+open ground round it; C, in the centre, is linked to B and D by trenches; D, to the south, is down
+in a sunken quarry among boulders. Ridges split each side into north, centre and south lanes, with gaps to switch
 between them, and roads lead from the bases out to the flanks. Edit it with the map editor
 (`cargo run -p editor`, see `crates/editor/README.md`).
 

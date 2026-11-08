@@ -34,7 +34,7 @@ struct SceneAssets {
 }
 
 /// Block colours, indexed by `Block::palette` (the same as the game's).
-const PALETTE: [Color; 10] = [
+const PALETTE: [Color; 13] = [
     Color::srgb(0.32, 0.36, 0.42),
     Color::srgb(0.85, 0.55, 0.20),
     Color::srgb(0.22, 0.26, 0.33),
@@ -45,6 +45,9 @@ const PALETTE: [Color; 10] = [
     Color::srgb(0.66, 0.60, 0.44),
     Color::srgb(0.48, 0.46, 0.43),
     Color::srgb(0.55, 0.55, 0.52),
+    Color::srgb(0.70, 0.68, 0.62), // house walls: pale render
+    Color::srgb(0.36, 0.34, 0.32), // floors and stairs
+    Color::srgb(0.58, 0.52, 0.42), // compound walls: rammed earth
 ];
 
 fn setup(
