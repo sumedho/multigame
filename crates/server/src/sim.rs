@@ -108,6 +108,7 @@ impl Sim {
         self.world().entity_mut(player).insert((
             class,
             Weapon::new(class.weapon()),
+            Loadout::for_class(class),
             shared::classes::Gadget::for_class(class),
         ));
     }

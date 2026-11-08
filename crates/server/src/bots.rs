@@ -117,6 +117,8 @@ pub struct Bot {
     pub ride: Option<Entity>,
     /// Off to resupply (ammo, or the tank's shells): keeps at it until full.
     pub resupplying: bool,
+    /// Holding the trigger to steer a rocket in.
+    target_rocket: bool,
     /// Ticks until it may press interact / its gadget again.
     interact_wait: u32,
     gadget_wait: u32,
@@ -153,6 +155,7 @@ impl Bot {
             seen: 0,
             ride: None,
             resupplying: false,
+            target_rocket: false,
             interact_wait: 0,
             gadget_wait: 0,
             last_goal_dist: f32::MAX,
@@ -266,6 +269,8 @@ struct PlayerInfo {
     vel: Vec3,
     alive: bool,
     hp: u16,
+    /// The vehicle they're in.
+    vehicle: Option<Entity>,
 }
 
 #[derive(Clone, Copy)]
@@ -302,6 +307,7 @@ type BotQuery<'a> = (
     &'a Position,
     &'a Health,
     &'a Weapon,
+    &'a Loadout,
     &'a Team,
     &'a Class,
     &'a Gadget,
@@ -349,7 +355,15 @@ fn bot_think(
             let vel = seated
                 .and_then(|s| vehicle_list.iter().find(|v| v.entity == s.vehicle))
                 .map_or(vel.0, |v| v.vel);
-            PlayerInfo { entity, team: *team, body: pos.0 + Vec3::Y * 1.1, vel, alive: health.is_alive(), hp: health.hp }
+            PlayerInfo {
+                entity,
+                team: *team,
+                body: pos.0 + Vec3::Y * 1.1,
+                vel,
+                alive: health.is_alive(),
+                hp: health.hp,
+                vehicle: seated.map(|s| s.vehicle),
+            }
         })
         .collect();
     let mut owner = [None; POINT_COUNT];
@@ -373,7 +387,7 @@ fn bot_think(
     // Vehicles already spoken for by a bot walking to them.
     let mut claimed: Vec<Entity> = bots.iter().filter_map(|q| q.1.ride).collect();
 
-    for (me, mut bot, pos, health, weapon, team, class, gadget, seated, mut action) in &mut bots {
+    for (me, mut bot, pos, health, weapon, loadout, team, class, gadget, seated, mut action) in &mut bots {
         bot.ticks += 1;
         bot.interact_wait = bot.interact_wait.saturating_sub(1);
         bot.gadget_wait = bot.gadget_wait.saturating_sub(1);
@@ -429,7 +443,7 @@ fn bot_think(
                 // Low on ammo or badly hurt: off to resupply first.
                 let errand = supply_errand(&mut bot, pos.0, health, weapon, *team, *class, &world).map(errand_spot);
                 let to = errand.as_ref().unwrap_or(&goal);
-                on_foot(&mut bot, me, pos.0, health, weapon, *team, *class, gadget, to, &settings, &world)
+                on_foot(&mut bot, me, pos.0, health, weapon, loadout, *team, *class, gadget, to, &settings, &world)
             }
         };
 
@@ -902,6 +916,8 @@ struct Sighting {
     at: Vec3,
     vel: Vec3,
     dist: f32,
+    /// The vehicle they're in, if any.
+    vehicle: Option<Entity>,
 }
 
 /// The enemy to engage: someone in view (or close enough to hear) and in the clear. Sticks with
@@ -918,7 +934,7 @@ fn spot_enemy(bot: &Bot, me: Entity, team: Team, eye: Vec3, range: f32, world: &
             && (dist < HEARING || facing.dot(to / dist.max(1e-3)) > FOV_COS)
             && level_hit(eye, p.body, world.rubble).is_none()
     };
-    let sighting = |p: &PlayerInfo| Sighting { entity: p.entity, at: p.body, vel: p.vel, dist: p.body.distance(eye) };
+    let sighting = |p: &PlayerInfo| Sighting { entity: p.entity, at: p.body, vel: p.vel, dist: p.body.distance(eye), vehicle: p.vehicle };
     if let Some(current) = bot.target.and_then(|t| world.players.iter().find(|p| p.entity == t)).filter(|p| visible(p)) {
         return Some(sighting(current));
     }
@@ -999,6 +1015,7 @@ fn on_foot(
     pos: Vec3,
     health: &Health,
     weapon: &Weapon,
+    loadout: &Loadout,
     team: Team,
     class: Class,
     gadget: &Gadget,
@@ -1060,11 +1077,29 @@ fn on_foot(
     let side = if bot.index.is_multiple_of(4) { 1.0 } else { -1.0 };
     let (next, careful) = route_with_care(pos, goal.pos, team, side, world);
 
+    // Engineers take on vehicles with the launcher (while it has rockets), everything else with
+    // the carbine.
+    let rocket_at = enemy
+        .as_ref()
+        .and_then(|e| e.vehicle)
+        .and_then(|v| world.vehicles.iter().find(|i| i.entity == v))
+        .filter(|_| loadout.secondary(weapon).is_some_and(|l| !l.is_dry()))
+        .map(|v| v.pos);
+    input.slot = if rocket_at.is_some() { 2 } else { 1 };
+    if enemy.is_none() {
+        bot.target_rocket = false;
+    }
+
     if let Some(enemy) = &enemy {
         // Fight: aim (turning at a human-ish rate), keep moving, fire once it's had time to react.
         let shot = weapon.kind.spec().shot;
         let w = wobble(bot, 0.03);
-        let wanted = look_at(eye, lead(eye, enemy.at, enemy.vel, shot));
+        // A rocket is steered onto the vehicle itself, so aim at its middle (no lead needed).
+        let aim_point = match rocket_at {
+            Some(at) if weapon.kind == shared::weapon::WeaponKind::Launcher => at,
+            _ => lead(eye, enemy.at, enemy.vel, shot),
+        };
+        let wanted = look_at(eye, aim_point);
         let wanted = Look { yaw: wanted.yaw + w.yaw, pitch: wanted.pitch + w.pitch };
         bot.aim = turn_towards(bot.aim, wanted, TURN_FIGHT);
         input.look = bot.aim;
@@ -1094,6 +1129,11 @@ fn on_foot(
             input.look.pitch += 0.12 + enemy.dist * 0.008;
             input.gadget = true;
             bot.gadget_wait = 400;
+        } else if weapon.kind == shared::weapon::WeaponKind::Launcher {
+            // Hold the trigger, steering the rocket all the way in.
+            input.fire = ready || bot.target_rocket;
+            bot.target_rocket = input.fire;
+            input.reload = weapon.ammo == 0;
         } else {
             // Fire in bursts.
             input.fire = ready && !(bot.ticks / 24).is_multiple_of(4);

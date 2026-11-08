@@ -23,6 +23,7 @@ impl Plugin for ModelsPlugin {
         embedded_asset!(app, "models/rifle.glb");
         embedded_asset!(app, "models/carbine.glb");
         embedded_asset!(app, "models/marksman.glb");
+        embedded_asset!(app, "models/launcher.glb");
         embedded_asset!(app, "models/soldier.glb");
         app.init_resource::<TintMaterials>()
             .add_systems(PreStartup, load_models)
@@ -39,6 +40,7 @@ pub struct Models {
     rifle: Handle<WorldAsset>,
     carbine: Handle<WorldAsset>,
     marksman: Handle<WorldAsset>,
+    launcher: Handle<WorldAsset>,
     pub soldier: Handle<WorldAsset>,
     /// The soldier's file as a whole, for its animations.
     pub soldier_gltf: Handle<Gltf>,
@@ -62,6 +64,7 @@ impl Models {
                 WeaponKind::Rifle => &self.rifle,
                 WeaponKind::Carbine => &self.carbine,
                 WeaponKind::Marksman => &self.marksman,
+                WeaponKind::Launcher => &self.launcher,
             }
             .clone(),
         )
@@ -74,6 +77,7 @@ pub fn muzzle(kind: WeaponKind) -> Vec3 {
         WeaponKind::Rifle => Vec3::new(0.0, 0.01, -0.56),
         WeaponKind::Carbine => Vec3::new(0.0, 0.0, -0.44),
         WeaponKind::Marksman => Vec3::new(0.0, 0.01, -0.84),
+        WeaponKind::Launcher => Vec3::new(0.0, 0.06, -0.645),
     }
 }
 
@@ -84,6 +88,7 @@ pub fn sight_eye(kind: WeaponKind) -> Vec3 {
         WeaponKind::Rifle => Vec3::new(0.0, 0.09, 0.24),
         WeaponKind::Carbine => Vec3::new(0.0, 0.085, 0.22),
         WeaponKind::Marksman => Vec3::new(0.0, 0.105, 0.17),
+        WeaponKind::Launcher => Vec3::new(0.0, 0.175, 0.12),
     }
 }
 
@@ -93,12 +98,14 @@ pub fn aim_fov(kind: WeaponKind) -> f32 {
         WeaponKind::Rifle => 55.0,
         WeaponKind::Carbine => 60.0,
         WeaponKind::Marksman => 25.0,
+        WeaponKind::Launcher => 40.0,
     }
 }
 
-/// Guns with a magnifying scope show a scope view (rather than the gun) when fully aimed.
+/// Guns with a magnifying scope show a scope view (rather than the gun) when fully aimed: the
+/// marksman rifle, and the launcher's guidance optic.
 pub fn has_scope(kind: WeaponKind) -> bool {
-    kind == WeaponKind::Marksman
+    matches!(kind, WeaponKind::Marksman | WeaponKind::Launcher)
 }
 
 fn path(name: &str) -> String {
@@ -114,6 +121,7 @@ fn load_models(assets: Res<AssetServer>, mut commands: Commands) {
         rifle: scene("rifle"),
         carbine: scene("carbine"),
         marksman: scene("marksman"),
+        launcher: scene("launcher"),
         soldier: scene("soldier"),
         soldier_gltf: assets.load(path("soldier")),
     });
@@ -247,6 +255,7 @@ mod tests {
             (WeaponKind::Rifle, &include_bytes!("models/rifle.glb")[..]),
             (WeaponKind::Carbine, &include_bytes!("models/carbine.glb")[..]),
             (WeaponKind::Marksman, &include_bytes!("models/marksman.glb")[..]),
+            (WeaponKind::Launcher, &include_bytes!("models/launcher.glb")[..]),
         ] {
             let json = gltf_json(glb);
             let node = json["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "Muzzle").expect("no Muzzle node");

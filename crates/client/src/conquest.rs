@@ -43,7 +43,11 @@ fn pick_class(
 #[derive(Resource, Default)]
 pub struct SpawnChoice(pub u8);
 
-fn pick_spawn(keys: Res<ButtonInput<KeyCode>>, mut choice: ResMut<SpawnChoice>) {
+/// Number keys while dead (alive, 1 and 2 pick a weapon).
+fn pick_spawn(keys: Res<ButtonInput<KeyCode>>, local: Query<&Health, With<LocalPlayer>>, mut choice: ResMut<SpawnChoice>) {
+    if local.single().is_ok_and(|h| h.is_alive()) {
+        return;
+    }
     const KEYS: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
     for (i, key) in KEYS.iter().enumerate() {
         if keys.just_pressed(*key) {

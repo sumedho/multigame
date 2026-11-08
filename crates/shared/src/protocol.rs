@@ -107,6 +107,44 @@ pub struct Weapon {
     pub reload: u16,
 }
 
+/// A second weapon (the engineer's launcher), and which is out. [`Weapon`] is always the one in
+/// your hands; switching swaps it with `holstered`. Predicted, like `Weapon`.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+pub struct Loadout {
+    pub holstered: Option<Weapon>,
+    /// The secondary weapon is the one out.
+    pub secondary_active: bool,
+}
+
+impl Loadout {
+    pub fn for_class(class: crate::classes::Class) -> Self {
+        Self { holstered: class.secondary().map(Weapon::new), secondary_active: false }
+    }
+
+    /// Add `n` magazines to each weapon (the one out and the holstered one). Returns whether
+    /// anything was added.
+    pub fn give_magazines(&mut self, weapon: &mut Weapon, n: u16) -> bool {
+        let a = weapon.give_magazines(n);
+        let b = self.holstered.as_mut().is_some_and(|h| h.give_magazines(n));
+        a || b
+    }
+
+    /// Both weapons are carrying all the spare rounds they can.
+    pub fn all_full(&self, weapon: &Weapon) -> bool {
+        weapon.is_full() && self.holstered.is_none_or(|h| h.is_full())
+    }
+
+    /// The secondary weapon, wherever it is.
+    pub fn secondary<'a>(&'a self, weapon: &'a Weapon) -> Option<&'a Weapon> {
+        if self.secondary_active { Some(weapon) } else { self.holstered.as_ref() }
+    }
+}
+
+/// A guided rocket in flight (server-simulated, replicated with its `Position` so everyone sees
+/// it steer). The shooter's peer, so their client can tell it's theirs.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct RocketMarker(pub PeerId);
+
 /// Server-authoritative only, never predicted: clients just display it.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Health {
@@ -189,6 +227,8 @@ pub enum KillCause {
     Crash,
     /// Stayed out of their depth too long.
     Drowned,
+    /// The engineer's guided rocket.
+    Rocket,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -245,6 +285,8 @@ pub struct PlayerInput {
     pub detonate: bool,
     /// Class to respawn as: 0 = keep, 1..=4 = see `Class::from_choice`.
     pub class_choice: u8,
+    /// Which weapon to have out: 0 = no preference, 1 = primary, 2 = secondary.
+    pub slot: u8,
     /// The look direction is absolute (not a delta), so a dropped input packet can't make the
     /// server's aim drift away from the client's.
     pub look: Look,
@@ -303,6 +345,8 @@ impl Plugin for ProtocolPlugin {
             .predict()
             .add_linear_interpolation();
         app.component::<Weapon>().replicate().predict();
+        app.component::<Loadout>().replicate().predict();
+        app.component::<RocketMarker>().replicate();
         app.component::<crate::classes::Class>().replicate();
         app.component::<crate::classes::Gadget>().replicate().predict();
         app.component::<crate::classes::GrenadeMarker>().replicate();

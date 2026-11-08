@@ -317,6 +317,7 @@ fn input_arg(cmd: &Value) -> PlayerInput {
         gadget: flag("gadget"),
         detonate: flag("detonate"),
         class_choice: i.get("class_choice").and_then(Value::as_u64).unwrap_or(0) as u8,
+        slot: i.get("slot").and_then(Value::as_u64).unwrap_or(0) as u8,
         look: Look { yaw: f("yaw"), pitch: f("pitch") },
     }
 }
@@ -336,7 +337,7 @@ fn input_arg(cmd: &Value) -> PlayerInput {
 /// - `set_point {point: "A".."E", owner: "Cobalt"|"Ember"|null}`.
 /// - `explode {at, radius?, damage?, push?, wreck?, by?}`: a blast (default: a tank shell's push and
 ///   wreck, no damage). `by` (a player id) is needed for damage.
-/// - `input {id, input: {forward, strafe, jump, sprint, fire, reload, interact, yaw, pitch}, ticks?}`:
+/// - `input {id, input: {forward, strafe, jump, sprint, fire, reload, interact, slot, yaw, pitch}, ticks?}`:
 ///   drive a bot (or replace its AI). Without `ticks` it holds until `clear_input {id}`.
 fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
     let name = cmd.get("cmd").and_then(Value::as_str).ok_or("missing \"cmd\"")?;
@@ -479,7 +480,7 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
                 .find(|c| c.name().eq_ignore_ascii_case(name))
                 .ok_or("unknown class")?;
             world.get::<PlayerId>(e).ok_or("not a player")?;
-            world.entity_mut(e).insert((class, Weapon::new(class.weapon()), shared::classes::Gadget::for_class(class)));
+            world.entity_mut(e).insert((class, Weapon::new(class.weapon()), Loadout::for_class(class), shared::classes::Gadget::for_class(class)));
         }
         "set_tickets" => {
             let team = team_arg(cmd, "team")?.ok_or("missing \"team\"")?;

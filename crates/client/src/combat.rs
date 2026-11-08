@@ -32,7 +32,9 @@ impl Plugin for CombatPlugin {
             )
             .add_observer(attach_viewmodel)
             .add_observer(grenade_model)
-            .add_observer(charge_model);
+            .add_observer(charge_model)
+            .add_observer(rocket_model)
+            .add_systems(Update, (fly_rockets, fade_smoke));
     }
 }
 
@@ -63,6 +65,11 @@ struct CombatAssets {
     charge_materials: [Handle<StandardMaterial>; 2],
     impact: Handle<Mesh>,
     impact_material: Handle<StandardMaterial>,
+    rocket_body: Handle<Mesh>,
+    rocket_material: Handle<StandardMaterial>,
+    rocket_flame: Handle<Mesh>,
+    smoke: Handle<Mesh>,
+    smoke_material: Handle<StandardMaterial>,
 }
 
 /// How long a bolt takes to converge from the barrel onto its true path (which starts at the eye).
@@ -89,6 +96,8 @@ fn bolt_size(kind: ShotKind) -> (f32, f32) {
         ShotKind::Marksman => (0.8, 2.5),
         ShotKind::Shell => (4.0, 0.6),
         ShotKind::Autocannon => (1.8, 1.0),
+        // Rockets are drawn as models (see `rocket_model`), never as bolts.
+        ShotKind::Rocket => (3.0, 0.5),
     }
 }
 
@@ -134,6 +143,16 @@ fn init_assets(
         ],
         impact: meshes.add(Sphere::new(0.18).mesh().ico(1).unwrap()),
         impact_material: materials.add(glow(LinearRgba::rgb(1.0, 0.85, 0.5))),
+        rocket_body: meshes.add(Cylinder::new(0.075, 0.75).mesh().resolution(8)),
+        rocket_material: materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.33, 0.3), perceptual_roughness: 0.6, ..default() }),
+        rocket_flame: meshes.add(Sphere::new(0.16).mesh().ico(1).unwrap()),
+        smoke: meshes.add(Sphere::new(0.5).mesh().ico(1).unwrap()),
+        smoke_material: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.86, 0.86, 0.84, 0.55),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            ..default()
+        }),
     });
 }
 
@@ -187,6 +206,11 @@ fn spawn_local_tracers(
     let me = local.single().ok().map(|id| id.0);
     for shot in shots.0.drain(..) {
         sfx.write(crate::sound::PlaySfx::local(crate::sound::Sfx::shot(shot.kind)).volume(0.45));
+        recoil.0 = 1.0;
+        // A rocket is replicated from the server (it's steered), and drawn from that.
+        if shot.kind == ShotKind::Rocket {
+            continue;
+        }
         // The true path starts at the eye; draw it starting at the gun barrel instead. (Vehicle
         // guns' shots already start at their barrel.)
         let offset = match shot.kind {
@@ -194,9 +218,9 @@ fn spawn_local_tracers(
             ShotKind::Rifle => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Rifle)),
             ShotKind::Carbine => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Carbine)),
             ShotKind::Marksman => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Marksman)),
+            ShotKind::Rocket => Vec3::ZERO,
         };
         spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, me, true, shot.kind);
-        recoil.0 = 1.0;
     }
 }
 
@@ -209,6 +233,9 @@ fn spawn_remote_tracers(
     for mut receiver in &mut receivers {
         for shot in receiver.receive() {
             sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::shot(shot.kind), shot.origin));
+            if shot.kind == ShotKind::Rocket {
+                continue;
+            }
             // Start at roughly where their gun would be (right of and below the eye).
             let dir = shot.velocity.normalize_or(Vec3::NEG_Z);
             let right = dir.cross(Vec3::Y).normalize_or(Vec3::X);
@@ -376,8 +403,11 @@ fn animate_viewmodel(
     let a = aim.eased();
     let rest = VIEWMODEL_REST.lerp(-crate::models::sight_eye(weapon.kind), a);
     let kick = 1.0 - 0.6 * a;
-    transform.translation = rest + Vec3::new(0.0, -0.18 * dip, 0.06 * r * kick);
-    transform.rotation = Quat::from_euler(EulerRot::XYZ, 0.1 * r * kick - 0.7 * dip, 0.0, 0.4 * dip);
+    // The launcher's long tube would swing into your face if tilted like a rifle, so it's mostly
+    // lowered instead.
+    let (drop, tilt, roll) = if weapon.kind == WeaponKind::Launcher { (0.4, 0.15, 0.15) } else { (0.18, 0.7, 0.4) };
+    transform.translation = rest + Vec3::new(0.0, -drop * dip, 0.06 * r * kick);
+    transform.rotation = Quat::from_euler(EulerRot::XYZ, 0.1 * r * kick - tilt * dip, 0.0, roll * dip);
 }
 
 /// Headless clients: read and discard the purely cosmetic messages so they don't pile up.
@@ -420,5 +450,98 @@ fn charge_model(trigger: On<Add<ChargeMarker>>, charges: Query<&ChargeMarker>, a
 fn place_props(mut q: Query<(&Position, &mut Transform), Or<(With<GrenadeMarker>, With<ChargeMarker>)>>) {
     for (pos, mut t) in &mut q {
         t.translation = pos.0 + Vec3::Y * 0.06;
+    }
+}
+
+/// A rocket in flight: where it was last frame (to point it along its path), and the time to the
+/// next smoke puff.
+#[derive(Component)]
+struct RocketView {
+    last: Option<Vec3>,
+    smoke_in: f32,
+}
+
+/// A puff of the smoke trail.
+#[derive(Component)]
+struct Smoke {
+    age: f32,
+    /// Scale (your own rocket's trail is thinner).
+    size: f32,
+}
+
+const SMOKE_SECS: f32 = 1.1;
+
+fn rocket_model(trigger: On<Add<RocketMarker>>, assets: Res<CombatAssets>, mut commands: Commands) {
+    commands
+        .entity(trigger.entity)
+        .insert((RocketView { last: None, smoke_in: 0.0 }, Transform::default(), Visibility::default()))
+        .with_children(|r| {
+            // The body lies along -Z (the way it flies), with a glowing exhaust at the back.
+            r.spawn((
+                Mesh3d(assets.rocket_body.clone()),
+                MeshMaterial3d(assets.rocket_material.clone()),
+                Transform::from_rotation(Quat::from_rotation_x(core::f32::consts::FRAC_PI_2)),
+            ));
+            r.spawn((
+                Mesh3d(assets.rocket_flame.clone()),
+                MeshMaterial3d(assets.heavy_bolt.clone()),
+                bevy::light::NotShadowCaster,
+                Transform::from_xyz(0.0, 0.0, 0.5).with_scale(Vec3::new(1.2, 1.2, 2.6)),
+            ));
+        });
+}
+
+/// Rockets are drawn where the server says, pointing the way they're moving, trailing smoke.
+fn fly_rockets(
+    time: Res<Time>,
+    mut rockets: Query<(Entity, &Position, &mut RocketView, &mut Transform), Without<FpsCamera>>,
+    camera: Query<&GlobalTransform, With<FpsCamera>>,
+    markers: Query<&RocketMarker>,
+    local: Query<&PlayerId, With<LocalPlayer>>,
+    assets: Res<CombatAssets>,
+    mut commands: Commands,
+) {
+    let dt = time.delta_secs();
+    let eye = camera.single().map_or(Vec3::splat(f32::MAX), |c| c.translation());
+    let me = local.single().ok().map(|id| id.0);
+    for (entity, pos, mut view, mut tf) in &mut rockets {
+        // Your own rocket's trail is lighter and starts further out, so it doesn't hide what
+        // you're steering at.
+        let mine = markers.get(entity).is_ok_and(|m| Some(m.0) == me);
+        let (clear, size) = if mine { (25.0, 0.5) } else { (6.0, 1.0) };
+        let dir = view.last.and_then(|l| (pos.0 - l).try_normalize());
+        tf.translation = pos.0;
+        if let Some(dir) = dir {
+            let up = if dir.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+            tf.look_to(dir, up);
+        }
+        view.last = Some(pos.0);
+        view.smoke_in -= dt;
+        // (Not right in front of your face as you fire.)
+        if view.smoke_in <= 0.0 && dir.is_some() && pos.0.distance(eye) > clear {
+            view.smoke_in = 0.03;
+            commands.spawn((
+                Smoke { age: 0.0, size },
+                Mesh3d(assets.smoke.clone()),
+                MeshMaterial3d(assets.smoke_material.clone()),
+                bevy::light::NotShadowCaster,
+                Transform::from_translation(pos.0 + tf.back() * 0.6).with_scale(Vec3::splat(0.2 * size)),
+            ));
+        }
+    }
+}
+
+/// Smoke puffs swell, drift up a little, and shrink away.
+fn fade_smoke(time: Res<Time>, mut puffs: Query<(Entity, &mut Smoke, &mut Transform)>, mut commands: Commands) {
+    let dt = time.delta_secs();
+    for (e, mut smoke, mut tf) in &mut puffs {
+        smoke.age += dt;
+        if smoke.age >= SMOKE_SECS {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let t = smoke.age / SMOKE_SECS;
+        tf.scale = Vec3::splat(smoke.size * (0.2 + 0.45 * t.sqrt() * (1.0 - t * t)));
+        tf.translation.y += 0.25 * dt;
     }
 }

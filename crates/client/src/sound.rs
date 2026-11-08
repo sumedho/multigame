@@ -71,10 +71,12 @@ pub enum Sfx {
     Pickup,
     /// The gunship's autocannon overheating.
     Overheat,
+    /// A rocket leaving the launcher.
+    Rocket,
 }
 
 impl Sfx {
-    const ALL: [Sfx; 23] = [
+    const ALL: [Sfx; 24] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Marksman,
@@ -98,6 +100,7 @@ impl Sfx {
         Sfx::Crumble,
         Sfx::Pickup,
         Sfx::Overheat,
+        Sfx::Rocket,
     ];
 
     pub fn shot(kind: ShotKind) -> Sfx {
@@ -107,6 +110,7 @@ impl Sfx {
             ShotKind::Marksman => Sfx::Marksman,
             ShotKind::Autocannon => Sfx::Autocannon,
             ShotKind::Shell => Sfx::Cannon,
+            ShotKind::Rocket => Sfx::Rocket,
         }
     }
 
@@ -117,7 +121,7 @@ impl Sfx {
         match self {
             Sfx::Explosion | Sfx::Cannon => 30.0,
             Sfx::Crumble => 22.0,
-            Sfx::Marksman | Sfx::Autocannon => 18.0,
+            Sfx::Marksman | Sfx::Autocannon | Sfx::Rocket => 18.0,
             Sfx::Rifle | Sfx::Carbine => 10.0,
             Sfx::GunshipEngine => 14.0,
             Sfx::TankEngine | Sfx::HoverEngine => 8.0,
@@ -443,6 +447,12 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::Pickup => s.notes(&[(660.0, 0.0, 0.07), (990.0, 0.06, 0.12)], 0.1),
         // A long falling hiss.
         Sfx::Overheat => s.zap(0.7, 3200.0, 500.0, 1.0),
+        // A thump and a long rushing hiss.
+        Sfx::Rocket => {
+            let mut a = s.boom(0.25, 90.0, 50.0, 1500.0, 300.0, 0.0);
+            mix(&mut a, &s.zap(0.9, 2200.0, 700.0, 1.0), 0.7);
+            a
+        }
     }
 }
 

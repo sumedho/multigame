@@ -44,6 +44,11 @@ struct DetonateHint;
 /// Under the crosshair.
 #[derive(Component)]
 struct ReticleHint;
+/// `[1] CARBINE  [2] LAUNCHER`, for classes with a second weapon.
+#[derive(Component)]
+struct SlotsRow;
+#[derive(Component)]
+struct SlotLabel(u8);
 
 pub fn spawn(commands: &mut Commands) {
     commands
@@ -60,6 +65,13 @@ pub fn spawn(commands: &mut Commands) {
             plate(),
         ))
         .with_children(|p| {
+            p.spawn((SlotsRow, Node { column_gap: px(6), align_items: AlignItems::Center, display: Display::None, ..default() }))
+                .with_children(|r| {
+                    for slot in [1u8, 2] {
+                        keycap(r, &slot.to_string());
+                        r.spawn((SlotLabel(slot), Text::new(""), font(14.0), TextColor(MUTED), Node { margin: UiRect::right(px(6)), ..default() }));
+                    }
+                });
             p.spawn((WeaponName, Text::new(""), light(14.0), TextColor(MUTED)));
             p.spawn(Node { align_items: AlignItems::Baseline, column_gap: px(6), ..default() }).with_children(|r| {
                 r.spawn((AmmoNumber, Text::new(""), bold(44.0), TextColor(TEXT), shadow()));
@@ -118,7 +130,7 @@ impl Plugin for WeaponPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (hide_in_vehicles, update_ammo, update_gadget, update_reticle_hint).run_if(in_state(crate::GameState::Playing)),
+            (hide_in_vehicles, update_ammo, update_gadget, update_reticle_hint, update_slots).run_if(in_state(crate::GameState::Playing)),
         );
     }
 }
@@ -201,24 +213,68 @@ fn update_gadget(
     };
 }
 
+fn update_slots(
+    local: Query<(&Weapon, &Loadout), With<LocalPlayer>>,
+    mut row: Single<&mut Node, With<SlotsRow>>,
+    mut labels: Query<(&SlotLabel, &mut Text, &mut TextColor)>,
+) {
+    let Ok((weapon, loadout)) = local.single() else {
+        return;
+    };
+    let Some(other) = loadout.holstered else {
+        row.display = Display::None;
+        return;
+    };
+    row.display = Display::Flex;
+    let (primary, secondary) = if loadout.secondary_active { (other, *weapon) } else { (*weapon, other) };
+    for (label, mut text, mut color) in &mut labels {
+        let (w, active) = if label.0 == 1 { (primary, !loadout.secondary_active) } else { (secondary, loadout.secondary_active) };
+        // The launcher shows how many rockets it has in all.
+        text.0 = if label.0 == 2 {
+            format!("{} x{}", short_name(w.kind), w.ammo + w.reserve)
+        } else {
+            short_name(w.kind).into()
+        };
+        color.0 = if active { ACCENT } else if label.0 == 2 && w.is_dry() { DANGER } else { MUTED };
+    }
+}
+
+fn short_name(kind: shared::weapon::WeaponKind) -> &'static str {
+    use shared::weapon::WeaponKind;
+    match kind {
+        WeaponKind::Rifle => "RIFLE",
+        WeaponKind::Carbine => "CARBINE",
+        WeaponKind::Marksman => "MARKSMAN",
+        WeaponKind::Launcher => "LAUNCHER",
+    }
+}
+
 fn update_reticle_hint(
-    local: Query<(&Weapon, &Health, Option<&Seated>), With<LocalPlayer>>,
+    local: Query<(&Weapon, &Health, Option<&Seated>, &PlayerId), With<LocalPlayer>>,
+    rockets: Query<&RocketMarker>,
+    mouse: Res<ButtonInput<MouseButton>>,
     mut hint: Single<(&mut Text, &mut TextColor), With<ReticleHint>>,
 ) {
     let (text, color) = &mut *hint;
-    let Ok((weapon, health, seated)) = local.single() else {
+    let Ok((weapon, health, seated, me)) = local.single() else {
         text.0.clear();
         return;
     };
     let spec = weapon.kind.spec();
+    let launcher = weapon.kind == shared::weapon::WeaponKind::Launcher;
+    let steering = launcher && mouse.pressed(MouseButton::Left) && rockets.iter().any(|r| r.0 == me.0);
     let (msg, c) = if !health.is_alive() || seated.is_some_and(|s| !s.seat.can_shoot()) {
         ("", TEXT)
+    } else if steering {
+        ("STEERING ROCKET", ACCENT)
     } else if weapon.is_reloading() {
         ("RELOADING", ACCENT)
     } else if weapon.is_dry() {
         ("NO AMMO", DANGER)
     } else if weapon.ammo == 0 {
         ("[R] RELOAD", WARN)
+    } else if launcher && weapon.ammo > 0 {
+        ("HOLD FIRE TO STEER", MUTED)
     } else if weapon.reserve == 0 && weapon.ammo <= spec.magazine / 3 {
         ("LOW AMMO", WARN)
     } else {

@@ -87,6 +87,7 @@ type Taker<'a> = (
     &'a Team,
     &'a mut Health,
     &'a mut Weapon,
+    &'a mut Loadout,
     &'a mut Gadget,
     Option<&'a Seated>,
 );
@@ -106,14 +107,14 @@ fn resupply_players(
     };
     let tick = timeline.tick();
     let owners = owners(&points);
-    for (id, class, pos, team, mut health, mut weapon, mut gadget, seated) in &mut players {
+    for (id, class, pos, team, mut health, mut weapon, mut loadout, mut gadget, seated) in &mut players {
         if !health.is_alive() || seated.is_some() {
             continue;
         }
         for (i, s) in supplies().iter().enumerate() {
             match s.kind {
                 SupplyKind::Ammo if owners[s.point] == Some(*team) && in_reach(s.pos, pos.0, CRATE_RANGE) => {
-                    if tick.0.is_multiple_of(CRATE_MAG_TICKS) && weapon.give_magazines(1) {
+                    if tick.0.is_multiple_of(CRATE_MAG_TICKS) && loadout.give_magazines(&mut weapon, 1) {
                         log.push(tick, GameEvent::Resupplied { peer: peer_name(id.0), from: "crate".into() });
                     }
                     let most = Gadget::for_class(*class).charges;
@@ -169,7 +170,7 @@ fn resupply_vehicles(
 /// Walk over a pouch (anyone's) to take the magazines in it; they vanish after a while.
 fn pick_up_pouches(
     mut pouches: Query<(Entity, &mut Pouch, &Position)>,
-    mut players: Query<(&PlayerId, &Position, &Health, &mut Weapon, Option<&Seated>)>,
+    mut players: Query<(&PlayerId, &Position, &Health, &mut Weapon, &mut Loadout, Option<&Seated>)>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<EventLog>,
     mut commands: Commands,
@@ -180,11 +181,11 @@ fn pick_up_pouches(
             commands.entity(e).despawn();
             continue;
         }
-        let taker = players.iter_mut().find(|(_, pos, health, weapon, seated)| {
-            health.is_alive() && seated.is_none() && !weapon.is_full() && in_reach(at.0, pos.0, POUCH_RANGE)
+        let taker = players.iter_mut().find(|(_, pos, health, weapon, loadout, seated)| {
+            health.is_alive() && seated.is_none() && !loadout.all_full(weapon) && in_reach(at.0, pos.0, POUCH_RANGE)
         });
-        if let Some((id, _, _, mut weapon, _)) = taker {
-            weapon.give_magazines(POUCH_MAGS);
+        if let Some((id, _, _, mut weapon, mut loadout, _)) = taker {
+            loadout.give_magazines(&mut weapon, POUCH_MAGS);
             log.push(timeline.tick(), GameEvent::PickedUp { peer: peer_name(id.0), item: "ammo pouch".into() });
             commands.entity(e).despawn();
         }

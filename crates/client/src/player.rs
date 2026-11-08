@@ -27,6 +27,7 @@ impl Plugin for PlayerPlugin {
             app.add_plugins(FrameInterpolationPlugin);
         }
         app.init_resource::<LocalLook>()
+            .init_resource::<WantedSlot>()
             .init_resource::<PendingLocalShots>()
             .add_systems(Update, (face_center_on_respawn, face_forward_on_enter))
             .add_systems(FixedPreUpdate, buffer_input.in_set(InputSystems::WriteClientInputs).in_set(InputSet))
@@ -46,16 +47,20 @@ impl Plugin for PlayerViewPlugin {
             .init_resource::<Aim>()
             .add_systems(
                 Update,
-                (grab_cursor, aim_down_sights, mouse_look).chain().run_if(in_state(crate::GameState::Playing)),
+                (grab_cursor, aim_down_sights, mouse_look, pick_weapon).chain().run_if(in_state(crate::GameState::Playing)),
             )
             .add_systems(
                 PostUpdate,
-                (follow_local_player, place_remote_players)
+                (follow_local_player.in_set(CameraPlacement), place_remote_players)
                     .after(FrameInterpolationSystems::Interpolate)
                     .before(TransformSystems::Propagate),
             );
     }
 }
+
+/// Where the camera is put each frame (after which a benchmark can move it).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CameraPlacement;
 
 /// Where keyboard and mouse input is written; test scripts run after it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -75,6 +80,45 @@ pub struct LocalLook(pub Look);
 
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 
+/// Which weapon you want out: 1 = primary, 2 = secondary (the engineer's launcher). Sent with
+/// every input; back to 1 when you die.
+#[derive(Resource)]
+pub struct WantedSlot(pub u8);
+
+impl Default for WantedSlot {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+/// 1 / 2 pick a weapon, the mouse wheel flips between them. (While dead, the number keys pick a
+/// spawn point instead: see `conquest::pick_spawn`.)
+fn pick_weapon(
+    keys: Res<ButtonInput<KeyCode>>,
+    scroll: Res<bevy::input::mouse::AccumulatedMouseScroll>,
+    local: Query<(&Health, &Loadout), With<LocalPlayer>>,
+    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+    mut wanted: ResMut<WantedSlot>,
+) {
+    let Ok((health, loadout)) = local.single() else {
+        return;
+    };
+    if !health.is_alive() || loadout.holstered.is_none() {
+        wanted.0 = 1;
+        return;
+    }
+    if !is_mouse_captured(&cursor) {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Digit1) {
+        wanted.0 = 1;
+    } else if keys.just_pressed(KeyCode::Digit2) {
+        wanted.0 = 2;
+    } else if scroll.delta.y != 0.0 {
+        wanted.0 = if wanted.0 == 1 { 2 } else { 1 };
+    }
+}
+
 fn spawn_camera(mut commands: Commands) {
     commands.spawn((
         FpsCamera,
@@ -84,6 +128,8 @@ fn spawn_camera(mut commands: Commands) {
         crate::world::fog(),
         // Makes plasma bolts, impacts and visors glow.
         Bloom::NATURAL,
+        // The water shader reads it to see how much water is in front of what's under it.
+        bevy::core_pipeline::prepass::DepthPrepass,
     ));
 }
 
@@ -157,6 +203,7 @@ fn buffer_input(
     look: Res<LocalLook>,
     spawn_choice: Res<crate::conquest::SpawnChoice>,
     class_choice: Res<crate::conquest::ClassChoice>,
+    slot: Res<WantedSlot>,
 ) {
     let Ok(mut action) = query.single_mut() else {
         return;
@@ -166,7 +213,7 @@ fn buffer_input(
     // While the mouse isn't captured (e.g. after pressing Esc) the game ignores input, so clicking
     // to recapture doesn't also fire a shot.
     if !is_mouse_captured(&cursor) {
-        action.0 = PlayerInput { look: look.0, spawn_at, class_choice, ..default() };
+        action.0 = PlayerInput { look: look.0, spawn_at, class_choice, slot: slot.0, ..default() };
         return;
     }
     let axis = |pos: KeyCode, neg: KeyCode| keys.pressed(pos) as i8 - keys.pressed(neg) as i8;
@@ -182,6 +229,7 @@ fn buffer_input(
         detonate: keys.pressed(KeyCode::KeyF),
         spawn_at,
         class_choice,
+        slot: slot.0,
         look: look.0,
     };
 }
@@ -191,6 +239,7 @@ type LocalSim<'a> = (
     &'a mut Velocity,
     &'a mut Look,
     &'a mut Weapon,
+    &'a mut Loadout,
     &'a mut shared::classes::Gadget,
     &'a shared::classes::Class,
     &'a Health,
@@ -221,7 +270,7 @@ fn predict_local_player(
     let obstacles = vehicle_obstacles(vehicles.iter().map(|(k, p, r, v, w, _)| (k, p, r, v, w)));
     // Frozen between rounds, like on the server.
     let live = matches.iter().next().is_none_or(|m| m.live());
-    for (mut pos, mut vel, mut look, mut weapon, mut gadget, class, health, seated, input) in &mut query {
+    for (mut pos, mut vel, mut look, mut weapon, mut loadout, mut gadget, class, health, seated, input) in &mut query {
         let alive = health.is_alive() && live;
         match seated {
             None => {
@@ -242,6 +291,7 @@ fn predict_local_player(
         }
         // (Same rule as the server: not while swimming.)
         let can_shoot = alive && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0);
+        weapon::step_loadout(&mut weapon, &mut loadout, &input.0, alive);
         let fired = weapon::step_weapon(&mut weapon, &input.0, can_shoot);
         // During a rollback we're replaying ticks whose shots were already drawn.
         if fired && rollback.is_none() {
@@ -373,7 +423,10 @@ fn aim_down_sights(
     let (kind, can_aim) = match local.single() {
         Ok((w, h, seated)) => (
             w.kind,
-            h.is_alive() && !w.is_reloading() && seated.is_none_or(|s| s.seat.can_shoot()),
+            // (The launcher reloads while you're still steering its rocket, so it stays aimed.)
+            h.is_alive()
+                && (!w.is_reloading() || w.kind == shared::weapon::WeaponKind::Launcher)
+                && seated.is_none_or(|s| s.seat.can_shoot()),
         ),
         Err(_) => (shared::weapon::WeaponKind::Rifle, false),
     };

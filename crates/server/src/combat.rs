@@ -40,7 +40,7 @@ impl Plugin for CombatPlugin {
         app.init_resource::<DamageQueue>().init_resource::<Explosions>().init_resource::<BlockHealth>().add_systems(
             FixedUpdate,
             (
-                (simulate_players, drown, record_history, step_projectiles).chain().in_set(CombatSystems),
+                (simulate_players, drown, record_history, guide_rockets, step_projectiles).chain().in_set(CombatSystems),
                 (resolve_explosions, resolve_damage).chain().in_set(ResolveDamage),
                 respawn_players,
                 wear_off_spawn_shields,
@@ -171,6 +171,9 @@ pub struct Projectile {
     pub ticks_left: u16,
     /// The shooter's interpolation delay when they fired.
     pub delay: InterpolationDelay,
+    /// A rocket still following its shooter's aim (they're holding the trigger with the launcher
+    /// out). Once they let go, it flies straight on.
+    pub guided: bool,
 }
 
 /// The kill cause for a direct hit or explosion from a shot.
@@ -178,6 +181,7 @@ pub fn shot_cause(kind: ShotKind, headshot: bool) -> KillCause {
     match kind {
         ShotKind::Shell => KillCause::Shell,
         ShotKind::Autocannon => KillCause::Autocannon,
+        ShotKind::Rocket => KillCause::Rocket,
         _ if headshot => KillCause::Headshot,
         _ => KillCause::Plasma,
     }
@@ -227,6 +231,7 @@ pub fn new_player_bundle() -> impl Bundle {
     (
         class,
         Weapon::new(class.weapon()),
+        Loadout::for_class(class),
         Gadget::for_class(class),
         Health::full(),
         Score::default(),
@@ -243,6 +248,7 @@ type PlayerSim<'a> = (
     &'a mut Velocity,
     &'a mut Look,
     &'a mut Weapon,
+    &'a mut Loadout,
     &'a mut Gadget,
     &'a Class,
     &'a Health,
@@ -267,7 +273,7 @@ fn simulate_players(
     // Between rounds everyone is frozen (they can still look around).
     let live = matches.iter().next().is_none_or(|m| m.live());
     let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
-    for (entity, id, controlled_by, mut pos, mut vel, mut look, mut weapon, mut gadget, class, health, team, seated, input) in
+    for (entity, id, controlled_by, mut pos, mut vel, mut look, mut weapon, mut loadout, mut gadget, class, health, team, seated, input) in
         &mut players
     {
         let alive = health.is_alive() && live;
@@ -281,12 +287,13 @@ fn simulate_players(
         }
         // No shooting while swimming.
         let can_shoot = alive && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0);
+        weapon::step_loadout(&mut weapon, &mut loadout, &input.0, alive);
         if !weapon::step_weapon(&mut weapon, &input.0, can_shoot) {
             continue;
         }
         let kind = weapon.kind.spec().shot;
         let (origin, velocity) = weapon::shot_from(pos.0, &look, kind);
-        commands.spawn(Projectile {
+        let mut shot = commands.spawn(Projectile {
             shooter: entity,
             shooter_vehicle: seated.map(|s| s.vehicle),
             team: *team,
@@ -299,7 +306,19 @@ fn simulate_players(
                 .and_then(|c| links.get(c.owner).ok())
                 .copied()
                 .unwrap_or_default(),
+            guided: kind == ShotKind::Rocket,
         });
+        if kind == ShotKind::Rocket {
+            // Rockets are steered, so clients can't extrapolate them like other shots: they're
+            // replicated, and drawn where the server says.
+            shot.insert((
+                Name::new("Rocket"),
+                RocketMarker(id.0),
+                Position(origin),
+                Replicate::to_clients(NetworkTarget::All),
+                InterpolationTarget::to_clients(NetworkTarget::All),
+            ));
+        }
         // The shooter already drew their own shot when they predicted it.
         let msg = ShotFired { shooter: id.0, kind, origin, velocity };
         if let Err(e) =
@@ -332,10 +351,38 @@ fn record_history(
 
 type Target<'a> = (Entity, &'a Position, &'a PositionHistory, &'a Health, &'a Team, Option<&'a Seated>);
 
+/// Guided rockets turn towards whatever their shooter is aiming at, while the shooter holds the
+/// trigger with the launcher out (alive, on foot). Letting go ends the guidance for good.
+fn guide_rockets(
+    mut rockets: Query<&mut Projectile>,
+    shooters: Query<(&Position, &Weapon, &Health, &ActionState<PlayerInput>, Option<&Seated>)>,
+    rubble: Query<&Rubble>,
+) {
+    let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
+    for mut p in &mut rockets {
+        if !p.guided {
+            continue;
+        }
+        let guiding = shooters.get(p.shooter).ok().filter(|(_, w, h, input, seated)| {
+            h.is_alive() && seated.is_none() && input.0.fire && w.kind == weapon::WeaponKind::Launcher
+        });
+        let Some((pos, _, _, input, _)) = guiding else {
+            p.guided = false;
+            continue;
+        };
+        // Where the crosshair is: the first thing along the aim, or far out along it.
+        let eye = pos.0 + Vec3::Y * shared::movement::EYE_HEIGHT;
+        let far = eye + weapon::look_direction(&input.0.look) * weapon::ROCKET_GUIDE_RANGE;
+        let target = weapon::level_hit(eye, far, rubble).map_or(far, |t| eye.lerp(far, t));
+        let at = p.pos;
+        weapon::steer_rocket(at, &mut p.vel, target);
+    }
+}
+
 fn step_projectiles(
     timeline: Res<LocalTimeline>,
-    mut projectiles: Query<(Entity, &mut Projectile)>,
-    players: Query<Target>,
+    mut projectiles: Query<(Entity, &mut Projectile, Option<&mut Position>)>,
+    players: Query<Target, Without<Projectile>>,
     vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &PoseHistory)>,
     mut damage: ResMut<DamageQueue>,
     mut explosions: ResMut<Explosions>,
@@ -344,10 +391,15 @@ fn step_projectiles(
 ) {
     let now = timeline.tick();
     let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
-    for (entity, mut p) in &mut projectiles {
+    for (entity, mut p, shown_at) in &mut projectiles {
         let p = &mut *p;
         let spec = p.kind.spec();
-        let (a, b) = weapon::step_projectile_tick(&mut p.pos, &mut p.vel, p.kind);
+        // Guided rockets fly level; once let go they drop a little.
+        let gravity = if p.guided { 0.0 } else { spec.gravity };
+        let (a, b) = weapon::step_projectile(&mut p.pos, &mut p.vel, gravity, shared::movement::DT);
+        if let Some(mut shown) = shown_at {
+            shown.0 = p.pos;
+        }
         // Closest thing along this tick's path: (fraction, what).
         let mut best: Option<(f32, Option<(DamageTarget, KillCause)>)> =
             weapon::level_hit(a, b, rubble).map(|t| (t, None));
@@ -727,6 +779,7 @@ type Respawnable<'a> = (
     &'a mut Velocity,
     &'a mut Look,
     &'a mut Weapon,
+    &'a mut Loadout,
     &'a mut PositionHistory,
 );
 
@@ -740,7 +793,7 @@ fn respawn_players(
     let spawnable = crate::conquest::spawnable(&points);
     // Who's alive where, for spawning out of the enemy's sight.
     let living: Vec<(Team, Vec3)> = players.iter().filter(|q| q.6.is_alive()).map(|q| (*q.2, q.7.0)).collect();
-    for (player, id, team, input, mut class, mut gadget, mut health, mut pos, mut vel, mut look, mut weapon, mut history) in
+    for (player, id, team, input, mut class, mut gadget, mut health, mut pos, mut vel, mut look, mut weapon, mut loadout, mut history) in
         &mut players
     {
         if health.respawn_in == 0 {
@@ -764,6 +817,7 @@ fn respawn_players(
             *class = c;
         }
         *weapon = Weapon::new(class.weapon());
+        *loadout = Loadout::for_class(*class);
         *gadget = Gadget::for_class(*class);
         // Don't let lag compensation see the old body at the death location.
         history.0.clear();

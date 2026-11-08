@@ -138,22 +138,84 @@ pub fn is_swimming(feet: Vec3) -> bool {
     water_level(feet.x, feet.z).is_some_and(|w| w - feet.y > SWIM_DEPTH && grid().water_depth(feet.x, feet.z) > SWIM_DEPTH)
 }
 
-/// The water's surface as triangles (three points each), for drawing: a flat quad over every grid
-/// cell that has water in it.
-pub fn water_triangles(g: &Grid) -> Vec<[f32; 3]> {
+/// One vertex of the water's surface: where it is (at rest), how deep the water under it is
+/// (negative on the bank, where the surface runs into the ground), and how much it bobs with the
+/// waves (none at the shore).
+#[derive(Clone, Copy, Debug)]
+pub struct WaterVertex {
+    pub pos: Vec3,
+    pub depth: f32,
+    pub wave: f32,
+}
+
+/// How high the waves get over deep water (metres).
+pub const WAVE_HEIGHT: f32 = 0.14;
+
+/// The surface of the rivers, lakes and sea as triangles (three vertices each, so each facet can
+/// be flat-shaded): one continuous sheet, with no steps between cells. Each grid point gets a
+/// water height (its own; on the bank, the highest of its wet neighbours'), and the sheet carries
+/// on into the banks so it meets the ground in a clean shoreline. For drawing only: swimming and
+/// shots use [`Grid::water_level`].
+pub fn water_surface(g: &Grid) -> Vec<WaterVertex> {
+    let n = g.n;
+    let idx = |ix: usize, iz: usize| ix * n + iz;
+    let wet = |i: usize| g.water[i] > g.heights[i];
+    let mut level = vec![None; n * n];
+    for ix in 0..n {
+        for iz in 0..n {
+            let i = idx(ix, iz);
+            level[i] = if wet(i) {
+                Some(g.water[i])
+            } else {
+                let mut best: Option<f32> = None;
+                for (dx, dz) in (-1i32..=1).flat_map(|dx| (-1i32..=1).map(move |dz| (dx, dz))) {
+                    let (x, z) = (ix as i32 + dx, iz as i32 + dz);
+                    if x >= 0 && z >= 0 && x < n as i32 && z < n as i32 {
+                        let j = idx(x as usize, z as usize);
+                        if wet(j) {
+                            best = Some(best.map_or(g.water[j], |b| b.max(g.water[j])));
+                        }
+                    }
+                }
+                best
+            };
+        }
+    }
+    let vertex = |ix: usize, iz: usize| {
+        let i = idx(ix, iz);
+        let l = level[i].unwrap_or(g.heights[i]);
+        let depth = l - g.heights[i];
+        WaterVertex {
+            pos: Vec3::new(g.origin + ix as f32 * g.cell, l, g.origin + iz as f32 * g.cell),
+            depth,
+            wave: WAVE_HEIGHT * (depth / 1.2).clamp(0.0, 1.0),
+        }
+    };
     let mut out = Vec::new();
-    for ix in 0..g.n - 1 {
-        for iz in 0..g.n - 1 {
+    for ix in 0..n - 1 {
+        for iz in 0..n - 1 {
             let corners = [(ix, iz), (ix + 1, iz), (ix, iz + 1), (ix + 1, iz + 1)];
-            let level = corners.iter().map(|&(x, z)| g.water[x * g.n + z]).fold(f32::NEG_INFINITY, f32::max);
-            if !corners.iter().any(|&(x, z)| g.water[x * g.n + z] > g.at(x, z)) {
+            if !corners.iter().any(|&(x, z)| wet(idx(x, z))) || corners.iter().any(|&(x, z)| level[idx(x, z)].is_none()) {
                 continue;
             }
-            let p = |x: usize, z: usize| [g.origin + x as f32 * g.cell, level, g.origin + z as f32 * g.cell];
-            out.extend([p(ix, iz), p(ix, iz + 1), p(ix + 1, iz), p(ix + 1, iz), p(ix, iz + 1), p(ix + 1, iz + 1)]);
+            let [a, b, c, d] = corners.map(|(x, z)| vertex(x, z));
+            out.extend([a, c, b, b, c, d]);
         }
     }
     out
+}
+
+/// A simple colour for water `depth` deep (sRGB, with alpha): foam at the edge, turquoise
+/// shallows, deep blue. (The game's shader does this per pixel; the editor uses this.)
+pub fn water_tint(depth: f32) -> [f32; 4] {
+    if depth < 0.05 {
+        return [0.8, 0.93, 0.95, 0.8];
+    }
+    let t = (depth / 2.0).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    let (s, d) = (Vec3::new(0.22, 0.58, 0.62), Vec3::new(0.05, 0.2, 0.36));
+    let c = s.lerp(d, t);
+    [c.x, c.y, c.z, 0.75 + 0.2 * t]
 }
 
 /// The ground's physics collider and where to put it.
@@ -424,6 +486,22 @@ mod tests {
         assert!(ford > 0.0 && ford < SWIM_DEPTH, "the ford should be wadeable: {ford}");
         // Dry land well away from it.
         assert!(g.water_level(-90.0, -25.0).is_none());
+    }
+
+    #[test]
+    fn the_water_surface_is_one_sheet_reaching_the_banks() {
+        let surface = water_surface(grid());
+        assert!(!surface.is_empty() && surface.len().is_multiple_of(3));
+        // Vertices at the same spot agree on the height: no steps between cells.
+        let mut at = std::collections::HashMap::new();
+        for v in &surface {
+            let key = ((v.pos.x * 10.0).round() as i32, (v.pos.z * 10.0).round() as i32);
+            let h = *at.entry(key).or_insert(v.pos.y);
+            assert!((h - v.pos.y).abs() < 1e-4, "a step in the water at {}", v.pos);
+        }
+        // It runs into the banks (where it doesn't move) and bobs out in the middle.
+        assert!(surface.iter().any(|v| v.depth < 0.0 && v.wave == 0.0));
+        assert!(surface.iter().any(|v| v.wave > 0.1));
     }
 
     #[test]

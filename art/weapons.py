@@ -1,4 +1,4 @@
-"""The guns: one model each, used both as the first-person viewmodel and in third-person hands.
+"""The guns (and the engineer's launcher): one model each, used both as the first-person viewmodel and in third-person hands.
 
 Origin: the middle of the receiver, where the hand grips it. Forward is -Z. A "Muzzle" node marks
 the end of the barrel (shots and muzzle flashes start there).
@@ -66,4 +66,28 @@ def marksman():
     return obj
 
 
-BUILDERS = {"rifle": rifle, "carbine": carbine, "marksman": marksman}
+def launcher():
+    """The engineer's guided launcher: a shoulder tube over a pistol grip, with a guidance optic
+    on top (sight line y = 0.175) and a glowing seeker ring round the muzzle."""
+    p = Part("Launcher")
+    y = 0.06  # tube axis
+    p.cylinder((0, y, 0.44), (0, y, -0.62), 0.072, "Trim", sides=10)
+    p.cylinder((0, y, 0.46), (0, y, 0.36), 0.088, "Dark", sides=10)  # flared back
+    p.cylinder((0, y, -0.5), (0, y, -0.64), 0.084, "Dark", sides=10)  # muzzle collar
+    p.cylinder((0, y, -0.64), (0, y, -0.645), 0.07, "Glow", sides=10)  # seeker ring
+    p.cylinder((0, y, -0.38), (0, y, -0.42), 0.075, "Hazard", sides=10)  # warning band
+    p.box((0.074, y, -0.05), (0.004, 0.02, 0.5), "Glow")  # status strip
+    p.box((0, -0.07, 0.02), (0.05, 0.14, 0.06), "Rubber", xform=rot_x(-12))  # pistol grip
+    p.box((0, -0.035, -0.06), (0.04, 0.03, 0.12), "Dark")  # trigger housing
+    p.box((0, -0.07, -0.3), (0.04, 0.11, 0.045), "Rubber")  # foregrip
+    p.box((0, 0.0, 0.25), (0.06, 0.08, 0.12), "Rubber", chamfer=0.01)  # shoulder pad
+    # Guidance optic on a riser.
+    p.box((0, 0.14, -0.06), (0.03, 0.03, 0.06), "Dark")
+    p.box((0, 0.175, -0.06), (0.06, 0.05, 0.16), "Dark", chamfer=0.01)
+    p.box((0, 0.175, -0.141), (0.045, 0.035, 0.003), "Glow")  # front lens
+    obj = p.to_object()
+    empty("Muzzle", (0, y, -0.645), parent=obj)
+    return obj
+
+
+BUILDERS = {"rifle": rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher}

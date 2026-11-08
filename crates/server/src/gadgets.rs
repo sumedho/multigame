@@ -78,6 +78,7 @@ type GadgetUser<'a> = (
     &'a ActionState<PlayerInput>,
     &'a mut Weapon,
     &'a PlayerId,
+    &'a mut Loadout,
 );
 
 type GadgetVehicle<'a> = (Entity, &'a Vehicle, &'a av::Position, &'a av::Rotation, &'a mut VehicleHealth, &'a mut VehicleWeapon);
@@ -99,13 +100,13 @@ fn use_gadgets(
     let others: Vec<(Entity, Vec3, Team, bool, bool)> = players
         .iter()
         .filter(|q| q.7.is_alive())
-        .map(|q| (q.0, q.4.0, *q.6, q.7.hp < MAX_HEALTH, !q.10.is_full() && q.8.is_none()))
+        .map(|q| (q.0, q.4.0, *q.6, q.7.hp < MAX_HEALTH, !q.12.all_full(q.10) && q.8.is_none()))
         .collect();
     let occupants: Vec<(Entity, Team)> = players.iter().filter_map(|q| q.8.map(|s| (s.vehicle, *q.6))).collect();
     let mut heals: Vec<Entity> = Vec::new();
     let mut ammo_for: Vec<Entity> = Vec::new();
 
-    for (me, class, mut gadget, mut latch, pos, look, team, health, seated, input, _, _) in &mut players {
+    for (me, class, mut gadget, mut latch, pos, look, team, health, seated, input, ..) in &mut players {
         gadget.cooldown = gadget.cooldown.saturating_sub(1);
         let held = input.0.gadget;
         let pressed = held && !latch.held;
@@ -207,10 +208,11 @@ fn use_gadgets(
         }
     }
     for e in ammo_for {
-        if let Ok(mut q) = players.get_mut(e)
-            && q.7.is_alive()
-            && q.10.give_magazines(1)
-        {
+        let Ok(mut q) = players.get_mut(e) else {
+            continue;
+        };
+        let (weapon, loadout) = (&mut *q.10, &mut *q.12);
+        if q.7.is_alive() && loadout.give_magazines(weapon, 1) {
             let peer = crate::events::peer_name(q.11.0);
             log.push(timeline.tick(), crate::events::GameEvent::Resupplied { peer, from: "medic".into() });
         }

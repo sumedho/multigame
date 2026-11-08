@@ -30,6 +30,8 @@ pub enum WeaponKind {
     Carbine,
     /// Recon: slow, hard-hitting, one-shot headshots.
     Marksman,
+    /// Engineer's second weapon: a rocket you steer with your aim while you hold the trigger.
+    Launcher,
 }
 
 pub struct WeaponSpec {
@@ -52,6 +54,8 @@ impl WeaponKind {
             WeaponKind::Carbine => WeaponSpec { name: "Carbine", fire_interval: 6, magazine: 24, spare: 4, reload_ticks: 96, shot: ShotKind::Carbine },
             // ~1.6 shots/s, 2.3s reload. A fifth spare magazine: a sniper running dry is no fun.
             WeaponKind::Marksman => WeaponSpec { name: "Marksman rifle", fire_interval: 40, magazine: 6, spare: 5, reload_ticks: 150, shot: ShotKind::Marksman },
+            // One rocket loaded, three spare; 2.7s to reload.
+            WeaponKind::Launcher => WeaponSpec { name: "Guided launcher", fire_interval: 64, magazine: 1, spare: 3, reload_ticks: 172, shot: ShotKind::Rocket },
         }
     }
 }
@@ -67,6 +71,8 @@ pub enum ShotKind {
     Shell,
     /// Gunship nose gun.
     Autocannon,
+    /// The engineer's guided rocket.
+    Rocket,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +140,20 @@ impl ShotKind {
                 push: 1.5,
                 // Chews through cover, slowly.
                 wreck: 6,
+            },
+            // Slow enough to steer (and to dodge); a buggy in one, the gunship in two, the tank
+            // in four.
+            ShotKind::Rocket => ShotSpec {
+                speed: ROCKET_SPEED,
+                gravity: 1.5,
+                lifetime_ticks: 6 * 64,
+                body_damage: 140,
+                head_damage: 140,
+                vehicle_damage: 420,
+                splash_radius: 4.5,
+                splash_damage: 90,
+                push: 10.0,
+                wreck: 120,
             },
         }
     }
@@ -249,6 +269,53 @@ pub fn step_projectile_tick(pos: &mut Vec3, vel: &mut Vec3, shot: ShotKind) -> (
     step_projectile(pos, vel, shot.spec().gravity, DT)
 }
 
+pub const ROCKET_SPEED: f32 = 66.0;
+/// How fast a guided rocket can turn towards where its shooter is aiming (radians per second).
+pub const ROCKET_TURN_RATE: f32 = 2.4;
+/// How far ahead the shooter's aim is projected to find what they're pointing at.
+pub const ROCKET_GUIDE_RANGE: f32 = 400.0;
+/// Ticks to put one weapon away and bring out the other.
+pub const SWITCH_TICKS: u16 = 32;
+
+/// Turn a guided rocket's velocity towards `target` by at most the turn rate for one tick,
+/// keeping its speed.
+pub fn steer_rocket(pos: Vec3, vel: &mut Vec3, target: Vec3) {
+    let speed = vel.length();
+    let (Some(dir), Some(want)) = (vel.try_normalize(), (target - pos).try_normalize()) else {
+        return;
+    };
+    let angle = dir.angle_between(want);
+    let max = ROCKET_TURN_RATE * DT;
+    let new_dir = if angle <= max {
+        want
+    } else {
+        // Rotate about the axis between them (any perpendicular one if they're opposite).
+        let axis = dir.cross(want).try_normalize().unwrap_or_else(|| dir.any_orthonormal_vector());
+        Quat::from_axis_angle(axis, max) * dir
+    };
+    *vel = new_dir * speed;
+}
+
+/// Bring out the weapon in the slot the player asks for (`input.slot`: 1 primary, 2 secondary,
+/// 0 no preference). Switching takes [`SWITCH_TICKS`] and drops any reload in progress.
+pub fn step_loadout(weapon: &mut Weapon, loadout: &mut crate::protocol::Loadout, input: &PlayerInput, alive: bool) {
+    let want_secondary = match input.slot {
+        1 => false,
+        2 => true,
+        _ => return,
+    };
+    if !alive || want_secondary == loadout.secondary_active {
+        return;
+    }
+    let Some(other) = loadout.holstered.as_mut() else {
+        return;
+    };
+    core::mem::swap(weapon, other);
+    other.reload = 0;
+    weapon.cooldown = weapon.cooldown.max(SWITCH_TICKS);
+    loadout.secondary_active = want_secondary;
+}
+
 /// Splash damage at `distance` from an explosion's centre.
 pub fn splash_at(radius: f32, damage: u16, distance: f32) -> u16 {
     if distance >= radius {
@@ -345,6 +412,48 @@ mod tests {
         assert!(w.give_magazines(9));
         assert!(w.is_full());
         assert!(!w.give_magazines(1));
+    }
+
+    #[test]
+    fn switching_weapons_takes_a_moment_and_keeps_both_magazines() {
+        use crate::protocol::Loadout;
+        let mut w = Weapon::new(WeaponKind::Carbine);
+        let mut l = Loadout::for_class(crate::classes::Class::Engineer);
+        w.ammo = 5;
+        let to = |slot| PlayerInput { slot, fire: true, ..default() };
+        step_loadout(&mut w, &mut l, &to(2), true);
+        assert_eq!(w.kind, WeaponKind::Launcher);
+        assert!(l.secondary_active);
+        // Can't fire straight away.
+        let fired: usize = (0..SWITCH_TICKS - 1).map(|_| step_weapon(&mut w, &to(2), true) as usize).sum();
+        assert_eq!(fired, 0);
+        assert!(step_weapon(&mut w, &to(2), true));
+        // Back to the carbine, with the 5 rounds it had.
+        step_loadout(&mut w, &mut l, &to(1), true);
+        assert_eq!((w.kind, w.ammo), (WeaponKind::Carbine, 5));
+        assert_eq!(l.holstered.unwrap().ammo, 0, "the rocket was fired");
+        // Asking again does nothing; classes without a second weapon can't switch.
+        step_loadout(&mut w, &mut l, &to(1), true);
+        assert_eq!(w.kind, WeaponKind::Carbine);
+        let mut rifle = Weapon::new(WeaponKind::Rifle);
+        let mut none = Loadout::for_class(crate::classes::Class::Assault);
+        step_loadout(&mut rifle, &mut none, &to(2), true);
+        assert_eq!(rifle.kind, WeaponKind::Rifle);
+    }
+
+    #[test]
+    fn rockets_turn_towards_the_aim_at_a_limited_rate() {
+        let pos = Vec3::ZERO;
+        let mut vel = Vec3::NEG_Z * ROCKET_SPEED;
+        // Aim straight to the side: it turns a little each tick, keeping its speed.
+        steer_rocket(pos, &mut vel, Vec3::X * 100.0);
+        let turned = Vec3::NEG_Z.angle_between(vel.normalize());
+        assert!((turned - ROCKET_TURN_RATE * DT).abs() < 1e-4, "{turned}");
+        assert!((vel.length() - ROCKET_SPEED).abs() < 1e-3);
+        // A small correction is made at once.
+        let mut vel = Vec3::NEG_Z * ROCKET_SPEED;
+        steer_rocket(pos, &mut vel, Vec3::new(0.5, 0.0, -100.0));
+        assert!(vel.normalize().distance(Vec3::new(0.5, 0.0, -100.0).normalize()) < 1e-4);
     }
 
     #[test]

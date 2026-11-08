@@ -106,9 +106,9 @@ fn rebuild(
         Mesh3d(meshes.add(terrain_mesh(&built.grid, &overlay))),
         MeshMaterial3d(assets.terrain_material.clone()),
     ));
-    let water = shared::terrain::water_triangles(&built.grid);
+    let water = shared::terrain::water_surface(&built.grid);
     if !water.is_empty() {
-        commands.spawn((MapGeometry, Mesh3d(meshes.add(flat_mesh(water))), MeshMaterial3d(assets.water_material.clone())));
+        commands.spawn((MapGeometry, Mesh3d(meshes.add(water_mesh(&water))), MeshMaterial3d(assets.water_material.clone())));
     }
     for block in &built.blocks {
         commands.spawn((
@@ -120,23 +120,33 @@ fn rebuild(
     }
 }
 
-/// Translucent blue water (the same look as the game's).
+/// Water: the colour is in the vertices (by depth, as in the game), still rather than animated.
 fn water_material() -> StandardMaterial {
     StandardMaterial {
-        base_color: Color::srgba(0.12, 0.38, 0.58, 0.72),
+        base_color: Color::WHITE,
         alpha_mode: AlphaMode::Blend,
-        perceptual_roughness: 0.15,
-        reflectance: 0.6,
+        perceptual_roughness: 0.2,
+        reflectance: 0.3,
         ..default()
     }
 }
 
-/// A mesh from triangles facing up.
-fn flat_mesh(points: Vec<[f32; 3]>) -> Mesh {
-    let count = points.len() as u32;
+/// The water's surface: the same sheet the game draws, coloured by depth.
+fn water_mesh(surface: &[shared::terrain::WaterVertex]) -> Mesh {
+    let positions: Vec<[f32; 3]> = surface.iter().map(|v| v.pos.to_array()).collect();
+    let colors: Vec<[f32; 4]> = surface
+        .iter()
+        .map(|v| {
+            let [r, g, b, a] = shared::terrain::water_tint(v.depth);
+            // Vertex colours are linear.
+            LinearRgba::from(Color::srgba(r, g, b, a)).to_f32_array()
+        })
+        .collect();
+    let count = positions.len() as u32;
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; points.len()])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; positions.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U32((0..count).collect()))
 }
 

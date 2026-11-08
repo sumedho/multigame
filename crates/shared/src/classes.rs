@@ -3,7 +3,7 @@
 //! | Class    | Weapon         | Gadget (G)                                                     |
 //! |----------|----------------|----------------------------------------------------------------|
 //! | Assault  | Plasma rifle   | Grenades (2): thrown, explode after 2s                         |
-//! | Engineer | Carbine        | Hold G by a vehicle to repair and reload it; otherwise stick a charge (3) |
+//! | Engineer | Carbine + guided launcher (2) | Hold G by a vehicle to repair and reload it; otherwise stick a charge (3) |
 //! |          |                | where you're looking; F sets your charges off                  |
 //! | Medic    | Carbine        | Hold G to heal / hand ammo to the nearest teammate (or heal yourself) |
 //! | Recon    | Marksman rifle | Jetpack: hold G to fly (fuel recharges on the ground); RMB zoom |
@@ -34,6 +34,11 @@ impl Class {
             Class::Medic => "Medic",
             Class::Recon => "Recon",
         }
+    }
+
+    /// A second weapon, switched to with 2 (and back with 1).
+    pub fn secondary(self) -> Option<WeaponKind> {
+        (self == Class::Engineer).then_some(WeaponKind::Launcher)
     }
 
     pub fn weapon(self) -> WeaponKind {

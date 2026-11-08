@@ -9,6 +9,8 @@
 //! `--script attacker`: walk to within 15m of a buggy with a driver and shoot it.
 //! `--script tank`: get in your base's tank, drive forward firing the cannon every 3s, get out.
 //! `--script pilot`: get in your base's gunship, climb, fly forward, hover, come down, get out.
+//! `--script launcher` (with `--class engineer`): bring out the launcher and keep firing, holding
+//! the trigger and sweeping the aim from side to side, so the rockets weave.
 
 use crate::player::{LocalLook, LocalPlayer};
 use avian3d::prelude as av;
@@ -35,6 +37,13 @@ impl Plugin for TestingPlugin {
             app.add_systems(Update, crate::menu::test_fill_and_deploy.run_if(in_state(crate::GameState::Menu)));
             return;
         }
+        if role == "launcher" {
+            app.add_systems(
+                FixedPreUpdate,
+                test_launcher.in_set(InputSystems::WriteClientInputs).after(crate::player::InputSet),
+            );
+            return;
+        }
         if role == "autofire" {
             app.add_systems(
                 FixedPreUpdate,
@@ -43,7 +52,7 @@ impl Plugin for TestingPlugin {
             return;
         }
         if !["driver", "gunner", "attacker", "tank", "pilot"].contains(&role.as_str()) {
-            panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot, autofire or menu)");
+            panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot, autofire, launcher or menu)");
         }
         let kind = match role.as_str() {
             "tank" => Some(Vehicle::Tank),
@@ -292,4 +301,21 @@ fn test_autofire(
         look,
         ..default()
     };
+}
+
+/// `--script launcher`: launcher out, trigger held, aim sweeping side to side.
+fn test_launcher(
+    mut me: Query<&mut ActionState<PlayerInput>, With<LocalPlayer>>,
+    mut local_look: ResMut<LocalLook>,
+    mut ticks: Local<u32>,
+    mut base: Local<Option<f32>>,
+) {
+    let Ok(mut action) = me.single_mut() else {
+        return;
+    };
+    *ticks += 1;
+    let base = *base.get_or_insert(local_look.0.yaw);
+    let t = *ticks as f32 / 64.0;
+    local_look.0 = Look { yaw: base + 0.45 * (t * 1.1).sin(), pitch: 0.03 };
+    action.0 = PlayerInput { slot: 2, fire: true, look: local_look.0, ..default() };
 }

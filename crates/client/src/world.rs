@@ -58,25 +58,7 @@ fn spawn_world(
     let ground = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, ..default() });
     commands.spawn((Name::new("Terrain"), Mesh3d(meshes.add(terrain_mesh())), MeshMaterial3d(ground)));
 
-    // Rivers, lakes and the sea: a translucent surface.
-    let water = shared::terrain::water_triangles(shared::terrain::grid());
-    if !water.is_empty() {
-        use bevy::asset::RenderAssetUsages;
-        use bevy::mesh::{Indices, PrimitiveTopology};
-        let count = water.len() as u32;
-        let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; water.len()])
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, water)
-            .with_inserted_indices(Indices::U32((0..count).collect()));
-        let material = materials.add(StandardMaterial {
-            base_color: Color::srgba(0.12, 0.38, 0.58, 0.72),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.15,
-            reflectance: 0.6,
-            ..default()
-        });
-        commands.spawn((Name::new("Water"), Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
-    }
+    // (Rivers, lakes and the sea: see `water.rs`.)
 
     let palette: Vec<_> = PALETTE
         .iter()

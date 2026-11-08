@@ -7,6 +7,9 @@
 //! - `--script <driver|gunner|attacker|autofire>` (debug builds): play a scripted test.
 //! - `--screenshot out.png [--screenshot-after 5]`: save a screenshot after N seconds, then exit.
 //! - `--exit-after <secs>`.
+//! - `--look yaw,pitch` (degrees): hold the camera on that view (for staged screenshots).
+//! - `--bench <secs> [--bench-out file.json]`: a rendering benchmark (see `bench.rs`,
+//!   `scripts/bench.sh`).
 //! - `--play` skips the start menu (so do `--headless`, `--script` and `--screenshot`; `--menu`
 //!   forces it); `--name` sets your name.
 //!
@@ -16,6 +19,8 @@
 // Bevy systems routinely have "complex" query types and many parameters.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
+#[cfg(not(target_family = "wasm"))]
+mod bench;
 mod combat;
 mod conquest;
 mod hud;
@@ -30,11 +35,13 @@ mod sound;
 mod testing;
 mod vehicles;
 mod supplies;
+mod water;
 mod world;
 
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
 use lightyear::prelude::client::ClientPlugins;
+use shared::protocol::Look;
 use std::net::SocketAddr;
 
 /// Command-line options (native only; the browser build always uses the defaults).
@@ -75,13 +82,25 @@ pub struct Args {
     /// Show the start menu even with --screenshot or --script.
     #[cfg_attr(not(target_family = "wasm"), arg(long))]
     pub menu: bool,
+    /// Hold the camera on this view, "yaw,pitch" in degrees (0,0 looks along -Z), e.g. for a
+    /// staged screenshot.
+    #[cfg_attr(not(target_family = "wasm"), arg(long, allow_hyphen_values = true))]
+    pub look: Option<String>,
+    /// Run a rendering benchmark for this many seconds (after a warm-up), then exit.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub bench: Option<f32>,
+    /// Where to write the benchmark's results (JSON).
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub bench_out: Option<std::path::PathBuf>,
 }
 
 impl Args {
     /// Whether to go straight into the game rather than showing the start menu.
     fn skip_menu(&self) -> bool {
         let menu_script = self.script.as_deref() == Some("menu");
-        !self.menu && !menu_script && (self.play || self.headless || self.script.is_some() || self.screenshot.is_some())
+        !self.menu
+            && !menu_script
+            && (self.play || self.headless || self.script.is_some() || self.screenshot.is_some() || self.bench.is_some())
     }
 }
 
@@ -113,6 +132,9 @@ fn parse_args() -> Args {
             name: None,
             play: false,
             menu: false,
+            look: None,
+            bench: None,
+            bench_out: None,
         }
     }
 }
@@ -147,7 +169,7 @@ fn main() {
             bevy::input::InputPlugin,
         ));
     } else {
-        add_window_plugins(&mut app, args.screenshot.is_some());
+        add_window_plugins(&mut app, args.screenshot.is_some() || args.bench.is_some(), args.bench.is_some());
     }
     app.insert_state(if args.skip_menu() { GameState::Playing } else { GameState::Menu });
     app.add_plugins(ClientPlugins { tick_duration: shared::TICK_DURATION });
@@ -163,6 +185,7 @@ fn main() {
             models::ModelsPlugin,
             soldier::SoldierPlugin,
             world::WorldPlugin,
+            water::WaterPlugin,
             player::PlayerViewPlugin,
             combat::CombatPlugin,
             hud::HudPlugin,
@@ -183,28 +206,42 @@ fn main() {
             }
         });
     }
+    if (args.screenshot.is_some() || args.bench.is_some()) && !args.headless {
+        app.add_systems(PreStartup, setup_offscreen).add_observer(render_offscreen);
+    }
     if args.screenshot.is_some() && !args.headless {
-        app.add_systems(PreStartup, setup_offscreen)
-            .add_observer(render_offscreen)
-            .add_systems(Update, take_screenshot);
+        app.add_systems(Update, take_screenshot);
+    }
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(secs) = args.bench.filter(|_| !args.headless) {
+        app.add_plugins(bench::BenchPlugin { secs });
+    }
+    if let Some((yaw, pitch)) = args.look.as_deref().and_then(|l| l.split_once(',')) {
+        let look = Look {
+            yaw: yaw.trim().parse::<f32>().unwrap_or(0.0).to_radians(),
+            pitch: pitch.trim().parse::<f32>().unwrap_or(0.0).to_radians(),
+        };
+        app.add_systems(PreUpdate, move |mut local: ResMut<player::LocalLook>| local.0 = look);
     }
     app.run();
 }
 
-fn add_window_plugins(app: &mut App, screenshot: bool) {
+/// `offscreen`: screenshot and benchmark runs render into an image, with the window hidden.
+/// `uncapped`: no vsync (benchmarks).
+fn add_window_plugins(app: &mut App, offscreen: bool, uncapped: bool) {
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Multigame".into(),
                     resolution: WindowResolution::new(1280, 720),
-                    present_mode: PresentMode::AutoVsync,
+                    present_mode: if uncapped { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync },
                     // Browser: fill the page, and let the game have keys like Tab and Space.
                     fit_canvas_to_parent: true,
                     prevent_default_event_handling: true,
                     // Screenshot mode renders offscreen (see `take_screenshot`), so keep the
                     // window out of the way.
-                    visible: !screenshot,
+                    visible: !offscreen,
                     ..default()
                 }),
                 ..default()

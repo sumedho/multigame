@@ -1194,3 +1194,112 @@ fn bot_tankers_go_back_to_a_pad_for_shells() {
     let gun = sim.get::<VehicleWeapon>(tank);
     assert!(gun.ammo >= 6, "should have rearmed: {} shells, at {}", gun.ammo, sim.vehicle_pose(tank).0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The engineer's guided launcher
+// ---------------------------------------------------------------------------------------------
+
+fn engineer_with_launcher(sim: &mut Sim, at: Vec3) -> Entity {
+    let eng = sim.spawn_player_on(Team::Cobalt, at);
+    sim.set_class(eng, Class::Engineer);
+    sim.hold(eng, PlayerInput { slot: 2, ..default() }, shared::weapon::SWITCH_TICKS as u32 + 2);
+    assert_eq!(sim.get::<Weapon>(eng).kind, shared::weapon::WeaponKind::Launcher);
+    eng
+}
+
+fn rockets(sim: &mut Sim) -> Vec<Vec3> {
+    let world = sim.world();
+    world.query::<&game_server::combat::Projectile>().iter(world).filter(|p| p.kind == ShotKind::Rocket).map(|p| p.pos).collect()
+}
+
+#[test]
+fn holding_the_trigger_steers_the_rocket_and_letting_go_doesnt() {
+    for steer in [true, false] {
+        let mut sim = Sim::new();
+        let eng = engineer_with_launcher(&mut sim, OPEN_());
+        // Fire straight ahead (-Z), then look 45 degrees to the right.
+        sim.hold(eng, PlayerInput { slot: 2, fire: true, ..default() }, 3);
+        let right = Look { yaw: -0.8, pitch: 0.0 };
+        sim.hold(eng, PlayerInput { slot: 2, fire: steer, look: right, ..default() }, 28);
+        let r = rockets(&mut sim);
+        assert_eq!(r.len(), 1, "one rocket in flight");
+        let sideways = r[0].x - OPEN_().x;
+        if steer {
+            assert!(sideways > 6.0, "a held trigger steers it right: {sideways}");
+        } else {
+            assert!(sideways.abs() < 0.5, "a released rocket flies straight on: {sideways}");
+        }
+    }
+}
+
+#[test]
+fn a_rocket_wrecks_an_enemy_buggy_in_one_hit() {
+    let mut sim = Sim::new();
+    let (_, buggy) = crewed(&mut sim, Vehicle::Buggy, Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -30.0), 0.0);
+    let eng = engineer_with_launcher(&mut sim, OPEN_());
+    for _ in 0..120 {
+        let look = sim.aim_at(eng, sim.vehicle_pose(buggy).0);
+        sim.set_input(eng, PlayerInput { slot: 2, fire: true, look, ..default() });
+        sim.step(1);
+        if !sim.exists(buggy) {
+            break;
+        }
+    }
+    assert!(!sim.exists(buggy), "the buggy should be destroyed");
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::VehicleDestroyed { .. })).len(), 1);
+    // One rocket, then a reload from the spares.
+    let launcher = sim.get::<Weapon>(eng);
+    assert_eq!(launcher.reserve + launcher.ammo, 3, "{launcher:?}");
+}
+
+#[test]
+fn crates_restock_rockets_too() {
+    let crate_at = supply(shared::map::SupplyKind::Ammo, Some('A'));
+    let mut sim = Sim::new();
+    let eng = sim.spawn_player_on(Team::Cobalt, crate_at.pos);
+    sim.set_class(eng, Class::Engineer);
+    sim.world().get_mut::<Loadout>(eng).unwrap().holstered.as_mut().unwrap().reserve = 0;
+    sim.step_secs(2.0);
+    let launcher = sim.get::<Loadout>(eng).holstered.unwrap();
+    assert!(launcher.reserve >= 2, "{launcher:?}");
+}
+
+#[test]
+fn rocket_kills_are_credited_as_rockets() {
+    let mut sim = Sim::new();
+    let target = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -20.0));
+    let eng = engineer_with_launcher(&mut sim, OPEN_());
+    shoot_at_with(&mut sim, eng, |s| s.pos(target) + Vec3::Y * 0.9, 90, 2);
+    assert_eq!(kills(&sim, KillCause::Rocket), 1);
+}
+
+/// Like `shoot_at`, with a weapon slot held.
+fn shoot_at_with(sim: &mut Sim, shooter: Entity, target: impl Fn(&Sim) -> Vec3, ticks: u32, slot: u8) {
+    for _ in 0..ticks {
+        let at = target(sim);
+        let look = sim.aim_at(shooter, at);
+        sim.set_input(shooter, PlayerInput { fire: true, look, slot, ..default() });
+        sim.step(1);
+    }
+}
+
+#[test]
+fn engineer_bots_take_on_vehicles_with_rockets() {
+    let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 0, shoot: true, ..default() });
+    let bot = game_server::bots::spawn_bot(sim.world(), Some(OPEN_()));
+    sim.set_class(bot, Class::Engineer);
+    let team = sim.team(bot);
+    // An enemy buggy parked 35 m away, in front of it (bots face the middle of the map).
+    let ahead = (Vec3::ZERO - OPEN_()).with_y(0.0).normalize() * 35.0;
+    let (_, buggy) = crewed(&mut sim, Vehicle::Buggy, team.other(), OPEN_() + ahead, 0.0);
+    sim.teleport(bot, OPEN_());
+    for _ in 0..64 * 12 {
+        sim.step(1);
+        if !sim.exists(buggy) {
+            break;
+        }
+    }
+    assert!(!sim.exists(buggy), "the engineer bot should have rocketed the buggy");
+    let rocket_hits = sim.events_where(|e| matches!(e, GameEvent::VehicleHit { damage: 420, .. }));
+    assert!(!rocket_hits.is_empty(), "with a rocket, not the carbine");
+}

@@ -313,6 +313,7 @@ fn fire_vehicle_guns(
             vel: velocity,
             ticks_left: shot.spec().lifetime_ticks,
             delay: controlled_by.and_then(|c| links.get(c.owner).ok()).copied().unwrap_or_default(),
+            guided: false,
         });
         let msg = ShotFired { shooter: id.0, kind: shot, origin, velocity };
         if let Err(e) = sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::AllExceptSingle(id.0)) {

@@ -38,7 +38,8 @@ cd crates/client && trunk serve     # then open the URL the server printed:
 
 Click the window to capture the mouse. Hold Tab for the scoreboard. Controls: WASD to move, Space to jump, Shift to sprint,
 left mouse to fire, right mouse to aim down the sights (a slight zoom; the marksman rifle's scope
-zooms further), R to reload, G to use your gadget, F to set off your charges (engineer), E to
+zooms further), R to reload, 1 / 2 or the mouse wheel to switch weapons (engineer), G to use
+your gadget, F to set off your charges (engineer), E to
 get in or out of a vehicle, T to switch team, Q to pick your next class, 1-5 to choose where to
 respawn, Esc to release the mouse.
 
@@ -47,9 +48,13 @@ respawn, Esc to release the mouse.
 | Class    | Weapon         | Gadget (G)                                                       |
 |----------|----------------|------------------------------------------------------------------|
 | Assault  | Plasma rifle   | Grenades (2)                                                     |
-| Engineer | Carbine        | Hold by a vehicle to repair it and load shells; otherwise stick a demolition charge (3) on what you're looking at (a wall, a bridge, a vehicle, the ground). F sets them off; on the ground or a wall they also go off under enemy vehicles |
+| Engineer | Carbine + guided launcher (2) | Hold by a vehicle to repair it and load shells; otherwise stick a demolition charge (3) on what you're looking at (a wall, a bridge, a vehicle, the ground). F sets them off; on the ground or a wall they also go off under enemy vehicles |
 | Medic    | Carbine        | Hold to heal and hand ammo to the nearest teammate who needs it (or heal yourself, slowly) |
 | Recon    | Marksman rifle | Jetpack (hold G); right mouse zooms; one-shot headshots          |
+
+**Guided launcher** (engineer, press 2): fires a slow rocket that follows your crosshair for as
+long as you hold the trigger; let go and it flies straight on. One rocket wrecks a buggy, two the
+gunship, four the tank. One loaded and three spare (crates and medics restock them).
 
 **Ammo and health**: you carry a loaded magazine and four spares (five for the marksman rifle),
 shown as `30 / 120`; reloading uses up the spares. Get more from:
@@ -184,5 +189,7 @@ See CLAUDE.md for how these fit together.
    - ✅ Limited ammo and resupplying: spare magazines, ammo crates, dropped pouches, medics
      handing out ammo; health packs; tank shells and an overheating autocannon, with rearm pads
      and engineers. Bots go and resupply.
+   - ✅ The engineer's guided launcher (steer the rocket while you hold the trigger), with weapon
+     switching. Engineer bots use it on vehicles.
    - Hosting: a public server with a real certificate, and the browser build on the web.
    - Tuning from real play.

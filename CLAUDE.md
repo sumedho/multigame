@@ -65,6 +65,11 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
    kills by cause and distance, captures over time, life lengths and spawn deaths, vehicle use,
    tick rate. Use it for balance and bot-behaviour changes, and compare before/after numbers.
 
+5. `scripts/bench.sh [secs] [bots]` (`PROFILE=release` for an optimised build): rendering
+   benchmark. The client (`--bench`) flies a fixed loop round the middle of the map, offscreen
+   and uncapped, against a server full of bots, and reports frame times (avg, p50/p95/p99, max),
+   compared with the previous run. Use it before and after rendering changes.
+
 Run `cargo clippy --workspace --all-targets` (should be clean) and
 `cargo build -p client --target wasm32-unknown-unknown` (the browser build) before finishing.
 
@@ -87,7 +92,7 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Events**: `--events <file>` writes JSON lines (`{"seq","tick","type",...}`; types in
   `events.rs`). Prefer asserting on these (with `jq`) over grepping logs. Logs have no colour codes
   when not on a terminal.
-- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|autofire|menu`
+- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|autofire|launcher|menu`
   and `--class <name>`, with or
   without `--headless`. `--team cobalt|ember` asks for a team (otherwise auto-balanced). The
   scripts' navigation is naive (straight lines, sidestep when stuck); the compounds round the objectives
@@ -96,7 +101,7 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   Scripted and headless runs never read or write it, so tests don't clobber the player's settings.
 - **Screenshots** (works from the agent shell): `scripts/shot.sh <out.png> <secs> [client args]`
   starts a server with bots and a client, saves a PNG and exits; then look at it with the Read
-  tool. Stage a scene with `STAGE='source scripts/shot-lib.sh; ready; api ...'` (helpers: `me`,
+  tool. `--look yaw,pitch` (degrees; 90,0 faces -X) holds the camera on a view. Stage a scene with `STAGE='source scripts/shot-lib.sh; ready; api ...'` (helpers: `me`,
   `vid Tank`, `ready`, `fwd d side`; see the script headers). `--screenshot` renders the camera and
   HUD into an offscreen image with the window hidden: capturing the window itself gives black
   images whenever macOS considers it occluded (another app in front, display asleep). Judge
@@ -138,7 +143,9 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   float, slow, no shooting) and the server's `Breath` runs down (6 s) until you drown
   (`KillCause::Drowned`). Shots and sight stop at the surface (`level_hit`, `can_see`). Hover pads
   push off water. Bots path round deep water with a flow field (`bots.rs`, `nav()`), lining up
-  with bridges before stepping on.
+  with bridges before stepping on. Drawing: `terrain::water_surface` is one continuous sheet (shared with the editor);
+  the client renders it with a custom material (`water.rs` + `water.wesl`: GPU waves, flat
+  facets, colour and foam from the depth prepass, which the game camera has for this).
 - **Maps** (`crates/shared/maps/*.json`): terrain settings (with `symmetry` so both teams get the
   same hills), `features` (ridge / trench / plateau / road / river / lake), points, vehicles, structures
   (house / compound / tower / bunker / wall / sandbags / ruin / rocks), crates, test range. Edit with the editor, or
@@ -184,6 +191,14 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   medics hand out magazines and engineers load shells (`gadgets.rs`). In sim tests that fire a
   lot, top the shooter up (`Weapon::reserve`) or use the dev API's `set_ammo` in e2e scripts.
   Events: `resupplied` (crate / medic magazines), `picked_up` (health packs, pouches).
+- **Two weapons** (the engineer): `Weapon` is always the one in your hands; `Loadout` holds the
+  other. `PlayerInput::slot` asks for one, `weapon::step_loadout` swaps them (predicted, takes
+  `SWITCH_TICKS`). Resupply goes through `Loadout::give_magazines` so both get refilled.
+- **Guided rockets**: a `Projectile` with `guided` set turns towards where its shooter is aiming
+  (`combat::guide_rockets`, `weapon::steer_rocket`) while they hold the trigger with the launcher
+  out. Being steered, they can't be extrapolated like other shots, so they're replicated
+  (`RocketMarker` + `Position`) and the client draws those (`combat.rs`), not a tracer.
+  `--script launcher` fires and steers them, for screenshots.
 - **Lag compensation** rewinds players (`PositionHistory`) and vehicles (`PoseHistory`) in
   `combat.rs`, capped at 20 ticks. Explosions aren't rewound.
 - Bevy 0.20 specifics that differ from older docs: `On<Add<T>>` observers, `Message`/`MessageWriter`
