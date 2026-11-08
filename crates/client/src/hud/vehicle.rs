@@ -46,6 +46,10 @@ struct HeatFill;
 #[derive(Component)]
 struct HeatStatus;
 #[derive(Component)]
+struct BoostRow;
+#[derive(Component)]
+struct BoostFill;
+#[derive(Component)]
 struct Stats;
 #[derive(Component)]
 struct ControlsHint;
@@ -170,6 +174,11 @@ pub fn spawn(commands: &mut Commands) {
                     bar(r, px(258), 8.0, ACCENT, HeatFill);
                     r.spawn((HeatStatus, Text::new(""), bold(14.0), TextColor(DANGER), Node { margin: UiRect::left(px(4)), ..default() }));
                 });
+                // The Wasp's boost.
+                p.spawn((BoostRow, Node { column_gap: px(6), align_items: AlignItems::Center, display: Display::None, ..default() })).with_children(|r| {
+                    r.spawn(label("BOOST"));
+                    bar(r, px(258), 6.0, ACCENT, BoostFill);
+                });
                 p.spawn((Stats, Text::new(""), font(15.0), TextColor(TEXT)));
                 p.spawn((ControlsHint, Text::new(""), light(13.0), TextColor(MUTED)));
             });
@@ -184,13 +193,22 @@ impl Plugin for VehicleHudPlugin {
     }
 }
 
-type Info<'a> = (Entity, &'a Vehicle, &'a av::Position, &'a av::LinearVelocity, &'a VehicleHealth, &'a VehicleWeapon);
+type Info<'a> = (
+    Entity,
+    &'a Vehicle,
+    &'a av::Position,
+    &'a av::LinearVelocity,
+    &'a VehicleHealth,
+    &'a VehicleWeapon,
+    Option<&'a shared::vehicle::BikeState>,
+);
 
 fn controls(kind: Vehicle, seat: Seat) -> &'static str {
     match (kind, seat) {
         (Vehicle::Buggy, Seat::Driver) => "W/S throttle   A/D steer   Shift boost   Space hop   E get out",
         (Vehicle::Tank, Seat::Driver) => "W/S throttle   A/D steer   mouse aims the turret   LMB fire   E get out",
         (Vehicle::Gunship, Seat::Driver) => "W/S/A/D thrust   Space up   Shift down   mouse steers   LMB fire in bursts   E get out",
+        (Vehicle::Bike, Seat::Driver) => "W throttle   S brake   mouse steers (pull up at speed to climb)   Space boost   A/D dodge   LMB fire   E get out",
         (_, Seat::Gunner) => "fire at will   E get out",
     }
 }
@@ -211,7 +229,7 @@ fn update_panel(
         Single<&mut Text, With<Stats>>,
         Single<(&mut Text, &mut TextColor), With<ControlsHint>>,
     )>,
-    mut dots: Query<(&SeatDot, &mut BackgroundColor), (Without<HullSeg>, Without<ShellPip>, Without<HeatFill>)>,
+    mut dots: Query<(&SeatDot, &mut BackgroundColor, &mut Visibility), (Without<HullSeg>, Without<ShellPip>, Without<HeatFill>, Without<VehiclePanel>, Without<BoostFill>)>,
     // Everything whose size or colour changes (they all touch `Node`, so they share a set).
     mut nodes: ParamSet<(
         Query<(&HullSeg, &mut Node, &mut BackgroundColor)>,
@@ -219,10 +237,12 @@ fn update_panel(
         Single<&mut Node, With<HeatRow>>,
         Query<(&ShellPip, &mut Node, &mut BackgroundColor)>,
         Single<(&mut Node, &mut BackgroundColor), With<HeatFill>>,
+        Single<&mut Node, With<BoostRow>>,
+        Single<(&mut Node, &mut BackgroundColor), With<BoostFill>>,
     )>,
 ) {
     let seated = local.single().ok().filter(|(h, ..)| h.is_alive()).and_then(|(_, team, s)| s.map(|s| (*s, *team)));
-    let Some((seated, team, (e, kind, pos, vel, hp, gun))) =
+    let Some((seated, team, (e, kind, pos, vel, hp, gun, bike))) =
         seated.and_then(|(s, team)| vehicles.get(s.vehicle).ok().map(|v| (s, team, v)))
     else {
         panel.set_if_neq(Visibility::Hidden);
@@ -239,8 +259,9 @@ fn update_panel(
 
     texts.p0().0 = spec.name.to_uppercase();
     texts.p1().0 = if driver { if kind.is_aircraft() { "PILOT" } else { "DRIVER" } } else { "GUNNER" }.into();
-    for (dot, mut bg) in &mut dots {
+    for (dot, mut bg, mut vis) in &mut dots {
         let seat = Seat::ALL[dot.0];
+        vis.set_if_neq(if kind.has_seat(seat) { Visibility::Inherited } else { Visibility::Hidden });
         bg.0 = seats.iter().find(|(s, _)| s.vehicle == e && s.seat == seat).map_or(Color::NONE, |(_, t)| t.color());
     }
 
@@ -288,6 +309,14 @@ fn update_panel(
             mix(ACCENT, WARN, h / 0.7)
         };
         texts.p4().0 = if gun.overheated { "OVERHEATED".into() } else { String::new() };
+    }
+
+    nodes.p5().display = if bike.is_some() { Display::Flex } else { Display::None };
+    if let Some(bike) = bike {
+        let f = bike.boost as f32 / shared::vehicle::BIKE_BOOST_TICKS as f32;
+        let mut fill = nodes.p6();
+        fill.0.width = percent(100.0 * f);
+        fill.1.0 = if f < 0.25 { WARN } else { ACCENT };
     }
 
     let speed = vel.0.length() * 3.6;

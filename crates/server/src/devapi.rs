@@ -330,7 +330,7 @@ fn input_arg(cmd: &Value) -> PlayerInput {
 /// - `set_ammo {id, ammo?, reserve?}`: a player's magazine / spare rounds; or a vehicle gun's
 ///   rounds (`ammo`) and `heat` (1000 = overheated).
 /// - `seat {id, vehicle, seat: "driver"|"gunner"}` / `unseat {id}`.
-/// - `spawn_bot {pos?}` / `spawn_vehicle {pos, yaw?, kind?: "buggy"|"tank"|"gunship"}` / `despawn {id}`.
+/// - `spawn_bot {pos?}` / `spawn_vehicle {pos, yaw?, kind?: "buggy"|"tank"|"gunship"|"wasp"}` / `despawn {id}`.
 /// - `set_team {id, team: "Cobalt"|"Ember"}`: moves a player (respawns them at their new base).
 /// - `set_class {id, class: "Assault"|"Engineer"|"Medic"|"Recon"}`: re-equips immediately.
 /// - `set_tickets {team, tickets}`: e.g. to test the end of a round.
@@ -443,6 +443,7 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
                 "buggy" => Vehicle::Buggy,
                 "tank" => Vehicle::Tank,
                 "gunship" => Vehicle::Gunship,
+                "bike" | "wasp" => Vehicle::Bike,
                 other => return Err(format!("unknown vehicle kind {other}")),
             };
             let mut commands = world.commands();

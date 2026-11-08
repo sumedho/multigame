@@ -64,7 +64,12 @@ fn buggies_settle_into_a_level_hover() {
         let kind = sim.get::<Vehicle>(v);
         let (pos, rot, vel) = sim.vehicle_pose(v);
         let clearance = pos.y - kind.half().y - shared::terrain::height_at(pos);
-        let expected = if kind.is_aircraft() { -0.05..0.1 } else { 0.4..0.9 };
+        // The gunship sits on the ground; everything else hovers (the Wasp on its cushion).
+        let expected = match kind {
+            Vehicle::Gunship => -0.05..0.1,
+            Vehicle::Bike => 0.5..1.2,
+            _ => 0.4..0.9,
+        };
         assert!(expected.contains(&clearance), "{kind:?} sits {clearance} above the ground");
         assert!((rot * Vec3::Y).y > 0.99, "{kind:?} should be level");
         assert!(vel.length() < 0.1, "{kind:?} should be still: {vel}");
@@ -1357,4 +1362,191 @@ fn bots_spot_the_enemies_they_fight() {
     sim.spawn_player_on(team.other(), OPEN_() + ahead);
     sim.step_secs(3.0);
     assert!(pings(&sim).contains(&"ENEMY".to_string()), "{:?}", pings(&sim));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Wasp (flying bike)
+// ---------------------------------------------------------------------------------------------
+
+/// A Wasp with a rider, `up` metres over the ground at (x, z), facing `yaw`, moving at `speed`.
+fn wasp(sim: &mut Sim, x: f32, z: f32, up: f32, yaw: f32, speed: f32) -> (Entity, Entity) {
+    sim.step_secs(0.5);
+    let ground = shared::terrain::height(x, z);
+    let bike = sim.vehicle_near(Vehicle::Bike, Vec3::new(-150.0, ground, 0.0));
+    let at = Vec3::new(x, ground + up, z);
+    sim.place_vehicle(bike, at, yaw);
+    let forward = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
+    // (Its last velocity too, or the sudden speed looks like a crash.)
+    sim.world().entity_mut(bike).insert((avian3d::prelude::LinearVelocity(forward * speed), game_server::vehicles::LastVelocity(forward * speed)));
+    let rider = sim.spawn_player_on(Team::Cobalt, at + Vec3::X * 3.0);
+    sim.seat_in(rider, bike, Seat::Driver);
+    (rider, bike)
+}
+
+fn height_over_ground(sim: &Sim, bike: Entity) -> f32 {
+    let p = sim.vehicle_pose(bike).0;
+    p.y - shared::terrain::height(p.x, p.z)
+}
+
+#[test]
+fn a_parked_wasp_hovers_on_its_cushion() {
+    let mut sim = Sim::new();
+    sim.step_secs(4.0);
+    let bike = sim.vehicle_near(Vehicle::Bike, Vec3::new(-150.0, 0.0, 8.0));
+    let h = height_over_ground(&sim, bike);
+    assert!((1.1..2.0).contains(&h), "riding {h} m up");
+    assert!(sim.vehicle_pose(bike).2.length() < 0.5);
+}
+
+#[test]
+fn the_wasp_is_fast_and_faster_boosting() {
+    // High up and heading south down the west side, clear of everything.
+    let mut sim = Sim::new();
+    let (rider, bike) = wasp(&mut sim, -60.0, -150.0, 40.0, core::f32::consts::PI, 20.0);
+    let ahead = Look { yaw: core::f32::consts::PI, pitch: 0.0 };
+    sim.hold(rider, PlayerInput { forward: 1, look: ahead, ..default() }, 64 * 4);
+    let cruise = sim.vehicle_pose(bike).2.with_y(0.0).length();
+    assert!(cruise > 33.0, "cruising at {cruise} m/s");
+    sim.hold(rider, PlayerInput { forward: 1, jump: true, look: ahead, ..default() }, 64 * 2);
+    let boosted = sim.vehicle_pose(bike).2.with_y(0.0).length();
+    assert!(boosted > cruise + 8.0, "boosting at {boosted} m/s");
+}
+
+#[test]
+fn the_wasp_climbs_with_speed_and_sinks_without_it() {
+    let mut sim = Sim::new();
+    let (rider, bike) = wasp(&mut sim, -60.0, -150.0, 3.0, core::f32::consts::PI, 30.0);
+    // Nose up at speed: up it goes.
+    let climb = Look { yaw: core::f32::consts::PI, pitch: 0.35 };
+    sim.hold(rider, PlayerInput { forward: 1, look: climb, ..default() }, 64 * 3);
+    let high = height_over_ground(&sim, bike);
+    assert!(high > 15.0, "climbed to {high} m");
+    // Level off at speed: it holds its height (roughly).
+    let level = Look { yaw: core::f32::consts::PI, pitch: 0.0 };
+    sim.hold(rider, PlayerInput { forward: 1, look: level, ..default() }, 64 * 2);
+    let held = height_over_ground(&sim, bike);
+    assert!(held > high - 4.0, "held {held} m (was {high})");
+    // Brake: it slows and sinks, gently.
+    let mut fastest_fall: f32 = 0.0;
+    for _ in 0..64 * 4 {
+        sim.hold(rider, PlayerInput { forward: -1, look: level, ..default() }, 1);
+        fastest_fall = fastest_fall.max(-sim.vehicle_pose(bike).2.y);
+    }
+    let low = height_over_ground(&sim, bike);
+    assert!(low < held - 6.0, "should sink when slow: {low} m (was {held})");
+    assert!(fastest_fall < 9.0, "sinking, not falling: {fastest_fall} m/s");
+}
+
+#[test]
+fn the_wasp_slides_through_turns() {
+    let mut sim = Sim::new();
+    let (rider, bike) = wasp(&mut sim, -60.0, -150.0, 30.0, core::f32::consts::PI, 35.0);
+    // Swing the view 90 degrees: the nose comes round, leaning into the turn, while it's still
+    // sliding the old way.
+    let turn = Look { yaw: core::f32::consts::FRAC_PI_2, pitch: 0.0 };
+    sim.hold(rider, PlayerInput { forward: 1, look: turn, ..default() }, 40);
+    let (_, rot, vel) = sim.vehicle_pose(bike);
+    let nose = (rot * Vec3::NEG_Z).with_y(0.0).normalize();
+    let slip = nose.angle_between(vel.with_y(0.0).normalize()).to_degrees();
+    assert!(slip > 15.0, "slip angle {slip} degrees");
+    // Yaw going down is a right turn: it should lean right, into it.
+    let up = rot * Vec3::Y;
+    let right = (rot * Vec3::X).with_y(0.0).normalize();
+    assert!(up.dot(right) > 0.2, "should lean into the turn: up {up}, right {right}");
+}
+
+#[test]
+fn the_wasp_has_one_seat() {
+    let mut sim = Sim::new();
+    sim.step_secs(1.0);
+    let bike = sim.vehicle_near(Vehicle::Bike, Vec3::new(-150.0, 0.0, 8.0));
+    let at = sim.vehicle_pose(bike).0;
+    let a = sim.spawn_player_on(Team::Cobalt, at + Vec3::X * 1.5);
+    let b = sim.spawn_player_on(Team::Cobalt, at - Vec3::X * 1.5);
+    for p in [a, b] {
+        let ground = shared::terrain::height_at(sim.pos(p));
+        sim.teleport(p, sim.pos(p).with_y(ground));
+    }
+    sim.interact(a);
+    sim.step(10);
+    sim.interact(b);
+    sim.step(10);
+    assert_eq!(sim.seat(a).map(|s| (s.vehicle, s.seat)), Some((bike, Seat::Driver)));
+    assert!(sim.seat(b).is_none(), "no room for a second rider");
+}
+
+#[test]
+fn one_rocket_downs_a_wasp_and_its_gun_fires_along_the_nose() {
+    let mut sim = Sim::new();
+    let (rider, bike) = wasp(&mut sim, -60.0, -150.0, 2.0, core::f32::consts::PI, 0.0);
+    let ahead = Look { yaw: core::f32::consts::PI, pitch: 0.0 };
+    sim.hold(rider, PlayerInput { look: ahead, ..default() }, 64);
+    // Look away to the side and fire straight away: the gun fires along the nose, not the view.
+    sim.hold(rider, PlayerInput { fire: true, look: Look { yaw: core::f32::consts::PI + 0.5, pitch: 0.0 }, ..default() }, 2);
+    let world = sim.world();
+    let shots: Vec<Vec3> = world.query::<&game_server::combat::Projectile>().iter(world).filter(|p| p.kind == ShotKind::Pulse).map(|p| p.vel).collect();
+    assert!(!shots.is_empty(), "it fired");
+    let (_, rot, _) = sim.vehicle_pose(bike);
+    let nose = rot * Vec3::NEG_Z;
+    assert!(shots[0].normalize().dot(nose) > 0.95, "along the nose");
+    // Hold the trigger: it overheats.
+    sim.hold(rider, PlayerInput { fire: true, ..default() }, 64 * 5);
+    assert!(sim.get::<shared::vehicle::VehicleWeapon>(bike).overheated);
+
+    let rocket = shared::weapon::ShotKind::Rocket.spec().vehicle_damage;
+    assert!(rocket >= Vehicle::Bike.max_health());
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Abandoned vehicles
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_vehicle_left_empty_in_the_field_blows_up_after_a_minute_then_respawns() {
+    use game_server::vehicles::ABANDONED_SECS;
+    let mut sim = Sim::new();
+    sim.step_secs(1.0);
+    let buggy = sim.vehicle_near(Vehicle::Buggy, Vec3::new(-145.0, 0.0, 22.0));
+    sim.place_vehicle(buggy, OPEN_() + Vec3::Y * 1.5, 0.0);
+    // Someone rides it for a while: no countdown.
+    let driver = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::X * 4.0);
+    sim.seat_in(driver, buggy, Seat::Driver);
+    sim.step_secs(ABANDONED_SECS + 5.0);
+    assert!(sim.exists(buggy), "occupied vehicles don't self-destruct");
+    // They get out and leave it: a minute later it goes.
+    sim.world().entity_mut(driver).remove::<shared::vehicle::Seated>();
+    sim.step_secs(ABANDONED_SECS - 2.0);
+    assert!(sim.exists(buggy), "not yet");
+    sim.step_secs(3.0);
+    assert!(!sim.exists(buggy), "should have blown itself up");
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::VehicleDestroyed { .. })).len(), 1);
+    // ...and a fresh one appears back at its spawn.
+    sim.step_secs(shared::vehicle::VEHICLE_RESPAWN_SECS + 1.0);
+    let fresh = sim.vehicle_near(Vehicle::Buggy, Vec3::new(-145.0, 0.0, 22.0));
+    assert!((sim.vehicle_pose(fresh).0 - Vec3::new(-145.0, 0.0, 22.0)).with_y(0.0).length() < 3.0);
+}
+
+#[test]
+fn a_used_vehicle_left_in_its_base_goes_too() {
+    let mut sim = Sim::new();
+    sim.step_secs(1.0);
+    let home = Vec3::new(-145.0, 0.0, 22.0);
+    let buggy = sim.vehicle_near(Vehicle::Buggy, home);
+    let driver = sim.spawn_player_on(Team::Cobalt, sim.vehicle_pose(buggy).0 + Vec3::X * 3.0);
+    sim.seat_in(driver, buggy, Seat::Driver);
+    sim.step(5);
+    sim.world().entity_mut(driver).remove::<shared::vehicle::Seated>();
+    // Parked right back at its spawn, but it's been used: it still goes.
+    sim.step_secs(game_server::vehicles::ABANDONED_SECS + 1.0);
+    assert!(!sim.exists(buggy));
+}
+
+#[test]
+fn vehicles_wait_at_bases_and_at_their_spawns() {
+    let mut sim = Sim::new();
+    // Base vehicles and the neutral buggies by B and D, untouched for well over a minute.
+    sim.step_secs(game_server::vehicles::ABANDONED_SECS + 10.0);
+    assert!(sim.events_where(|e| matches!(e, GameEvent::VehicleDestroyed { .. })).is_empty());
+    assert_eq!(sim.vehicles().len(), shared::vehicle::vehicle_spawns().len());
 }

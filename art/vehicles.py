@@ -239,4 +239,53 @@ def buggy(spec):
     return body.to_object()
 
 
-BUILDERS = {"gunship": gunship, "tank": tank, "buggy": buggy}
+def wasp(spec):
+    """The Wasp: a single-seat flying bike. A slim amber body tapering to a sharp nose, slung
+    between a front and a rear pair of hover pods, with a saddle, handlebars behind a little
+    windscreen, stub wings with glowing tips, a tail fin, and a rapid-fire gun under the nose."""
+    hx, hy, hz = spec["half"]
+    body = Part("Wasp")
+    body.loft(
+        [
+            (-hz - 0.15, 0, -0.02, 0.06, 0.05, 0.02),
+            (-hz + 0.35, 0, 0.04, 0.26, 0.2, 0.06),
+            (-0.3, 0, 0.1, 0.42, 0.3, 0.1),
+            (0.6, 0, 0.12, 0.4, 0.28, 0.1),
+            (hz, 0, 0.16, 0.24, 0.2, 0.06),
+        ],
+        "PaintWasp",
+    )
+    # Dark stripes round the body.
+    for z in (-0.75, 0.25, 0.95):
+        body.box((0, 0.1, z), (0.85, 0.61, 0.05), "Dark", chamfer=0.02)
+    # Hover pods: two pairs, each a dark nacelle with a glowing disc underneath.
+    for z in (-0.85, 0.95):
+        for s in (-1, 1):
+            x = s * (hx - 0.05)
+            body.loft([(z - 0.32, x, -0.22, 0.13, 0.12, 0.04), (z + 0.32, x, -0.22, 0.13, 0.12, 0.04)], "Dark")
+            body.cylinder((x, -0.36, z), (x, -0.38, z), 0.17, "Glow", sides=10)
+            body.box(((x + s * 0.0) * 0.5, -0.12, z), (abs(x), 0.06, 0.12), "Trim")  # strut
+    # Saddle where the rider sits, footrests, handlebars and a windscreen.
+    dx, dy, dz = spec["driver"]
+    body.box((0, 0.42, dz + 0.15), (0.32, 0.1, 0.75), "Fabric", chamfer=0.03)
+    body.mirror_x(lambda s: body.box((s * 0.36, -0.05, dz - 0.15), (0.14, 0.04, 0.3), "Trim"))
+    body.cylinder((0, 0.32, -0.42), (0, 0.55, -0.36), 0.04, "Dark", sides=6)  # stem
+    body.cylinder((-0.34, 0.55, -0.36), (0.34, 0.55, -0.36), 0.025, "Dark", sides=6)
+    body.mirror_x(lambda s: body.box((s * 0.36, 0.55, -0.36), (0.06, 0.06, 0.14), "Rubber"))
+    body.box((0, 0.48, -0.66), (0.42, 0.24, 0.02), "Glass", xform=rot_x(-40))
+    body.box((0, 0.38, -0.52), (0.2, 0.04, 0.14), "Glow")  # dash
+    # Stub wings with glowing tips, and a tail fin.
+    body.mirror_x(lambda s: body.wing((s * 0.35, 0.05, 0.4), (s * (hx + 0.45), 0.0, 0.7), 0.6, 0.3, 0.05, "PaintWasp", sweep=0.25))
+    body.mirror_x(lambda s: body.box((s * (hx + 0.45), 0.0, 0.75), (0.04, 0.05, 0.3), "Glow"))
+    body.box((0, 0.5, hz - 0.1), (0.05, 0.45, 0.42), "PaintWasp", chamfer=0.01, xform=rot_x(30))
+    # Exhaust glow at the tail, a headlamp, and the gun under the nose.
+    body.box((0, 0.16, hz + 0.02), (0.3, 0.16, 0.04), "Glow")
+    body.box((0, 0.12, -hz - 0.05), (0.12, 0.05, 0.03), "Light")
+    gx, gy, gz = spec["gun"]["pivot"]
+    barrel = spec["gun"]["barrel"]
+    body.box((gx, gy, gz + 0.15), (0.14, 0.12, 0.3), "Dark", chamfer=0.02)
+    body.mirror_x(lambda s: body.cylinder((s * 0.035, gy, gz), (s * 0.035, gy, gz - barrel - 0.05), 0.022, "Dark", sides=6))
+    return body.to_object()
+
+
+BUILDERS = {"gunship": gunship, "tank": tank, "buggy": buggy, "wasp": wasp}

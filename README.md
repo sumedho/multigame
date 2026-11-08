@@ -70,12 +70,25 @@ Health doesn't come back by itself: **health packs** (white, with a green cross)
 walk over one hurt, and come back after 15 s. A big one on C's roof heals 100 (back after 30 s).
 There are packs upstairs in B, C and D's houses, in the trenches and in the ruins.
 
-**Vehicles**: each base has a buggy, a hover tank and a VTOL gunship; two more buggies sit on the
-flanks. Tank: the driver steers and aims the turret with the mouse, LMB fires the cannon (2.5s
+**Vehicles**: each base has a buggy, a hover tank, a VTOL gunship and two Wasps; two more buggies
+sit on the flanks.
+
+**Wasp** (flying bike, one seat): fast, fragile and tricky. It skims about 1.5 m over the ground or
+water at any speed, but can only climb and stay high while it's going fast (pull the nose up at
+speed and it swaps speed for height; slow down up there and it sinks back). W throttle, S air
+brake, the nose follows your mouse (it lags, banks and slides through turns), Space boosts (a bar
+that recharges), A/D dodge sideways. Its rapid-fire gun is fixed forward: aim by pointing the bike
+(the orange ring shows where its rounds will land). One rocket or tank shell downs it; crashing at speed
+hurts. You can capture points from the saddle.
+
+A vehicle someone has used and then left empty blows itself up after a minute (and respawns fresh
+at its spawn), wherever it is, so abandoned vehicles don't litter the map. Vehicles nobody has used
+yet wait in their base or at their spawn. Tank: the driver steers and aims the turret with the mouse, LMB fires the cannon (2.5s
 reload, 12 shells), with a gunner in the top hatch. Gunship: W/S/A/D thrust, Space up, Shift down,
 it turns to face your view, LMB fires the nose autocannon, which overheats after about 4 s of
 steady fire (fire in bursts); there's a door gunner seat. An empty gunship falls out of the sky.
-**Pads** (hexagons in the bases and by B and D) rearm and slowly repair a vehicle parked on one,
+Driving anything with a gun, an orange ring shows where its rounds will actually land (traced
+from the gun, with drop), which can differ from the crosshair. **Pads** (hexagons in the bases and by B and D) rearm and slowly repair a vehicle parked on one,
 if your team holds the point; an engineer can also load shells by hand.
 
 **Map**: *Highlands*, 400 x 400 m of rolling low-poly terrain (`crates/shared/maps/highlands.json`),
@@ -190,6 +203,7 @@ See CLAUDE.md for how these fit together.
    - ✅ Limited ammo and resupplying: spare magazines, ammo crates, dropped pouches, medics
      handing out ammo; health packs; tank shells and an overheating autocannon, with rearm pads
      and engineers. Bots go and resupply.
+   - ✅ The Wasp: a single-seat flying bike that has to keep its speed up to stay high.
    - ✅ Minimap (turns with you; M for the whole map) and pings: spot enemies and vehicles, mark
      points to attack or defend, or just "here". Bots spot the enemies they fight.
    - ✅ The engineer's guided launcher (steer the rocket while you hold the trigger), with weapon

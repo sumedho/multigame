@@ -98,6 +98,7 @@ fn bolt_size(kind: ShotKind) -> (f32, f32) {
         ShotKind::Autocannon => (1.8, 1.0),
         // Rockets are drawn as models (see `rocket_model`), never as bolts.
         ShotKind::Rocket => (3.0, 0.5),
+        ShotKind::Pulse => (0.7, 0.8),
     }
 }
 
@@ -218,7 +219,7 @@ fn spawn_local_tracers(
             ShotKind::Rifle => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Rifle)),
             ShotKind::Carbine => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Carbine)),
             ShotKind::Marksman => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Marksman)),
-            ShotKind::Rocket => Vec3::ZERO,
+            ShotKind::Rocket | ShotKind::Pulse => Vec3::ZERO,
         };
         spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, me, true, shot.kind);
     }

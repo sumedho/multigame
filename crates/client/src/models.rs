@@ -20,6 +20,7 @@ impl Plugin for ModelsPlugin {
         embedded_asset!(app, "models/buggy.glb");
         embedded_asset!(app, "models/tank.glb");
         embedded_asset!(app, "models/gunship.glb");
+        embedded_asset!(app, "models/wasp.glb");
         embedded_asset!(app, "models/rifle.glb");
         embedded_asset!(app, "models/carbine.glb");
         embedded_asset!(app, "models/marksman.glb");
@@ -37,6 +38,7 @@ pub struct Models {
     buggy: Handle<WorldAsset>,
     tank: Handle<WorldAsset>,
     gunship: Handle<WorldAsset>,
+    wasp: Handle<WorldAsset>,
     rifle: Handle<WorldAsset>,
     carbine: Handle<WorldAsset>,
     marksman: Handle<WorldAsset>,
@@ -53,6 +55,7 @@ impl Models {
                 Vehicle::Buggy => &self.buggy,
                 Vehicle::Tank => &self.tank,
                 Vehicle::Gunship => &self.gunship,
+                Vehicle::Bike => &self.wasp,
             }
             .clone(),
         )
@@ -118,6 +121,7 @@ fn load_models(assets: Res<AssetServer>, mut commands: Commands) {
         buggy: scene("buggy"),
         tank: scene("tank"),
         gunship: scene("gunship"),
+        wasp: scene("wasp"),
         rifle: scene("rifle"),
         carbine: scene("carbine"),
         marksman: scene("marksman"),

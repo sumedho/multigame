@@ -308,6 +308,7 @@ fn chase_distance(kind: Vehicle) -> f32 {
         Vehicle::Buggy => 8.0,
         Vehicle::Tank => 11.0,
         Vehicle::Gunship => 15.0,
+        Vehicle::Bike => 6.5,
     }
 }
 

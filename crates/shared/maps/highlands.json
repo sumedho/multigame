@@ -33,6 +33,10 @@
     {"kind":"Tank","x":-145,"z":-22,"yaw":-90},
     {"kind":"Tank","x":145,"z":22,"yaw":90},
     {"kind":"Gunship","x":-166,"z":30,"yaw":-90},
+    {"kind":"Bike","x":-150,"z":8,"yaw":-90},
+    {"kind":"Bike","x":-150,"z":-8,"yaw":-90},
+    {"kind":"Bike","x":150,"z":-8,"yaw":90},
+    {"kind":"Bike","x":150,"z":8,"yaw":90},
     {"kind":"Gunship","x":166,"z":-30,"yaw":90},
     {"kind":"Buggy","x":0,"z":128,"yaw":0},
     {"kind":"Buggy","x":0,"z":-128,"yaw":180}

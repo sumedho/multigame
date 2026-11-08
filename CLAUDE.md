@@ -104,7 +104,7 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Events**: `--events <file>` writes JSON lines (`{"seq","tick","type",...}`; types in
   `events.rs`). Prefer asserting on these (with `jq`) over grepping logs. Logs have no colour codes
   when not on a terminal.
-- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|autofire|launcher|menu`
+- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|biker|autofire|launcher|pinger|menu`
   and `--class <name>`, with or
   without `--headless`. `--team cobalt|ember` asks for a team (otherwise auto-balanced). The
   scripts' navigation is naive (straight lines, sidestep when stuck); the compounds round the objectives
@@ -169,7 +169,19 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   ticks later, and a second press undoes the first.
 - **Explosions** go through `combat::Explosions` (falloff damage with a line-of-sight check, plus the
   client effect). Direct hits are separate `Damage`s, and the hit thing is excluded from the splash.
-- **Crash damage is for aircraft only**; ground vehicles bump off walls.
+- **Abandoned vehicles** (`vehicles::self_destruct_abandoned`): once used, a vehicle left empty
+  for `ABANDONED_SECS` (60) blows up (through the normal damage path, so it respawns), wherever it
+  is. Untouched ones wait in a base (`BASE_RADIUS`) or at their spawn. Long sim tests that seat
+  and then unseat someone will see it.
+- **Crash damage is for aircraft only** (gunship and Wasp); ground vehicles bump off walls. It's
+  the change in velocity per tick, so tests that place a moving vehicle also set its
+  `vehicles::LastVelocity`.
+- **The Wasp** (`Vehicle::Bike`): one seat (`VehicleSpec::seats` is a list; `has_seat`), a fixed
+  forward gun (`GunSpec::fixed`), and its own flight model (`vehicle::fly_bike`): a cushion over
+  ground/water, lift that needs forward speed, a "wing" that swings its motion round to the nose
+  at speed, low sideways grip, and boost / dodge in the predicted `BikeState`. Steering turns the
+  heading about the vertical separately from pitch and bank (one rotation from nose to view tips
+  the nose on big turns). `--script biker` flies one for screenshots.
 - **Spawning**: you can't spawn at a point with enemies in its zone (`PointState::attacked`,
   `conquest::spawnable`); a choice you can't have falls back to your nearest spawnable point.
   Respawning gives a `SpawnShield` (2 s, ends when you fire). In sim tests that kill the same

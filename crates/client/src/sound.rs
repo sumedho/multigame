@@ -75,10 +75,14 @@ pub enum Sfx {
     Rocket,
     /// A teammate pinged something.
     Ping,
+    /// The Wasp's gun.
+    Pulse,
+    /// The Wasp's engine: a high, whiny loop.
+    BikeEngine,
 }
 
 impl Sfx {
-    const ALL: [Sfx; 25] = [
+    const ALL: [Sfx; 27] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Marksman,
@@ -104,6 +108,8 @@ impl Sfx {
         Sfx::Overheat,
         Sfx::Rocket,
         Sfx::Ping,
+        Sfx::Pulse,
+        Sfx::BikeEngine,
     ];
 
     pub fn shot(kind: ShotKind) -> Sfx {
@@ -114,6 +120,7 @@ impl Sfx {
             ShotKind::Autocannon => Sfx::Autocannon,
             ShotKind::Shell => Sfx::Cannon,
             ShotKind::Rocket => Sfx::Rocket,
+            ShotKind::Pulse => Sfx::Pulse,
         }
     }
 
@@ -127,7 +134,8 @@ impl Sfx {
             Sfx::Marksman | Sfx::Autocannon | Sfx::Rocket => 18.0,
             Sfx::Rifle | Sfx::Carbine => 10.0,
             Sfx::GunshipEngine => 14.0,
-            Sfx::TankEngine | Sfx::HoverEngine => 8.0,
+            Sfx::TankEngine | Sfx::HoverEngine | Sfx::BikeEngine => 8.0,
+            Sfx::Pulse => 12.0,
             _ => 6.0,
         }
     }
@@ -135,7 +143,7 @@ impl Sfx {
     /// Gunfire from other players is the most common sound; it's dropped first when too many
     /// sounds are playing.
     fn droppable(self) -> bool {
-        matches!(self, Sfx::Rifle | Sfx::Carbine | Sfx::Autocannon)
+        matches!(self, Sfx::Rifle | Sfx::Carbine | Sfx::Autocannon | Sfx::Pulse)
     }
 }
 
@@ -317,6 +325,7 @@ fn add_engine(trigger: On<Add<Vehicle>>, kinds: Query<&Vehicle>, sounds: Option<
         Vehicle::Buggy => Sfx::HoverEngine,
         Vehicle::Tank => Sfx::TankEngine,
         Vehicle::Gunship => Sfx::GunshipEngine,
+        Vehicle::Bike => Sfx::BikeEngine,
     };
     commands.spawn((
         Engine,
@@ -407,7 +416,8 @@ fn peak(sfx: Sfx) -> f32 {
         Sfx::Explosion | Sfx::Cannon => 0.95,
         Sfx::Hit | Sfx::Click => 0.35,
         Sfx::Kill => 0.45,
-        Sfx::HoverEngine | Sfx::TankEngine | Sfx::GunshipEngine | Sfx::Jetpack => 0.5,
+        Sfx::HoverEngine | Sfx::TankEngine | Sfx::GunshipEngine | Sfx::BikeEngine | Sfx::Jetpack => 0.5,
+        Sfx::Pulse => 0.5,
         _ => 0.7,
     }
 }
@@ -450,6 +460,9 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::Pickup => s.notes(&[(660.0, 0.0, 0.07), (990.0, 0.06, 0.12)], 0.1),
         // A long falling hiss.
         Sfx::Overheat => s.zap(0.7, 3200.0, 500.0, 1.0),
+        // A short, sharp crack (it fires sixteen a second).
+        Sfx::Pulse => s.zap(0.07, 2600.0, 900.0, 0.35),
+        Sfx::BikeEngine => s.engine(&[(115.0, 0.5), (230.0, 0.3), (345.0, 0.12)], 0.3, 2000.0, 22.0),
         // Two bright, quick notes.
         Sfx::Ping => s.notes(&[(1568.0, 0.0, 0.06), (2093.0, 0.07, 0.1)], 0.0),
         // A thump and a long rushing hiss.

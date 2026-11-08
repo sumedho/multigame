@@ -57,9 +57,8 @@ run() { # mode
   case $mode in
     hits)
       $client --script autofire --team ember > $dir/client1.log 2>&1 &
-      $client --script pinger --team cobalt > $dir/client2.log 2>&1 &
       # Put the client on the test range, with the enemy bots strafing 25m in front of it.
-      wait_state '[.players[] | select(.bot|not) | select(.team=="Ember")] | length == 1' 20
+      wait_state '[.players[] | select(.bot|not) | select(.team=="Ember" and .alive)] | length == 1' 20
       local tr=$(state | jq -c '.map.test_range')
       local me=$(state | jq '.players[] | select(.bot|not) | select(.team=="Ember") | .id')
       api "{\"cmd\":\"teleport\",\"id\":$me,\"pos\":$tr}" > /dev/null
@@ -67,7 +66,9 @@ run() { # mode
       for bot in $(state | jq '.players[] | select(.bot and .team=="Cobalt") | .id'); do
         api "{\"cmd\":\"teleport\",\"id\":$bot,\"pos\":$(echo $tr | jq -c ".[0] += $((i * 6 - 3)) | .[2] -= 25")}" > /dev/null
         i=$((i+1))
-      done ;;
+      done
+      # A second client (on the other side, joining after the setup) checks pings get through.
+      $client --script pinger --team cobalt > $dir/client2.log 2>&1 & ;;
     vehicle|destroy)
       # Driver and gunner on the same team; the attacker on the other. One of them will have been
       # auto-assigned the other way, so this also tests switching team over the network.

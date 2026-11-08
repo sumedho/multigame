@@ -23,11 +23,27 @@ impl Plugin for VehiclesPlugin {
             FixedUpdate,
             (
                 (handle_interact, pose_seated_players, fire_vehicle_guns).chain().before(CombatSystems),
-                (expire_exit_grace, roadkill, crash_damage).chain().after(CombatSystems).before(ResolveDamage),
+                (expire_exit_grace, roadkill, crash_damage, self_destruct_abandoned).chain().after(CombatSystems).before(ResolveDamage),
                 respawn_vehicles.after(ResolveDamage),
             ),
         );
     }
+}
+
+/// A vehicle someone has used and then left empty blows itself up after this long (then respawns
+/// fresh at its spawn as usual), so abandoned vehicles don't litter the map or sit waiting for the
+/// enemy. Vehicles nobody has used yet wait in their base or at their spawn for as long as it takes.
+pub const ABANDONED_SECS: f32 = 60.0;
+/// Within this of either team's home point is "in a base".
+pub const BASE_RADIUS: f32 = 45.0;
+/// Within this of its own spawn spot (e.g. the neutral buggies by B and D) is "at its spawn".
+const SPAWN_RADIUS: f32 = 25.0;
+
+/// How long a vehicle has been left empty (in ticks), and whether anyone has used it yet.
+#[derive(Component, Default)]
+pub struct Abandoned {
+    pub ticks: u32,
+    pub used: bool,
 }
 
 /// Remembers whether interact was held last tick, so holding E doesn't flicker in and out.
@@ -65,22 +81,25 @@ struct VehicleSlots(Vec<Slot>);
 
 /// Spawn a vehicle. Returns its entity.
 pub fn spawn_vehicle(commands: &mut Commands, kind: Vehicle, home: Vec3, yaw: f32) -> Entity {
-    commands
-        .spawn((
+    let mut vehicle = commands.spawn((
             Name::new(kind.spec().name),
             kind,
             VehicleHealth(kind.max_health()),
             av::RigidBody::Dynamic,
             vehicle_physics(kind),
             LastVelocity::default(),
+            Abandoned::default(),
             crate::combat::PoseHistory::default(),
             av::Position(home),
             av::Rotation(Quat::from_rotation_y(yaw)),
             Replicate::to_clients(NetworkTarget::All),
             // Interpolated for everyone; the driver's client switches it to predicted.
             InterpolationTarget::to_clients(NetworkTarget::All),
-        ))
-        .id()
+        ));
+    if kind == Vehicle::Bike {
+        vehicle.insert(shared::vehicle::BikeState::default());
+    }
+    vehicle.id()
 }
 
 fn spawn_initial_vehicles(mut commands: Commands, timeline: Res<LocalTimeline>, mut log: ResMut<EventLog>) {
@@ -196,7 +215,11 @@ fn handle_interact(
         let Some((vehicle, ..)) = nearest else {
             continue;
         };
-        let Some(seat) = Seat::ALL.into_iter().find(|s| !taken.iter().any(|t| (t.0, t.1) == (vehicle, *s))) else {
+        let Ok((_, kind, ..)) = vehicles.get(vehicle) else {
+            continue;
+        };
+        let free = |s: &Seat| kind.has_seat(*s) && !taken.iter().any(|t| (t.0, t.1) == (vehicle, *s));
+        let Some(seat) = Seat::ALL.into_iter().find(free) else {
             continue; // Full.
         };
         taken.push((vehicle, seat, *team));
@@ -322,9 +345,42 @@ fn fire_vehicle_guns(
     }
 }
 
+/// Empty vehicles count down to blowing themselves up, except untouched ones waiting in a base or
+/// at their spawn.
+fn self_destruct_abandoned(
+    mut vehicles: Query<(Entity, &av::Position, &VehicleHealth, &mut Abandoned)>,
+    seats: Query<&Seated>,
+    slots: Res<VehicleSlots>,
+    mut damage: ResMut<DamageQueue>,
+) {
+    let bases: Vec<Vec3> = shared::conquest::points().iter().filter(|p| p.home.is_some()).map(|p| p.pos).collect();
+    for (vehicle, pos, hull, mut abandoned) in &mut vehicles {
+        let occupied = seats.iter().any(|s| s.vehicle == vehicle);
+        abandoned.used |= occupied;
+        let near = |at: Vec3, r: f32| (pos.0 - at).with_y(0.0).length() < r;
+        let home = slots.0.iter().find(|s| s.vehicle == Some(vehicle)).map(|s| s.home);
+        let waiting = !abandoned.used && (bases.iter().any(|b| near(*b, BASE_RADIUS)) || home.is_some_and(|h| near(h, SPAWN_RADIUS)));
+        if occupied || waiting {
+            abandoned.ticks = 0;
+            continue;
+        }
+        abandoned.ticks += 1;
+        if abandoned.ticks == (ABANDONED_SECS * shared::FIXED_TIMESTEP_HZ as f32) as u32 && hull.0 > 0 {
+            // Through the normal damage path, so it explodes, logs and respawns like any wreck.
+            damage.0.push(Damage {
+                attacker: vehicle,
+                target: DamageTarget::Vehicle(vehicle),
+                amount: hull.0,
+                cause: KillCause::Explosion,
+                from: pos.0,
+            });
+        }
+    }
+}
+
 /// Last tick's velocity, to spot crashes.
 #[derive(Component, Default)]
-pub struct LastVelocity(Vec3);
+pub struct LastVelocity(pub Vec3);
 
 /// Speed lost in a single tick above which an impact does damage (a hard landing, flying into
 /// a wall).

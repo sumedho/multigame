@@ -229,6 +229,8 @@ pub enum KillCause {
     Drowned,
     /// The engineer's guided rocket.
     Rocket,
+    /// The Wasp's gun.
+    Pulse,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -424,6 +426,7 @@ impl Plugin for ProtocolPlugin {
         app.component::<crate::vehicle::Vehicle>().replicate();
         app.component::<crate::vehicle::VehicleHealth>().replicate();
         app.component::<crate::vehicle::VehicleWeapon>().replicate().predict();
+        app.component::<crate::vehicle::BikeState>().replicate().predict();
         app.component::<crate::vehicle::Seated>().replicate();
 
         app.component::<crate::conquest::Team>().replicate();

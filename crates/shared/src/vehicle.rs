@@ -1,4 +1,4 @@
-//! Vehicles: the hover buggy, the hover tank and the VTOL gunship.
+//! Vehicles: the hover buggy, the hover tank, the VTOL gunship and the Wasp flying bike.
 //!
 //! Vehicles are Avian rigid bodies. The server simulates all of them. A client normally just
 //! shows them interpolated, but switches the one it's *driving* onto the predicted timeline so
@@ -7,7 +7,8 @@
 //! Ground vehicles float on four spring "hover pads" (raycasts down from their corners), so they
 //! pitch and roll over edges and can be launched off ramps. On top of that are arcade controls:
 //! throttle, yaw steering, sideways grip, a boost and (buggy only) a hop, and a self-righting
-//! torque. The gunship has an arcade VTOL flight model instead (see `fly`).
+//! torque. The gunship has an arcade VTOL flight model instead (see `fly`), and the Wasp its own
+//! (see `fly_bike`): a skimmer that can climb only while it's going fast.
 //!
 //! Each kind's numbers live in its [`VehicleSpec`].
 
@@ -31,6 +32,8 @@ pub enum Vehicle {
     Buggy,
     Tank,
     Gunship,
+    /// The Wasp: a single-seat flying bike. Fast, fragile, tricky to handle.
+    Bike,
 }
 
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -75,6 +78,48 @@ pub const HEAT_MAX: u16 = 1000;
 /// ...and loses this much a tick (so a lock lasts about 2.6s).
 pub const HEAT_COOL: u16 = 6;
 
+/// The Wasp's boost and dodge. Predicted (they change how it moves).
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct BikeState {
+    /// Boost left, in half-ticks (it's used two a tick and recharges one a tick).
+    pub boost: u16,
+    /// Ticks until it can dodge again.
+    pub dodge_cooldown: u16,
+}
+
+impl Default for BikeState {
+    fn default() -> Self {
+        Self { boost: BIKE_BOOST_TICKS, dodge_cooldown: 0 }
+    }
+}
+
+/// How high the Wasp rides over the ground (or water) on its cushion.
+pub const BIKE_RIDE_HEIGHT: f32 = 1.5;
+/// Going this fast (forwards), its lift holds it up at any height; slower, it sinks.
+pub const BIKE_LIFT_SPEED: f32 = 26.0;
+/// 2.5 s of boost (in half-ticks), recharging at half the rate it's used.
+pub const BIKE_BOOST_TICKS: u16 = 320;
+/// A dodge: this much sideways speed, then a cooldown.
+pub const BIKE_DODGE_SPEED: f32 = 10.0;
+pub const BIKE_DODGE_TICKS: u16 = 80;
+const BIKE_CUSHION_RANGE: f32 = 4.0;
+const BIKE_CUSHION_STIFFNESS: f32 = 30.0;
+const BIKE_CUSHION_DAMPING: f32 = 6.0;
+/// Damping on vertical motion: heavy going down, so it sinks gently when slow; light going up.
+const BIKE_SINK_DAMPING: f32 = 0.9;
+const BIKE_CLIMB_DAMPING: f32 = 0.2;
+const BIKE_AIR_BRAKE: f32 = 1.2;
+/// How strongly, at speed, it carries its motion round to follow the nose (see `fly_bike`).
+const BIKE_WING: f32 = 2.5;
+/// How far the nose can point up or down.
+const BIKE_MAX_PITCH: f32 = 0.7;
+/// How hard it turns towards where you look, and how fast at most (rad/s).
+const BIKE_TURN_GAIN: f32 = 5.0;
+const BIKE_TURN_RATE: f32 = 3.2;
+const BIKE_TURN_RESPONSE: f32 = 9.0;
+/// How far it banks into a turn (radians per radian of heading still to turn).
+const BIKE_BANK: f32 = 0.8;
+
 /// On a player who is in a vehicle. Server-authoritative.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Seated {
@@ -116,6 +161,8 @@ pub struct GunSpec {
     /// Allowed aim pitch in world space (radians).
     pub min_pitch: f32,
     pub max_pitch: f32,
+    /// Fixed forward (fires along the vehicle's nose, not the view): aim by pointing it.
+    pub fixed: bool,
     /// Rounds it carries (0 = unlimited): rearm on a pad or from an engineer.
     pub magazine: u16,
     /// Heat each shot adds (0 = never overheats); see [`HEAT_MAX`].
@@ -139,7 +186,8 @@ pub struct VehicleSpec {
     pub steer_rate: f32,
     /// Instant upward speed from Space (0 = can't hop).
     pub hop: f32,
-    pub seats: [(Seat, Vec3); 2],
+    /// The seats it has (and where you sit: feet position in its frame).
+    pub seats: &'static [(Seat, Vec3)],
     pub gun: Option<GunSpec>,
     /// Speed above which it kills people it drives into.
     pub roadkill_speed: f32,
@@ -162,7 +210,7 @@ pub const BUGGY_HALF: Vec3 = Vec3::new(1.1, 0.45, 1.9);
 pub const BUGGY_MAX_HEALTH: u16 = 400;
 
 impl Vehicle {
-    pub const ALL: [Vehicle; 3] = [Vehicle::Buggy, Vehicle::Tank, Vehicle::Gunship];
+    pub const ALL: [Vehicle; 4] = [Vehicle::Buggy, Vehicle::Tank, Vehicle::Gunship, Vehicle::Bike];
 
     pub fn spec(self) -> VehicleSpec {
         match self {
@@ -181,12 +229,14 @@ impl Vehicle {
                 grip: 5.0,
                 steer_rate: 2.2,
                 hop: 6.0,
-                seats: [
-                    // Sitting: feet down inside the chassis, head and shoulders above it.
-                    (Seat::Driver, Vec3::new(-0.45, -0.55, -0.35)),
-                    // Standing on the rear deck, more exposed.
-                    (Seat::Gunner, Vec3::new(0.0, -0.1, 1.15)),
-                ],
+                seats: const {
+                    &[
+                        // Sitting: feet down inside the chassis, head and shoulders above it.
+                        (Seat::Driver, Vec3::new(-0.45, -0.55, -0.35)),
+                        // Standing on the rear deck, more exposed.
+                        (Seat::Gunner, Vec3::new(0.0, -0.1, 1.15)),
+                    ]
+                },
                 gun: None,
                 roadkill_speed: 7.0,
             },
@@ -205,12 +255,14 @@ impl Vehicle {
                 grip: 8.0,
                 steer_rate: 1.1,
                 hop: 0.0,
-                seats: [
-                    // Inside the hull, fully protected.
-                    (Seat::Driver, Vec3::new(0.0, -1.5, 0.4)),
-                    // Head and shoulders out of the top hatch.
-                    (Seat::Gunner, Vec3::new(0.8, 0.25, 1.2)),
-                ],
+                seats: const {
+                    &[
+                        // Inside the hull, fully protected.
+                        (Seat::Driver, Vec3::new(0.0, -1.5, 0.4)),
+                        // Head and shoulders out of the top hatch.
+                        (Seat::Gunner, Vec3::new(0.8, 0.25, 1.2)),
+                    ]
+                },
                 gun: Some(GunSpec {
                     shot: ShotKind::Shell,
                     // 2.5s reload.
@@ -219,6 +271,7 @@ impl Vehicle {
                     barrel: 3.8,
                     min_pitch: -0.25,
                     max_pitch: 0.45,
+                    fixed: false,
                     // Then back to a pad, or an engineer, for more.
                     magazine: 12,
                     heat_per_shot: 0,
@@ -240,12 +293,14 @@ impl Vehicle {
                 grip: 0.0,
                 steer_rate: 0.0,
                 hop: 0.0,
-                seats: [
-                    // The pilot sits in the enclosed cockpit.
-                    (Seat::Driver, Vec3::new(0.0, -0.8, -1.4)),
-                    // A door gunner in the open side door.
-                    (Seat::Gunner, Vec3::new(1.5, -0.7, 0.4)),
-                ],
+                seats: const {
+                    &[
+                        // The pilot sits in the enclosed cockpit.
+                        (Seat::Driver, Vec3::new(0.0, -0.8, -1.4)),
+                        // A door gunner in the open side door.
+                        (Seat::Gunner, Vec3::new(1.5, -0.7, 0.4)),
+                    ]
+                },
                 gun: Some(GunSpec {
                     shot: ShotKind::Autocannon,
                     interval: 9,
@@ -253,13 +308,58 @@ impl Vehicle {
                     barrel: 0.6,
                     min_pitch: -1.2,
                     max_pitch: 0.4,
+                    fixed: false,
                     magazine: 0,
                     // Bursts: about 4s of steady fire (28 rounds) overheats it.
                     heat_per_shot: 90,
                 }),
                 roadkill_speed: 12.0,
             },
+            Vehicle::Bike => VehicleSpec {
+                name: "Wasp",
+                half: Vec3::new(0.55, 0.45, 1.5),
+                // Light: a rocket, a tank shell or about 25 rifle hits.
+                max_health: 300,
+                // About 180 kg.
+                density: 60.0,
+                pads: &[],
+                hover_rest: BIKE_RIDE_HEIGHT,
+                // Top speed engine / drag: 40 m/s, 60 boosting.
+                engine: 18.0,
+                boost: 27.0,
+                reverse: 0.0,
+                drag: 0.45,
+                // Low: it slides through turns.
+                grip: 1.0,
+                steer_rate: 2.0,
+                hop: 0.0,
+                seats: const {
+                    &[
+                        // Astride it, leaning forward.
+                        (Seat::Driver, Vec3::new(0.0, -0.3, 0.3)),
+                    ]
+                },
+                gun: Some(GunSpec {
+                    shot: ShotKind::Pulse,
+                    // 16 rounds a second.
+                    interval: 4,
+                    pivot: Vec3::new(0.0, -0.1, -1.4),
+                    barrel: 0.3,
+                    min_pitch: -1.0,
+                    max_pitch: 1.0,
+                    fixed: true,
+                    magazine: 0,
+                    // About 3 s of steady fire overheats it.
+                    heat_per_shot: 45,
+                }),
+                roadkill_speed: 10.0,
+            },
         }
+    }
+
+    /// Whether it has this seat (the Wasp has no gunner's).
+    pub fn has_seat(self, seat: Seat) -> bool {
+        self.spec().seats.iter().any(|(s, _)| *s == seat)
     }
 
     /// Half the size of its collision box.
@@ -406,15 +506,17 @@ pub fn vehicle_spawns_in(m: &crate::map::MapDef, grid: &crate::terrain::Grid) ->
 /// (`Predicted`).
 pub fn drive_vehicles(
     spatial: SpatialQuery,
-    mut vehicles: Query<(Entity, &Vehicle, Forces), Or<(With<Replicate>, With<Predicted>)>>,
+    mut vehicles: Query<(Entity, &Vehicle, Forces, Option<&mut BikeState>), Or<(With<Replicate>, With<Predicted>)>>,
     drivers: Query<(&Seated, &ActionState<PlayerInput>)>,
 ) {
-    for (entity, kind, mut forces) in &mut vehicles {
+    for (entity, kind, mut forces, bike) in &mut vehicles {
         let input = drivers
             .iter()
             .find(|(s, _)| s.vehicle == entity && s.seat == Seat::Driver)
             .map(|(_, a)| &a.0);
-        if kind.is_aircraft() {
+        if let Some(mut bike) = bike {
+            fly_bike(entity, &kind.spec(), &mut forces, input, &mut bike, &spatial);
+        } else if kind.is_aircraft() {
             fly(&kind.spec(), &mut forces, input);
         } else {
             drive(entity, &kind.spec(), &mut forces, input, &spatial);
@@ -530,6 +632,106 @@ fn fly(s: &VehicleSpec, forces: &mut ForcesItem, input: Option<&PlayerInput>) {
     upright(forces, (Vec3::Y + horizontal * TILT_FACTOR).normalize());
 }
 
+/// The Wasp. It skims on a cushion about [`BIKE_RIDE_HEIGHT`] over the ground or water, at any
+/// speed; above that it's held up only by going fast (full lift at [`BIKE_LIFT_SPEED`]), so to go
+/// high you have to keep your speed up, and when you slow down it sinks back (gently). W throttles
+/// along the nose, S is an air brake, the nose follows your view (at a limited rate, banking into
+/// turns), Space boosts while the boost lasts, and A/D dodge sideways. It doesn't grip much
+/// sideways, so it slides through turns. Without a rider it settles on its cushion.
+fn fly_bike(
+    entity: Entity,
+    s: &VehicleSpec,
+    forces: &mut ForcesItem,
+    input: Option<&PlayerInput>,
+    state: &mut BikeState,
+    spatial: &SpatialQuery,
+) {
+    let pos = forces.position();
+    let vel = forces.linear_velocity();
+    let rot: Quat = forces.rotation();
+    let ang = forces.angular_velocity();
+    let filter = SpatialQueryFilter::from_excluded_entities([entity]);
+    let mut accel = Vec3::ZERO;
+
+    // The cushion: a damped spring off whatever's below (ground, a roof, water).
+    let ground = spatial.cast_ray(pos, Dir3::NEG_Y, BIKE_CUSHION_RANGE, true, &filter).map(|hit| hit.distance);
+    let water = crate::terrain::water_level(pos.x, pos.z).map(|w| pos.y - w).filter(|d| (-2.0..=BIKE_CUSHION_RANGE).contains(d));
+    if let Some(h) = [ground, water].into_iter().flatten().min_by(f32::total_cmp)
+        && h < s.hover_rest
+    {
+        accel.y += (s.hover_rest - h) * BIKE_CUSHION_STIFFNESS - vel.y * BIKE_CUSHION_DAMPING;
+    }
+    accel.y -= vel.y * if vel.y < 0.0 { BIKE_SINK_DAMPING } else { BIKE_CLIMB_DAMPING };
+    if pos.y > CEILING {
+        accel.y -= (pos.y - CEILING) * 2.0;
+    }
+    state.dodge_cooldown = state.dodge_cooldown.saturating_sub(1);
+
+    let Some(input) = input else {
+        // Parked: brake to a stop and level out on the cushion.
+        accel -= vel.with_y(0.0) * BIKE_AIR_BRAKE * 2.0;
+        forces.apply_linear_acceleration(accel);
+        upright(forces, Vec3::Y);
+        forces.apply_angular_acceleration(Vec3::Y * -ang.y * 4.0);
+        state.boost = (state.boost + 1).min(BIKE_BOOST_TICKS);
+        return;
+    };
+
+    let forward = rot * Vec3::NEG_Z;
+    let right = rot * Vec3::X;
+    // Lift from going forwards, cancelling gravity at full speed. At speed it also flies like it
+    // has wings: motion across its deck is turned along the nose, so pulling up swaps speed for
+    // height (and banking helps it turn). Slow, there's none of that, and it sinks.
+    let along = vel.dot(forward.with_y(0.0).normalize_or_zero()).max(0.0);
+    let lift = (along / BIKE_LIFT_SPEED).powi(2).min(1.0);
+    accel.y += 9.81 * lift;
+    let up = rot * Vec3::Y;
+    accel -= up * vel.dot(up) * BIKE_WING * lift;
+
+    // Throttle along the nose (so pointing it up climbs), boosting while it lasts (it recharges
+    // at half the rate it's used).
+    let boosting = input.jump && input.forward > 0 && state.boost >= 2;
+    if boosting {
+        state.boost -= 2;
+    } else if !input.jump {
+        state.boost = (state.boost + 1).min(BIKE_BOOST_TICKS);
+    }
+    let thrust = if input.forward > 0 { if boosting { s.boost } else { s.engine } } else { 0.0 };
+    accel += forward * thrust - vel * s.drag;
+    if input.forward < 0 {
+        accel -= vel * BIKE_AIR_BRAKE;
+    }
+    // Little sideways grip: it slides through turns.
+    accel -= right.with_y(0.0) * vel.dot(right.with_y(0.0)) * s.grip;
+    forces.apply_linear_acceleration(accel);
+
+    // Dodge: a sideways shove, then a cooldown.
+    if input.strafe != 0 && state.dodge_cooldown == 0 {
+        state.dodge_cooldown = BIKE_DODGE_TICKS;
+        *forces.linear_velocity_mut() += right.with_y(0.0).normalize_or_zero() * (input.strafe as f32 * BIKE_DODGE_SPEED);
+    }
+
+    // Steer: the heading turns towards the view at a limited rate (about the vertical, so a big
+    // turn never tips the nose), while the nose pitches to match the view and the bike banks into
+    // the turn.
+    let heading = yaw_of(rot);
+    let yaw_error = (input.look.yaw - heading + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU) - core::f32::consts::PI;
+    let yaw_rate = (yaw_error * BIKE_TURN_GAIN).clamp(-BIKE_TURN_RATE, BIKE_TURN_RATE);
+    // Lean into the turn (a positive roll leans left, the way a positive yaw turns). Leaning tilts
+    // the "wing", which pulls it round into the turn while the tail slides out.
+    let bank = (yaw_error * BIKE_BANK).clamp(-0.8, 0.8);
+    let pitch = input.look.pitch.clamp(-BIKE_MAX_PITCH, BIKE_MAX_PITCH);
+    // Pitch and bank: the small rotation from here to the wanted attitude at the current heading.
+    let attitude = Quat::from_euler(EulerRot::YXZ, heading, pitch, bank);
+    let (axis, mut angle) = (attitude * rot.inverse()).to_axis_angle();
+    if angle > core::f32::consts::PI {
+        angle -= core::f32::consts::TAU;
+    }
+    let tilt = (axis * angle * BIKE_TURN_GAIN * 1.5).with_y(0.0).clamp_length_max(BIKE_TURN_RATE);
+    let target = tilt + Vec3::Y * yaw_rate;
+    forces.apply_angular_acceleration((target - ang) * BIKE_TURN_RESPONSE);
+}
+
 /// Advance a vehicle gun by one tick. Returns `true` if it fires.
 pub fn step_vehicle_gun(kind: Vehicle, weapon: &mut VehicleWeapon, fire: bool) -> bool {
     weapon.cooldown = weapon.cooldown.saturating_sub(1);
@@ -563,7 +765,7 @@ pub fn gun_aim(gun: &GunSpec, look: &Look) -> Vec3 {
 /// Origin and velocity of a shot from a vehicle's gun.
 pub fn vehicle_shot(kind: Vehicle, pos: Vec3, rot: Quat, look: &Look) -> Option<(ShotKind, Vec3, Vec3)> {
     let gun = kind.spec().gun?;
-    let dir = gun_aim(&gun, look);
+    let dir = if gun.fixed { rot * Vec3::NEG_Z } else { gun_aim(&gun, look) };
     let origin = pos + rot * gun.pivot + dir * gun.barrel;
     Some((gun.shot, origin, dir * gun.shot.spec().speed))
 }

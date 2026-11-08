@@ -264,7 +264,7 @@ fn choose_animations(
             (Anim::Death, 1.0)
         } else if let Some((kind, seat)) = seat {
             match (kind, seat) {
-                (Vehicle::Buggy | Vehicle::Gunship, Seat::Driver) => (Anim::Sit, 1.0),
+                (Vehicle::Buggy | Vehicle::Gunship | Vehicle::Bike, Seat::Driver) => (Anim::Sit, 1.0),
                 _ => (Anim::Idle, 1.0),
             }
         } else if rig.velocity.y.abs() > 2.5 {

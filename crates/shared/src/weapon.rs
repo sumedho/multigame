@@ -73,6 +73,8 @@ pub enum ShotKind {
     Autocannon,
     /// The engineer's guided rocket.
     Rocket,
+    /// The Wasp's rapid-fire gun.
+    Pulse,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -140,6 +142,15 @@ impl ShotKind {
                 push: 1.5,
                 // Chews through cover, slowly.
                 wreck: 6,
+            },
+            // Fast and hard-hitting at close range: eight body hits kill, and it chews up light
+            // vehicles (a buggy in about 18 hits).
+            ShotKind::Pulse => ShotSpec {
+                gravity: 2.0,
+                lifetime_ticks: 64,
+                push: 0.4,
+                wreck: 3,
+                ..bullet(210.0, 13, 28, 22)
             },
             // Slow enough to steer (and to dodge); a buggy in one, the gunship in two, the tank
             // in four.

@@ -182,6 +182,7 @@ pub fn shot_cause(kind: ShotKind, headshot: bool) -> KillCause {
         ShotKind::Shell => KillCause::Shell,
         ShotKind::Autocannon => KillCause::Autocannon,
         ShotKind::Rocket => KillCause::Rocket,
+        ShotKind::Pulse => KillCause::Pulse,
         _ if headshot => KillCause::Headshot,
         _ => KillCause::Plasma,
     }

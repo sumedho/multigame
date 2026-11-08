@@ -9,6 +9,7 @@
 //! `--script attacker`: walk to within 15m of a buggy with a driver and shoot it.
 //! `--script tank`: get in your base's tank, drive forward firing the cannon every 3s, get out.
 //! `--script pilot`: get in your base's gunship, climb, fly forward, hover, come down, get out.
+//! `--script biker`: get on your base's Wasp, fly off low, pull up to climb, level off and weave.
 //! `--script pinger`: ping ("here", where it stands) every two seconds.
 //! `--script launcher` (with `--class engineer`): bring out the launcher and keep firing, holding
 //! the trigger and sweeping the aim from side to side, so the rockets weave.
@@ -56,12 +57,13 @@ impl Plugin for TestingPlugin {
             );
             return;
         }
-        if !["driver", "gunner", "attacker", "tank", "pilot"].contains(&role.as_str()) {
+        if !["driver", "gunner", "attacker", "tank", "pilot", "biker"].contains(&role.as_str()) {
             panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot, autofire, launcher, pinger or menu)");
         }
         let kind = match role.as_str() {
             "tank" => Some(Vehicle::Tank),
             "pilot" => Some(Vehicle::Gunship),
+            "biker" => Some(Vehicle::Bike),
             "driver" => Some(Vehicle::Buggy),
             _ => None,
         };
@@ -77,6 +79,7 @@ impl Plugin for TestingPlugin {
             recover: 0,
             unstick_dir: 1,
             last_interact: 0,
+            bike_heading: None,
         })
             .add_systems(
                 FixedPreUpdate,
@@ -104,6 +107,8 @@ struct Script {
     unstick_dir: i8,
     /// When we last pressed E.
     last_interact: u32,
+    /// The Wasp rider's starting heading.
+    bike_heading: Option<f32>,
 }
 
 fn drive_script(
@@ -222,6 +227,20 @@ fn drive_script(
                 } else {
                     input.interact = tap;
                 }
+            } else if script.kind == Some(Vehicle::Bike) {
+                // Off low and fast, pull up to climb, level off, then weave, boosting now and then.
+                let heading = *script.bike_heading.get_or_insert(yaw_of(vrot.0));
+                let s = t as f32 / 64.0;
+                let pitch = match t / 64 {
+                    0..2 => 0.0,
+                    2..5 => 0.35,
+                    _ => 0.0,
+                };
+                let weave = if s > 6.0 { 0.6 * ((s - 6.0) * 0.8).sin() } else { 0.0 };
+                look.0 = Look { yaw: heading + weave, pitch };
+                input.look = look.0;
+                input.forward = 1;
+                input.jump = (t / 64) % 5 == 4;
             } else if script.kind == Some(Vehicle::Gunship) {
                 // Climb, fly forward, hover, come down, get out.
                 input.look = look.0;

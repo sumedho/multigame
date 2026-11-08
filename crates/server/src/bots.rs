@@ -1297,6 +1297,37 @@ fn drive(
     }
 
     match v.kind {
+        Vehicle::Bike => {
+            // Low and fast to the objective (boosting on the long straights), then hover there to
+            // capture it from the saddle. The gun is fixed, so fighting means pointing the bike
+            // at the enemy, keeping moving.
+            let speed = v.vel.with_y(0.0).length();
+            if enemy.is_some() {
+                input.forward = 1;
+                // A dodge now and then.
+                input.strafe = if (bot.ticks / 50 + bot.index).is_multiple_of(5) { if bot.index.is_multiple_of(2) { 1 } else { -1 } } else { 0 };
+            } else {
+                let ground = shared::terrain::height_at(v.pos);
+                // Keep low: nose down a touch when above skimming height, up a touch below it.
+                let pitch = if v.pos.y > ground + 4.0 { -0.12 } else { 0.04 };
+                let wanted = Look { yaw: look_at(v.pos, goal.pos).yaw, pitch };
+                bot.aim = turn_towards(bot.aim, wanted, TURN_VEHICLE);
+                let heading_error = wrap(wanted.yaw - yaw_of(v.rot)).abs();
+                if arrived {
+                    input.forward = if speed > 4.0 { -1 } else { 0 };
+                } else {
+                    input.forward = 1;
+                    input.jump = flat_to_goal.length() > 70.0 && heading_error < 0.25;
+                }
+                // Stuck against something: give up on the bike.
+                bot.stalled = if speed < 1.0 && !arrived { bot.stalled + 1 } else { 0 };
+                if bot.stalled > 120 {
+                    bot.stalled = 0;
+                    bot.stalls += 3;
+                }
+            }
+            input.look = bot.aim;
+        }
         Vehicle::Gunship => {
             // Climb to cruising height, then circle the objective; face whoever we're shooting.
             let ground = shared::terrain::height_at(v.pos);

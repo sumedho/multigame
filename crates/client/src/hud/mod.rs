@@ -259,6 +259,7 @@ fn receive_combat_messages(
                 KillCause::Crash => "[crashed]",
                 KillCause::Drowned => "[drowned]",
                 KillCause::Rocket => "[rocket]",
+                KillCause::Pulse => "[wasp gun]",
             };
             hud.kill_feed.push(FeedEntry { killer: name(k.killer), how, victim: name(k.victim), ttl: KILL_FEED_SECS });
             if Some(k.victim) == me {
