@@ -76,9 +76,9 @@ sit on the flanks.
 **Wasp** (flying bike, one seat): fast, fragile and tricky. It skims about 1.5 m over the ground or
 water at any speed, but can only climb and stay high while it's going fast (pull the nose up at
 speed and it swaps speed for height; slow down up there and it sinks back). W throttle, S air
-brake, the nose follows your mouse (it lags, banks and slides through turns), Space boosts (a bar
-that recharges), A/D dodge sideways. Its rapid-fire gun is fixed forward: aim by pointing the bike
-(the orange ring shows where its rounds will land). One rocket or tank shell downs it; crashing at speed
+brake, the nose follows your mouse (it lags, leans into turns and slides through them without
+losing speed), Space boosts (to about 260 km/h; 5 s of it, refilling in about 8 s), A/D dodge sideways. Its rapid-fire gun (explosive rounds with a small splash and a little scatter; about 6 s of steady fire overheats it) is fixed forward: aim by pointing the bike
+(the orange ring shows where its rounds will land). Its fairing gives the rider some cover (half damage). One rocket downs it; crashing at speed
 hurts. You can capture points from the saddle.
 
 A vehicle someone has used and then left empty blows itself up after a minute (and respawns fresh

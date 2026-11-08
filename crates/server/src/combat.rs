@@ -222,6 +222,8 @@ impl Default for BlockHealth {
 const VEHICLE_PUSH_MASS: f32 = 400.0;
 /// Blasts throw people up as well as away.
 const PUSH_LIFT: f32 = 0.6;
+/// Blasts smaller than this (radius, m) get no explosion effect on clients.
+const SMALLEST_SHOWN_BLAST: f32 = 2.0;
 
 #[derive(Resource, Default)]
 pub struct Explosions(pub Vec<Explosion>);
@@ -543,9 +545,13 @@ fn resolve_explosions(
                 log.push(timeline.tick(), GameEvent::StructureDamaged { by, blocks: wrecked, at: v3(x.at) });
             }
         }
-        let msg = Exploded { at: x.at, radius: x.radius };
-        if let Err(e) = sender.send::<_, ReliableChannel>(&msg, &server, &NetworkTarget::All) {
-            warn!("Failed to send Exploded: {e:?}");
+        // Tiny splashes (the Wasp's rounds, sixteen a second) don't get a fireball and a bang each:
+        // the rounds' impact flashes show them.
+        if x.radius >= SMALLEST_SHOWN_BLAST {
+            let msg = Exploded { at: x.at, radius: x.radius };
+            if let Err(e) = sender.send::<_, ReliableChannel>(&msg, &server, &NetworkTarget::All) {
+                warn!("Failed to send Exploded: {e:?}");
+            }
         }
     }
 }
@@ -613,7 +619,7 @@ type Victim<'a> = (
 fn resolve_damage(
     mut queue: ResMut<DamageQueue>,
     mut players: Query<Victim>,
-    mut vehicles: Query<(&mut VehicleHealth, &av::Position), With<Vehicle>>,
+    mut vehicles: Query<(&mut VehicleHealth, &av::Position, &Vehicle)>,
     mut matches: Query<&mut MatchState>,
     mut sender: ServerMultiMessageSender,
     server: Single<&Endpoint, With<Server>>,
@@ -642,7 +648,7 @@ fn resolve_damage(
                 if friendly_aboard {
                     continue;
                 }
-                let Ok((mut hp, pos)) = vehicles.get_mut(vehicle) else {
+                let Ok((mut hp, pos, _)) = vehicles.get_mut(vehicle) else {
                     continue; // Already destroyed this tick.
                 };
                 hp.0 = hp.0.saturating_sub(d.amount);
@@ -699,7 +705,13 @@ fn resolve_damage(
                     continue;
                 }
                 let victim_peer = victim_id.0;
-                health.hp = health.hp.saturating_sub(d.amount);
+                // Riding some vehicles gives partial cover (the Wasp's fairing): less damage, except when
+                // the vehicle itself is destroyed with you in it.
+                let cover = seated
+                    .and_then(|s| vehicles.get(s.vehicle).ok())
+                    .map_or(1.0, |(_, _, kind)| kind.spec().rider_damage);
+                let amount = if d.amount == u16::MAX { d.amount } else { ((d.amount as f32 * cover).round() as u16).max(1) };
+                health.hp = health.hp.saturating_sub(amount);
                 let kill = health.hp == 0;
                 if kill {
                     health.respawn_in = RESPAWN_TICKS;

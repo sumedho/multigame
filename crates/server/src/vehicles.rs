@@ -312,6 +312,7 @@ fn fire_vehicle_guns(
     matches: Query<&shared::conquest::MatchState>,
     mut sender: ServerMultiMessageSender,
     server: Single<&Endpoint, With<Server>>,
+    timeline: Res<LocalTimeline>,
     mut commands: Commands,
 ) {
     let live = matches.iter().next().is_none_or(|m| m.live());
@@ -324,7 +325,7 @@ fn fire_vehicle_guns(
         let Some((shooter, id, team, _, input, controlled_by, _)) = driver else {
             continue;
         };
-        let Some((shot, origin, velocity)) = vehicle_shot(*kind, vpos.0, vrot.0, &input.0.look) else {
+        let Some((shot, origin, velocity)) = shared::vehicle::vehicle_shot_on(*kind, vpos.0, vrot.0, &input.0.look, timeline.tick().0) else {
             continue;
         };
         commands.spawn(Projectile {

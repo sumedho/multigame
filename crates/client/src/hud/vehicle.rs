@@ -313,7 +313,7 @@ fn update_panel(
 
     nodes.p5().display = if bike.is_some() { Display::Flex } else { Display::None };
     if let Some(bike) = bike {
-        let f = bike.boost as f32 / shared::vehicle::BIKE_BOOST_TICKS as f32;
+        let f = bike.boost as f32 / shared::vehicle::BIKE_BOOST_MAX as f32;
         let mut fill = nodes.p6();
         fill.0.width = percent(100.0 * f);
         fill.1.0 = if f < 0.25 { WARN } else { ACCENT };

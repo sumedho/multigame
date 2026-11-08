@@ -445,6 +445,7 @@ fn predict_vehicle_gun(
     driver: Query<(&Seated, &ActionState<PlayerInput>, &Health), (With<LocalPlayer>, With<Predicted>)>,
     mut vehicles: Query<(&Vehicle, &av::Position, &av::Rotation, &mut shared::vehicle::VehicleWeapon), With<Predicted>>,
     rollback: Option<Res<Rollback>>,
+    timeline: Res<LocalTimeline>,
     mut shots: ResMut<PendingLocalShots>,
 ) {
     let Ok((seated, input, health)) = driver.single() else {
@@ -459,7 +460,7 @@ fn predict_vehicle_gun(
     let fired = shared::vehicle::step_vehicle_gun(*kind, &mut weapon, input.0.fire && health.is_alive());
     if fired
         && rollback.is_none()
-        && let Some((kind, origin, velocity)) = shared::vehicle::vehicle_shot(*kind, pos.0, rot.0, &input.0.look)
+        && let Some((kind, origin, velocity)) = shared::vehicle::vehicle_shot_on(*kind, pos.0, rot.0, &input.0.look, timeline.tick().0)
     {
         shots.0.push(LocalShot { origin, velocity, kind });
     }

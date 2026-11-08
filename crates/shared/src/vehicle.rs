@@ -81,7 +81,8 @@ pub const HEAT_COOL: u16 = 6;
 /// The Wasp's boost and dodge. Predicted (they change how it moves).
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct BikeState {
-    /// Boost left, in half-ticks (it's used two a tick and recharges one a tick).
+    /// Boost left (in units: [`BIKE_BOOST_USE`] a tick boosting, [`BIKE_BOOST_RECHARGE`] a tick
+    /// back when not).
     pub boost: u16,
     /// Ticks until it can dodge again.
     pub dodge_cooldown: u16,
@@ -89,7 +90,7 @@ pub struct BikeState {
 
 impl Default for BikeState {
     fn default() -> Self {
-        Self { boost: BIKE_BOOST_TICKS, dodge_cooldown: 0 }
+        Self { boost: BIKE_BOOST_MAX, dodge_cooldown: 0 }
     }
 }
 
@@ -97,8 +98,10 @@ impl Default for BikeState {
 pub const BIKE_RIDE_HEIGHT: f32 = 1.5;
 /// Going this fast (forwards), its lift holds it up at any height; slower, it sinks.
 pub const BIKE_LIFT_SPEED: f32 = 26.0;
-/// 2.5 s of boost (in half-ticks), recharging at half the rate it's used.
-pub const BIKE_BOOST_TICKS: u16 = 320;
+/// 5 s of boost, recharging at 65% of the rate it's used (8 s from empty).
+pub const BIKE_BOOST_MAX: u16 = 6400;
+pub const BIKE_BOOST_USE: u16 = 20;
+pub const BIKE_BOOST_RECHARGE: u16 = 13;
 /// A dodge: this much sideways speed, then a cooldown.
 pub const BIKE_DODGE_SPEED: f32 = 10.0;
 pub const BIKE_DODGE_TICKS: u16 = 80;
@@ -167,6 +170,8 @@ pub struct GunSpec {
     pub magazine: u16,
     /// Heat each shot adds (0 = never overheats); see [`HEAT_MAX`].
     pub heat_per_shot: u16,
+    /// Rounds leave up to this far off the aim (radians; 0 = dead straight). See [`with_spread`].
+    pub spread: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -191,6 +196,9 @@ pub struct VehicleSpec {
     pub gun: Option<GunSpec>,
     /// Speed above which it kills people it drives into.
     pub roadkill_speed: f32,
+    /// How much of the damage aimed at its riders gets through (1 = all; the Wasp's fairing
+    /// shields its rider from half). The vehicle being destroyed with you in it still kills.
+    pub rider_damage: f32,
 }
 
 const BUGGY_PADS: [Vec3; 4] = [
@@ -239,6 +247,7 @@ impl Vehicle {
                 },
                 gun: None,
                 roadkill_speed: 7.0,
+                rider_damage: 1.0,
             },
             Vehicle::Tank => VehicleSpec {
                 name: "Tank",
@@ -275,8 +284,10 @@ impl Vehicle {
                     // Then back to a pad, or an engineer, for more.
                     magazine: 12,
                     heat_per_shot: 0,
+                    spread: 0.0,
                 }),
                 roadkill_speed: 4.0,
+                rider_damage: 1.0,
             },
             Vehicle::Gunship => VehicleSpec {
                 name: "Gunship",
@@ -312,21 +323,23 @@ impl Vehicle {
                     magazine: 0,
                     // Bursts: about 4s of steady fire (28 rounds) overheats it.
                     heat_per_shot: 90,
+                    spread: 0.0,
                 }),
                 roadkill_speed: 12.0,
+                rider_damage: 1.0,
             },
             Vehicle::Bike => VehicleSpec {
                 name: "Wasp",
                 half: Vec3::new(0.55, 0.45, 1.5),
-                // Light: a rocket, a tank shell or about 25 rifle hits.
-                max_health: 300,
+                // Light armour: a rocket (just), a tank shell plus a bit, or about 34 rifle hits.
+                max_health: 400,
                 // About 180 kg.
                 density: 60.0,
                 pads: &[],
                 hover_rest: BIKE_RIDE_HEIGHT,
-                // Top speed engine / drag: 40 m/s, 60 boosting.
+                // Top speed engine / drag: 40 m/s, 72 boosting.
                 engine: 18.0,
-                boost: 27.0,
+                boost: 32.4,
                 reverse: 0.0,
                 drag: 0.45,
                 // Low: it slides through turns.
@@ -349,10 +362,13 @@ impl Vehicle {
                     max_pitch: 1.0,
                     fixed: true,
                     magazine: 0,
-                    // About 3 s of steady fire overheats it.
-                    heat_per_shot: 45,
+                    // About 6 s of steady fire overheats it.
+                    heat_per_shot: 34,
+                    // A little scatter, so a fast, twitchy bike can still land its rounds.
+                    spread: 0.022,
                 }),
                 roadkill_speed: 10.0,
+                rider_damage: 0.5,
             },
         }
     }
@@ -673,7 +689,7 @@ fn fly_bike(
         forces.apply_linear_acceleration(accel);
         upright(forces, Vec3::Y);
         forces.apply_angular_acceleration(Vec3::Y * -ang.y * 4.0);
-        state.boost = (state.boost + 1).min(BIKE_BOOST_TICKS);
+        state.boost = (state.boost + BIKE_BOOST_RECHARGE).min(BIKE_BOOST_MAX);
         return;
     };
 
@@ -686,15 +702,15 @@ fn fly_bike(
     let lift = (along / BIKE_LIFT_SPEED).powi(2).min(1.0);
     accel.y += 9.81 * lift;
     let up = rot * Vec3::Y;
-    accel -= up * vel.dot(up) * BIKE_WING * lift;
+    let wing = -up * vel.dot(up) * BIKE_WING * lift;
 
     // Throttle along the nose (so pointing it up climbs), boosting while it lasts (it recharges
-    // at half the rate it's used).
-    let boosting = input.jump && input.forward > 0 && state.boost >= 2;
+    // more slowly than it's used).
+    let boosting = input.jump && input.forward > 0 && state.boost >= BIKE_BOOST_USE;
     if boosting {
-        state.boost -= 2;
+        state.boost -= BIKE_BOOST_USE;
     } else if !input.jump {
-        state.boost = (state.boost + 1).min(BIKE_BOOST_TICKS);
+        state.boost = (state.boost + BIKE_BOOST_RECHARGE).min(BIKE_BOOST_MAX);
     }
     let thrust = if input.forward > 0 { if boosting { s.boost } else { s.engine } } else { 0.0 };
     accel += forward * thrust - vel * s.drag;
@@ -702,7 +718,15 @@ fn fly_bike(
         accel -= vel * BIKE_AIR_BRAKE;
     }
     // Little sideways grip: it slides through turns.
-    accel -= right.with_y(0.0) * vel.dot(right.with_y(0.0)) * s.grip;
+    let grip = -right.with_y(0.0) * vel.dot(right.with_y(0.0)) * s.grip;
+    // The wing and the grip swing its motion round towards the nose without bleeding off speed
+    // (as a braking force they'd slow it in every turn): the velocity is turned by them this tick
+    // and then set back to the speed it had.
+    let speed = vel.length();
+    if speed > 1.0 {
+        let turned = (vel + (wing + grip) * crate::movement::DT).normalize_or(vel / speed) * speed;
+        *forces.linear_velocity_mut() = turned;
+    }
     forces.apply_linear_acceleration(accel);
 
     // Dodge: a sideways shove, then a cooldown.
@@ -760,6 +784,32 @@ pub fn step_vehicle_gun(kind: Vehicle, weapon: &mut VehicleWeapon, fire: bool) -
 /// Where a vehicle gun is aiming: the driver's view, with the pitch clamped to the gun's range.
 pub fn gun_aim(gun: &GunSpec, look: &Look) -> Vec3 {
     look_direction(&Look { yaw: look.yaw, pitch: look.pitch.clamp(gun.min_pitch, gun.max_pitch) })
+}
+
+/// Scatter a shot's direction by up to `gun.spread`, picked from the tick it's fired on (not true
+/// randomness), so the shooter's own client draws its tracers where the server's rounds really go.
+pub fn with_spread(gun: &GunSpec, dir: Vec3, tick: u32) -> Vec3 {
+    if gun.spread <= 0.0 {
+        return dir;
+    }
+    let pick = |salt: u32| {
+        let mut x = tick.wrapping_mul(0x9E37_79B1) ^ salt.wrapping_mul(0x85EB_CA6B);
+        x ^= x >> 15;
+        x = x.wrapping_mul(0x2C1B_3C6D);
+        x ^= x >> 12;
+        x = x.wrapping_mul(0x297A_2D39);
+        x ^= x >> 15;
+        x as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let (u, v) = dir.any_orthonormal_pair();
+    (dir + (u * pick(1) + v * pick(2)) * gun.spread).normalize()
+}
+
+/// Origin and velocity of a shot from a vehicle's gun, fired on `tick` (for its spread).
+pub fn vehicle_shot_on(kind: Vehicle, pos: Vec3, rot: Quat, look: &Look, tick: u32) -> Option<(ShotKind, Vec3, Vec3)> {
+    let gun = kind.spec().gun?;
+    let (shot, origin, vel) = vehicle_shot(kind, pos, rot, look)?;
+    Some((shot, origin, with_spread(&gun, vel.normalize(), tick) * vel.length()))
 }
 
 /// Origin and velocity of a shot from a vehicle's gun.
@@ -873,5 +923,26 @@ mod tests {
             }
         }
         assert!(!w.overheated);
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::*;
+
+    #[test]
+    fn spread_stays_in_its_cone_varies_by_tick_and_repeats_for_the_same_tick() {
+        let gun = Vehicle::Bike.spec().gun.unwrap();
+        let aim = Vec3::new(0.3, -0.1, -1.0).normalize();
+        let dirs: Vec<Vec3> = (0..200).map(|t| with_spread(&gun, aim, t)).collect();
+        // Within the cone (the offset is up to `spread` on each of two axes).
+        let widest = dirs.iter().map(|d| d.angle_between(aim)).fold(0.0f32, f32::max);
+        assert!(widest <= gun.spread * 1.5 && widest > gun.spread * 0.5, "{widest}");
+        // Different ticks, different directions; the same tick, the same one.
+        assert!(dirs.windows(2).all(|w| w[0] != w[1]));
+        assert_eq!(with_spread(&gun, aim, 1234), with_spread(&gun, aim, 1234));
+        // Guns without spread fire dead straight.
+        let tank = Vehicle::Tank.spec().gun.unwrap();
+        assert_eq!(with_spread(&tank, aim, 7), aim);
     }
 }

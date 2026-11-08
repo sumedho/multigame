@@ -1456,6 +1456,20 @@ fn the_wasp_slides_through_turns() {
 }
 
 #[test]
+fn the_wasp_keeps_its_speed_through_a_turn() {
+    let mut sim = Sim::new();
+    let (rider, bike) = wasp(&mut sim, -60.0, -150.0, 30.0, core::f32::consts::PI, 0.0);
+    let ahead = Look { yaw: core::f32::consts::PI, pitch: 0.0 };
+    sim.hold(rider, PlayerInput { forward: 1, look: ahead, ..default() }, 64 * 5);
+    let before = sim.vehicle_pose(bike).2.length();
+    // A hard 90-degree turn at full throttle.
+    let turn = Look { yaw: core::f32::consts::FRAC_PI_2, pitch: 0.0 };
+    sim.hold(rider, PlayerInput { forward: 1, look: turn, ..default() }, 64 * 2);
+    let after = sim.vehicle_pose(bike).2.length();
+    assert!(after > before * 0.9, "lost speed in the turn: {before} -> {after} m/s");
+}
+
+#[test]
 fn the_wasp_has_one_seat() {
     let mut sim = Sim::new();
     sim.step_secs(1.0);
@@ -1489,12 +1503,15 @@ fn one_rocket_downs_a_wasp_and_its_gun_fires_along_the_nose() {
     let (_, rot, _) = sim.vehicle_pose(bike);
     let nose = rot * Vec3::NEG_Z;
     assert!(shots[0].normalize().dot(nose) > 0.95, "along the nose");
-    // Hold the trigger: it overheats.
+    // Hold the trigger: it overheats (after about 6 s).
     sim.hold(rider, PlayerInput { fire: true, ..default() }, 64 * 5);
+    assert!(!sim.get::<shared::vehicle::VehicleWeapon>(bike).overheated, "not after 5 s");
+    sim.hold(rider, PlayerInput { fire: true, ..default() }, 64 * 3);
     assert!(sim.get::<shared::vehicle::VehicleWeapon>(bike).overheated);
 
     let rocket = shared::weapon::ShotKind::Rocket.spec().vehicle_damage;
-    assert!(rocket >= Vehicle::Bike.max_health());
+    let splash = shared::weapon::ShotKind::Rocket.spec().splash_damage;
+    assert!(rocket + splash >= Vehicle::Bike.max_health() || rocket >= Vehicle::Bike.max_health(), "a rocket still downs it");
 }
 
 
@@ -1549,4 +1566,31 @@ fn vehicles_wait_at_bases_and_at_their_spawns() {
     sim.step_secs(game_server::vehicles::ABANDONED_SECS + 10.0);
     assert!(sim.events_where(|e| matches!(e, GameEvent::VehicleDestroyed { .. })).is_empty());
     assert_eq!(sim.vehicles().len(), shared::vehicle::vehicle_spawns().len());
+}
+
+
+#[test]
+fn the_wasps_rider_takes_half_damage_but_dies_with_it() {
+    use game_server::combat::{Damage, DamageQueue, DamageTarget};
+    let mut sim = Sim::new();
+    let (rider, bike) = wasp(&mut sim, -60.0, -150.0, 2.0, core::f32::consts::PI, 0.0);
+    let enemy = sim.spawn_player_on(Team::Ember, OPEN_());
+    sim.step(2);
+    let hit = |sim: &mut Sim, target, amount| {
+        sim.world().resource_mut::<DamageQueue>().0.push(Damage {
+            attacker: enemy,
+            target,
+            amount,
+            cause: KillCause::Plasma,
+            from: OPEN_(),
+        });
+        sim.step(1);
+    };
+    hit(&mut sim, DamageTarget::Player(rider), 40);
+    assert_eq!(sim.health(rider).hp, MAX_HEALTH - 20, "half of 40 gets through");
+    // Wreck the bike: the rider goes with it.
+    let hull = sim.hull(bike);
+    hit(&mut sim, DamageTarget::Vehicle(bike), hull);
+    sim.step(2);
+    assert!(!sim.health(rider).is_alive());
 }

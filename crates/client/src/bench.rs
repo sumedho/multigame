@@ -201,3 +201,4 @@ fn record(
     }
     exit.write(AppExit::Success);
 }
+

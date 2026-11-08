@@ -144,12 +144,15 @@ impl ShotKind {
                 wreck: 6,
             },
             // Fast and hard-hitting at close range: eight body hits kill, and it chews up light
-            // vehicles (a buggy in about 18 hits).
+            // vehicles (a buggy in about 18 hits). Explosive rounds: a small splash, so near
+            // misses still hurt.
             ShotKind::Pulse => ShotSpec {
                 gravity: 2.0,
                 lifetime_ticks: 64,
-                push: 0.4,
-                wreck: 3,
+                splash_radius: 1.8,
+                splash_damage: 9,
+                push: 0.6,
+                wreck: 4,
                 ..bullet(210.0, 13, 28, 22)
             },
             // Slow enough to steer (and to dodge); a buggy in one, the gunship in two, the tank
