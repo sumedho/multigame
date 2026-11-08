@@ -1261,6 +1261,25 @@ fn on_foot(
 // In vehicles
 // ---------------------------------------------------------------------------------------------
 
+/// How many seconds until a Wasp flying as it is hits something (blocks or ground) along its path
+/// over the next second, if it will. Checked from its belly and its middle, since it skims at
+/// railing height.
+fn wasp_obstacle_in(v: &VehicleInfo, rubble: &Rubble) -> Option<f32> {
+    const AHEAD_SECS: f32 = 1.0;
+    let travel = v.vel * AHEAD_SECS;
+    if travel.length() < 3.0 {
+        return None;
+    }
+    [-0.6, 0.0]
+        .into_iter()
+        .filter_map(|dy| {
+            let from = v.pos + Vec3::Y * dy;
+            shared::weapon::level_hit(from, from + travel, rubble)
+        })
+        .fold(None, |best: Option<f32>, t| Some(best.map_or(t, |b| b.min(t))))
+        .map(|t| t * AHEAD_SECS)
+}
+
 /// Driving (or flying) a vehicle towards the objective, shooting with its gun if it has one.
 fn drive(
     bot: &mut Bot,
@@ -1340,6 +1359,16 @@ fn drive(
                 if bot.stalled > 120 {
                     bot.stalled = 0;
                     bot.stalls += 3;
+                }
+            }
+            // Something in the way (a wall, a bridge's railing, rising ground) within about a
+            // second: pull up over it, no boosting, and brake hard if it's too close to clear.
+            // (It skims at the height of railings and low walls, and flies too fast to turn.)
+            if let Some(secs) = wasp_obstacle_in(v, world.rubble) {
+                bot.aim.pitch = bot.aim.pitch.max(0.55);
+                input.jump = false;
+                if secs < 0.3 {
+                    input.forward = -1;
                 }
             }
             input.look = bot.aim;
@@ -1450,6 +1479,30 @@ mod tests {
             assert_eq!(team.iter().filter(|r| **r == Role::Assault).count(), 2, "{team:?}");
             assert!(team.contains(&Role::Flank) && team.contains(&Role::Defend), "{team:?}");
         }
+    }
+
+    #[test]
+    fn wasp_bots_see_walls_coming() {
+        // A tall block, approached head-on at riding height.
+        let block = shared::movement::level_blocks().iter().find(|b| b.half_size.y > 1.2 && b.half_size.x > 1.0).unwrap();
+        let ground = shared::terrain::height_at(block.center);
+        let at = Vec3::new(block.center.x - block.half_size.x - 20.0, ground + 1.5, block.center.z);
+        let wasp = |vel: Vec3| VehicleInfo {
+            entity: Entity::PLACEHOLDER,
+            kind: Vehicle::Bike,
+            pos: at,
+            rot: Quat::IDENTITY,
+            vel,
+            hull: 1,
+            gun: VehicleWeapon::default(),
+            driver: true,
+            crew: None,
+        };
+        // 40 m/s at it: it (or something just in front of it) is at most half a second away.
+        let secs = wasp_obstacle_in(&wasp(Vec3::X * 40.0), &NO_RUBBLE).expect("should see the block");
+        assert!(secs <= 0.55, "{secs}");
+        // Flying away from it, or hovering: nothing.
+        assert!(wasp_obstacle_in(&wasp(Vec3::NEG_X * 0.5), &NO_RUBBLE).is_none());
     }
 
     #[test]
