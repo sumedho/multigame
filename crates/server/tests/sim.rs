@@ -737,7 +737,8 @@ fn bots_drive_vehicles_to_the_objective() {
 #[test]
 fn bots_spread_over_several_objectives() {
     let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 12, ..default() });
-    sim.step_secs(45.0);
+    // The objectives are a good 20 s run from the bases.
+    sim.step_secs(75.0);
     // Without shooting, bots capture: more than just the nearest point each way should have
     // changed hands (flankers go for the second one).
     let captured = sim.events_where(|e| matches!(e, GameEvent::PointCaptured { .. })).len();

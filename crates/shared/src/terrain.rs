@@ -1,17 +1,21 @@
-//! The ground: a heightfield generated from the map's terrain settings. Everything that needs to
-//! know where the ground is (character movement, shots, spawns, vehicles, rendering) asks this
-//! module, so they all agree.
+//! The ground: a heightfield generated from the map's terrain settings and features. Everything
+//! that needs to know where the ground is (character movement, shots, spawns, vehicles,
+//! rendering) asks this module, so they all agree.
 //!
-//! The heights are computed once on a regular grid (seeded value noise, flattened under
-//! objectives and structures, rising at the map's edge), and [`height`] interpolates that grid.
-//! The physics collider and the rendered mesh are built from the same grid. Only arithmetic is
-//! used (no trig), so native and browser builds produce identical heights, which keeps client
-//! prediction exact.
+//! The heights are computed once on a regular grid: seeded value noise, shaped by the map's
+//! designed [`Feature`]s (ridges, trenches, plateaus, roads), flattened under objectives and
+//! structures, and rising at the map's edge. [`height`] interpolates that grid. The physics
+//! collider and the rendered mesh are built from the same grid. Only arithmetic (and `sqrt`, which
+//! is exactly rounded everywhere) is used, no trig, so native and browser builds produce
+//! identical heights, which keeps client prediction exact.
+//!
+//! The free functions use the game's map; [`Grid::build`] makes a grid for any map (the editor).
 
-use crate::map::map;
+use crate::map::{Feature, MapDef, map};
 use bevy::prelude::*;
 use std::sync::OnceLock;
 
+#[derive(Clone)]
 pub struct Grid {
     /// Samples along each axis.
     pub n: usize,
@@ -26,55 +30,69 @@ impl Grid {
     pub fn at(&self, ix: usize, iz: usize) -> f32 {
         self.heights[ix.min(self.n - 1) * self.n + iz.min(self.n - 1)]
     }
+
+    /// Ground height at a point.
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        let fx = ((x - self.origin) / self.cell).clamp(0.0, (self.n - 1) as f32);
+        let fz = ((z - self.origin) / self.cell).clamp(0.0, (self.n - 1) as f32);
+        let (ix, iz) = (fx.floor() as usize, fz.floor() as usize);
+        let (tx, tz) = (fx - ix as f32, fz - iz as f32);
+        let h00 = self.at(ix, iz);
+        let h10 = self.at(ix + 1, iz);
+        let h01 = self.at(ix, iz + 1);
+        let h11 = self.at(ix + 1, iz + 1);
+        let a = h00 + (h10 - h00) * tx;
+        let b = h01 + (h11 - h01) * tx;
+        a + (b - a) * tz
+    }
+
+    /// Where the segment `a -> b` first goes below the ground, as a fraction along it. Marches in
+    /// steps of at most a metre, then refines by bisection.
+    pub fn segment_hit(&self, a: Vec3, b: Vec3) -> Option<f32> {
+        let below = |p: Vec3| p.y < self.height(p.x, p.z);
+        if below(a) {
+            return Some(0.0);
+        }
+        let steps = ((b - a).length().ceil() as usize).clamp(1, 512);
+        let mut prev = 0.0;
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            if below(a.lerp(b, t)) {
+                let (mut lo, mut hi) = (prev, t);
+                for _ in 0..20 {
+                    let mid = (lo + hi) * 0.5;
+                    if below(a.lerp(b, mid)) { hi = mid } else { lo = mid }
+                }
+                return Some(hi);
+            }
+            prev = t;
+        }
+        None
+    }
+
+    /// Build the heightfield for a map.
+    pub fn build(m: &MapDef) -> Grid {
+        build_grid(m)
+    }
 }
 
 pub fn grid() -> &'static Grid {
     static GRID: OnceLock<Grid> = OnceLock::new();
-    GRID.get_or_init(build_grid)
+    GRID.get_or_init(|| build_grid(map()))
 }
 
 /// Ground height at a point.
 pub fn height(x: f32, z: f32) -> f32 {
-    let g = grid();
-    let fx = ((x - g.origin) / g.cell).clamp(0.0, (g.n - 1) as f32);
-    let fz = ((z - g.origin) / g.cell).clamp(0.0, (g.n - 1) as f32);
-    let (ix, iz) = (fx.floor() as usize, fz.floor() as usize);
-    let (tx, tz) = (fx - ix as f32, fz - iz as f32);
-    let h00 = g.at(ix, iz);
-    let h10 = g.at(ix + 1, iz);
-    let h01 = g.at(ix, iz + 1);
-    let h11 = g.at(ix + 1, iz + 1);
-    let a = h00 + (h10 - h00) * tx;
-    let b = h01 + (h11 - h01) * tx;
-    a + (b - a) * tz
+    grid().height(x, z)
 }
 
 pub fn height_at(p: Vec3) -> f32 {
     height(p.x, p.z)
 }
 
-/// Where the segment `a -> b` first goes below the ground, as a fraction along it. Marches in
-/// steps of at most a metre, then refines by bisection.
+/// Where the segment `a -> b` first goes below the ground, as a fraction along it.
 pub fn segment_hit(a: Vec3, b: Vec3) -> Option<f32> {
-    let below = |p: Vec3| p.y < height_at(p);
-    if below(a) {
-        return Some(0.0);
-    }
-    let steps = ((b - a).length().ceil() as usize).clamp(1, 512);
-    let mut prev = 0.0;
-    for i in 1..=steps {
-        let t = i as f32 / steps as f32;
-        if below(a.lerp(b, t)) {
-            let (mut lo, mut hi) = (prev, t);
-            for _ in 0..20 {
-                let mid = (lo + hi) * 0.5;
-                if below(a.lerp(b, mid)) { hi = mid } else { lo = mid }
-            }
-            return Some(hi);
-        }
-        prev = t;
-    }
-    None
+    grid().segment_hit(a, b)
 }
 
 /// The ground's physics collider and where to put it.
@@ -116,9 +134,19 @@ fn value_noise(x: f32, z: f32, seed: u32) -> f32 {
     (top + (bottom - top) * tz) * 2.0 - 1.0
 }
 
-/// The raw hills, before flattening.
-fn hills(x: f32, z: f32) -> f32 {
-    let t = &map().terrain;
+/// The hills, before features and flattening; symmetric if the map asks (the average of the noise
+/// and its mirror image, so it's continuous across the middle).
+fn hills(m: &MapDef, x: f32, z: f32) -> f32 {
+    use crate::map::Symmetry;
+    match m.terrain.symmetry {
+        Symmetry::None => noise_hills(m, x, z),
+        Symmetry::Point => (noise_hills(m, x, z) + noise_hills(m, -x, -z)) * 0.5,
+        Symmetry::MirrorX => (noise_hills(m, x, z) + noise_hills(m, -x, z)) * 0.5,
+    }
+}
+
+fn noise_hills(m: &MapDef, x: f32, z: f32) -> f32 {
+    let t = &m.terrain;
     let mut sum = 0.0;
     let mut amp = t.amplitude;
     let mut freq = 1.0 / t.scale;
@@ -130,35 +158,99 @@ fn hills(x: f32, z: f32) -> f32 {
     sum
 }
 
-fn build_grid() -> Grid {
-    let m = map();
+/// Distance from (x, z) to a path, and the nearest point on it.
+pub fn path_distance(path: &[[f32; 2]], x: f32, z: f32) -> (f32, [f32; 2]) {
+    let mut best = (f32::MAX, [x, z]);
+    if path.len() == 1 {
+        let [px, pz] = path[0];
+        return (((x - px) * (x - px) + (z - pz) * (z - pz)).sqrt(), path[0]);
+    }
+    for seg in path.windows(2) {
+        let ([ax, az], [bx, bz]) = (seg[0], seg[1]);
+        let (dx, dz) = (bx - ax, bz - az);
+        let len2 = dx * dx + dz * dz;
+        let t = if len2 > 0.0 { (((x - ax) * dx + (z - az) * dz) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let (cx, cz) = (ax + dx * t, az + dz * t);
+        let d = ((x - cx) * (x - cx) + (z - cz) * (z - cz)).sqrt();
+        if d < best.0 {
+            best = (d, [cx, cz]);
+        }
+    }
+    best
+}
+
+/// The noise plus the designed landforms (everything except flattening and the edge).
+fn shaped(m: &MapDef, x: f32, z: f32) -> f32 {
+    let mut h = hills(m, x, z);
+    for f in &m.features {
+        match f {
+            Feature::Ridge { points, width, height } => {
+                let (d, _) = path_distance(points, x, z);
+                h += height * (1.0 - smooth((d / (width * 0.5)).clamp(0.0, 1.0)));
+            }
+            Feature::Trench { points, width, depth } => {
+                let (d, _) = path_distance(points, x, z);
+                // Steep-sided: flat bottom over the middle half, then up to ground level.
+                let t = ((d / (width * 0.5) - 0.5) * 2.0).clamp(0.0, 1.0);
+                h -= depth * (1.0 - smooth(t));
+            }
+            Feature::Plateau { x: px, z: pz, radius, height } => {
+                let d = ((x - px) * (x - px) + (z - pz) * (z - pz)).sqrt();
+                let target = hills(m, *px, *pz) + height;
+                let k = 1.0 - smooth(((d - radius) / 8.0).clamp(0.0, 1.0));
+                h += (target - h) * k;
+            }
+            Feature::Road { .. } => {}
+        }
+    }
+    h
+}
+
+fn build_grid(m: &MapDef) -> Grid {
     let cell = m.terrain.cell;
     let n = (2.0 * m.half_size / cell).round() as usize + 1;
     let origin = -m.half_size;
 
-    // Areas to flatten: (x, z, radius). Each is levelled to the hill height at its centre, except
-    // that anything within 40m of a control point (its vehicle pads, a bunker) takes the point's
-    // height, so a base and its surroundings form one level area. Points go last so they win.
+    // Areas to flatten: (x, z, radius). Each is levelled to the shaped height at its centre,
+    // except that anything within 45m of a control point (its vehicle pads, a bunker) takes the
+    // point's height, so a base and its surroundings form one level area. Later ones win:
+    // structures, then the test range, vehicle pads (which must be level), and points last.
     let level_of = |x: f32, z: f32| {
         m.points
             .iter()
-            .find(|p| (p.x - x).hypot(p.z - z) < 40.0)
-            .map_or_else(|| hills(x, z), |p| hills(p.x, p.z))
+            .find(|p| (p.x - x).hypot(p.z - z) < 45.0)
+            .map_or_else(|| shaped(m, x, z), |p| shaped(m, p.x, p.z))
     };
     let mut flats: Vec<(f32, f32, f32)> = Vec::new();
-    flats.extend(m.vehicles.iter().map(|v| (v.x, v.z, 7.0)));
-    flats.extend(m.structures.iter().map(|s| (s.x, s.z, s.footprint())));
+    flats.extend(m.structures.iter().filter(|s| s.kind != "rocks").map(|s| (s.x, s.z, s.footprint())));
     flats.push((m.test_range.x, m.test_range.z, m.test_range.radius));
+    flats.extend(m.vehicles.iter().map(|v| (v.x, v.z, 7.0)));
     flats.extend(m.points.iter().map(|p| (p.x, p.z, p.radius + 6.0)));
     let targets: Vec<f32> = flats.iter().map(|(x, z, _)| level_of(*x, *z)).collect();
     const BLEND: f32 = 10.0;
+    let roads: Vec<(&Vec<[f32; 2]>, f32)> = m
+        .features
+        .iter()
+        .filter_map(|f| match f {
+            Feature::Road { points, width } => Some((points, *width)),
+            _ => None,
+        })
+        .collect();
 
     let mut heights = Vec::with_capacity(n * n);
     for ix in 0..n {
         for iz in 0..n {
             let x = origin + ix as f32 * cell;
             let z = origin + iz as f32 * cell;
-            let mut h = hills(x, z);
+            let mut h = shaped(m, x, z);
+            // Roads: level across, taking the height of the road's centre line.
+            for (points, width) in &roads {
+                let (d, [cx, cz]) = path_distance(points, x, z);
+                if d < width * 0.5 + 4.0 {
+                    let k = 1.0 - smooth(((d - width * 0.5) / 4.0).clamp(0.0, 1.0));
+                    h += (shaped(m, cx, cz) - h) * k;
+                }
+            }
             for ((fx, fz, r), target) in flats.iter().zip(&targets) {
                 let d = ((x - fx) * (x - fx) + (z - fz) * (z - fz)).sqrt();
                 if d < r + BLEND {
@@ -176,4 +268,34 @@ fn build_grid() -> Grid {
         }
     }
     Grid { n, cell, origin, heights }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_map(features: Vec<Feature>) -> MapDef {
+        let mut m = crate::map::parse(crate::map::DEFAULT_MAP_JSON).unwrap();
+        m.features = features;
+        m
+    }
+
+    #[test]
+    fn features_shape_the_ground() {
+        let plain = Grid::build(&test_map(vec![]));
+        let path = vec![[0.0, 60.0], [60.0, 60.0]];
+        let ridge = Grid::build(&test_map(vec![Feature::Ridge { points: path.clone(), width: 20.0, height: 6.0 }]));
+        let trench = Grid::build(&test_map(vec![Feature::Trench { points: path, width: 8.0, depth: 3.0 }]));
+        let (x, z) = (30.0, 60.0);
+        assert!((ridge.height(x, z) - plain.height(x, z) - 6.0).abs() < 0.5, "ridge crest");
+        assert!((plain.height(x, z) - trench.height(x, z) - 3.0).abs() < 0.5, "trench floor");
+        // Away from them, unchanged.
+        assert!((ridge.height(x, z + 30.0) - plain.height(x, z + 30.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_game_grid_matches_a_fresh_build() {
+        let fresh = Grid::build(map());
+        assert_eq!(fresh.heights, grid().heights);
+    }
 }

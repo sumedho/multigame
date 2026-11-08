@@ -1,24 +1,30 @@
 //! The map, loaded from a data file (`maps/highlands.json`) compiled into both server and client,
 //! so they always agree on it.
 //!
-//! The file describes the terrain's shape (a seeded noise heightfield), the control points, vehicle
-//! spawns, structures (the tower, bunkers, walls) and how many crates to scatter. Everything
-//! derived from it (terrain heights, level blocks) is computed once on first use.
+//! The file describes the terrain's shape (a seeded noise heightfield shaped by designed
+//! [`Feature`]s: ridges, trenches, plateaus, roads), the control points, vehicle spawns,
+//! structures (tower, bunkers, walls, ruins, sandbags, rocks) and how many crates to scatter.
+//! Everything derived from it (terrain heights, level blocks) is computed once on first use; the
+//! `*_in` / `build` functions in `terrain`, `level` and `conquest` do the same for any `MapDef`
+//! (the map editor uses those).
 
 use crate::conquest::Team;
 use crate::vehicle::Vehicle;
 use bevy::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 const MAP_JSON: &str = include_str!("../maps/highlands.json");
 
-#[derive(Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct MapDef {
     pub name: String,
     /// The playable area is `[-half_size, half_size]` on X and Z.
     pub half_size: f32,
     pub terrain: TerrainDef,
+    /// Designed landforms on top of the noise.
+    #[serde(default)]
+    pub features: Vec<Feature>,
     pub points: Vec<PointJson>,
     pub vehicles: Vec<VehicleJson>,
     pub structures: Vec<StructureJson>,
@@ -27,7 +33,7 @@ pub struct MapDef {
     pub test_range: Circle,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct TerrainDef {
     pub seed: u32,
     /// Height range of the hills, in metres (roughly ±amplitude).
@@ -40,9 +46,55 @@ pub struct TerrainDef {
     pub edge_width: f32,
     /// Grid spacing for the heightfield, in metres.
     pub cell: f32,
+    /// Make the hills the same for both teams.
+    #[serde(default, skip_serializing_if = "Symmetry::is_none")]
+    pub symmetry: Symmetry,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Symmetry {
+    #[default]
+    None,
+    /// Rotationally symmetric about the centre: (x, z) matches (-x, -z).
+    Point,
+    /// Mirrored left to right: (x, z) matches (-x, z).
+    MirrorX,
+}
+
+impl Symmetry {
+    pub fn is_none(&self) -> bool {
+        *self == Symmetry::None
+    }
+}
+
+/// A designed landform. Paths are lists of `[x, z]` points.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Feature {
+    /// A raised ridge along a path: blocks sightlines and separates lanes. Rounded profile,
+    /// `width` across at the base.
+    Ridge { points: Vec<[f32; 2]>, width: f32, height: f32 },
+    /// A sunken channel along a path: a trench or dry river bed, cover from the sides.
+    Trench { points: Vec<[f32; 2]>, width: f32, depth: f32 },
+    /// A level area raised (or, with a negative height, sunk) relative to the ground at its centre.
+    Plateau { x: f32, z: f32, radius: f32, height: f32 },
+    /// A track: the ground is levelled across it, so vehicles can run along it.
+    Road { points: Vec<[f32; 2]>, width: f32 },
+}
+
+impl Feature {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Feature::Ridge { .. } => "ridge",
+            Feature::Trench { .. } => "trench",
+            Feature::Plateau { .. } => "plateau",
+            Feature::Road { .. } => "road",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PointJson {
     pub name: char,
     pub x: f32,
@@ -54,7 +106,7 @@ pub struct PointJson {
     pub flag_height: f32,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct VehicleJson {
     pub kind: Vehicle,
     pub x: f32,
@@ -63,9 +115,10 @@ pub struct VehicleJson {
     pub yaw: f32,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StructureJson {
-    /// "tower", "bunker" or "wall".
+    /// "tower", "bunker", "wall", "sandbags" (a low wall), "ruin" (broken walls round a w x d
+    /// footprint) or "rocks" (a cluster of boulders within `w` metres).
     pub kind: String,
     pub x: f32,
     pub z: f32,
@@ -75,6 +128,13 @@ pub struct StructureJson {
     pub h: f32,
     #[serde(default)]
     pub d: f32,
+    /// For generated structures (ruins, rocks): varies the layout.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seed: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 impl StructureJson {
@@ -83,18 +143,19 @@ impl StructureJson {
         match self.kind.as_str() {
             "tower" => 16.0,
             "bunker" => 9.0,
+            "rocks" => self.w + 1.0,
             _ => self.w.max(self.d) * 0.5 + 2.0,
         }
     }
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct CratesDef {
     pub count: u32,
     pub seed: u32,
 }
 
-#[derive(Deserialize, Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub struct Circle {
     pub x: f32,
     pub z: f32,
@@ -103,12 +164,25 @@ pub struct Circle {
 
 pub fn map() -> &'static MapDef {
     static MAP: OnceLock<MapDef> = OnceLock::new();
-    MAP.get_or_init(|| {
-        let map: MapDef = serde_json::from_str(MAP_JSON).expect("maps/highlands.json is invalid");
-        assert_eq!(map.points.len(), crate::conquest::POINT_COUNT, "the map must have exactly 5 control points");
-        map
-    })
+    MAP.get_or_init(|| parse(MAP_JSON).expect("maps/highlands.json is invalid"))
 }
+
+/// Read and check a map file.
+pub fn parse(json: &str) -> Result<MapDef, String> {
+    let map: MapDef = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    if map.points.len() != crate::conquest::POINT_COUNT {
+        return Err(format!("the map must have exactly {} control points", crate::conquest::POINT_COUNT));
+    }
+    for team in [crate::conquest::Team::Cobalt, crate::conquest::Team::Ember] {
+        if map.points.iter().filter(|p| p.home == Some(team)).count() != 1 {
+            return Err(format!("{} needs exactly one home point", team.name()));
+        }
+    }
+    Ok(map)
+}
+
+/// The game's own map file (what the editor opens by default).
+pub const DEFAULT_MAP_JSON: &str = MAP_JSON;
 
 /// Half the width of the playable area.
 pub fn arena_half() -> f32 {

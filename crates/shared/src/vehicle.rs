@@ -314,11 +314,14 @@ pub fn spawn_level_colliders(mut commands: Commands) {
 /// Each base has a buggy, a tank and a gunship facing the enemy; two neutral buggies sit out on
 /// the flanks.
 pub fn vehicle_spawns() -> Vec<(Vehicle, Vec3, f32)> {
-    crate::map::map()
-        .vehicles
+    vehicle_spawns_in(crate::map::map(), crate::terrain::grid())
+}
+
+pub fn vehicle_spawns_in(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> Vec<(Vehicle, Vec3, f32)> {
+    m.vehicles
         .iter()
         .map(|v| {
-            let pos = Vec3::new(v.x, crate::terrain::height(v.x, v.z) + v.kind.half().y + 0.3, v.z);
+            let pos = Vec3::new(v.x, grid.height(v.x, v.z) + v.kind.half().y + 0.3, v.z);
             (v.kind, pos, v.yaw.to_radians())
         })
         .collect()

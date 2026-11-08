@@ -13,6 +13,10 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   (`terrain.rs`). Weapons and vehicles are data: `WeaponKind::spec`, `ShotKind::spec`,
   `Vehicle::spec`. Client prediction only works if this code is identical on both sides, so gameplay
   rules that affect movement or firing go here, never only in the client or server.
+- `crates/editor`: the map editor (egui + Bevy 3D view); see `crates/editor/README.md`. It builds
+  maps with the game's own code via the `*_in` / `Grid::build` / `build_blocks` functions, which
+  take a `MapDef` (the game uses the cached globals: `terrain::grid()`, `level::blocks()`,
+  `conquest::points()`). `shared::analysis` has the sightline-exposure calculation.
 - `crates/server`: library `game_server` (gameplay: `combat.rs` (shots, explosions, damage),
   `vehicles.rs`, `conquest.rs`, `gadgets.rs`, `bots.rs`, `events.rs`,
   plus `sim.rs` test harness and `devapi.rs`) and the `server` binary (`main.rs`: networking, flags).
@@ -120,6 +124,11 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   native and WASM agree exactly; keep it that way (no trig in anything prediction depends on).
 - **Yaw convention**: forward is `(-sin yaw, 0, -cos yaw)` (yaw 0 faces -Z), so the yaw towards
   direction `d` is `(-d.x).atan2(-d.z)`. `level::yaw_towards_center` has a test for it.
+- **Maps** (`crates/shared/maps/*.json`): terrain settings (with `symmetry` so both teams get the
+  same hills), `features` (ridge / trench / plateau / road), points, vehicles, structures
+  (tower / bunker / wall / sandbags / ruin / rocks), crates, test range. Edit with the editor, or
+  by hand (one entry per line); `map::parse` validates. After changing the map, run the sim tests
+  (they use the test range and point C's tower) and `scripts/playtest.sh`.
 - **The map is big (400 m).** End-to-end scenarios are staged with the dev API (teleporting
   players into place) rather than having scripted clients walk across it.
 - **Scripted clients press E once, then wait** a second: seating comes back from the server a few

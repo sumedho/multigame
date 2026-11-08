@@ -11,7 +11,7 @@ pub struct WorldPlugin;
 pub const SKY: Color = Color::srgb(0.53, 0.70, 0.86);
 
 /// Sci-fi-ish palette, indexed by `Block::palette`.
-const PALETTE: [Color; 7] = [
+const PALETTE: [Color; 10] = [
     Color::srgb(0.32, 0.36, 0.42), // bunker: gunmetal
     Color::srgb(0.85, 0.55, 0.20), // bunker steps: hazard orange
     Color::srgb(0.22, 0.26, 0.33), // tower: dark slate
@@ -19,6 +19,9 @@ const PALETTE: [Color; 7] = [
     Color::srgb(0.62, 0.64, 0.58), // crates…
     Color::srgb(0.47, 0.52, 0.45),
     Color::srgb(0.75, 0.72, 0.62),
+    Color::srgb(0.66, 0.60, 0.44), // sandbags
+    Color::srgb(0.48, 0.46, 0.43), // rock
+    Color::srgb(0.55, 0.55, 0.52), // ruins: weathered concrete
 ];
 
 impl Plugin for WorldPlugin {

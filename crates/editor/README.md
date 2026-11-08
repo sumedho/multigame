@@ -1,0 +1,55 @@
+# Map editor
+
+```sh
+cargo run -p editor                      # edits the game's map (crates/shared/maps/highlands.json)
+cargo run -p editor -- other-map.json
+```
+
+egui panels around a 3D view rendered by Bevy (wgpu: Metal / Vulkan / DX12). The map is built with
+the game's own code (`shared::terrain::Grid::build`, `shared::level::build_blocks`,
+`shared::conquest::points_in`), so what you see is what you play.
+
+## Using it
+
+- **View**: right-drag orbits, middle-drag (or Shift + right-drag) pans, scroll zooms, WASD pans,
+  T looks straight down, F focuses on the selection.
+- **Select and move**: click anything (control points, vehicle spawns, structures, terrain
+  features and their path corners) in the view or the lists on the left, then drag it across the
+  ground. Its properties are on the right.
+- **Add**: the buttons at the bottom left add vehicles, structures and terrain features at the
+  middle of the view. Ctrl-click adds a corner to the selected ridge / trench / road.
+- **Delete** / Backspace removes the selection; Ctrl+Z / Ctrl+Shift+Z undo and redo; Ctrl+S saves.
+  The game needs exactly five control points (two of them bases), so those can be moved but not
+  deleted.
+
+## Map building blocks
+
+- **Terrain**: seeded noise hills (height, size, detail), a rise at the edge, and `symmetry`
+  (`point` or `mirror_x`) so both teams get the same ground.
+- **Features**: `ridge` (raised along a path: splits lanes, blocks sightlines), `trench` (sunken
+  path: covered routes), `plateau` (raised or sunk level area), `road` (levelled track for
+  vehicles).
+- **Structures**: `tower`, `bunker`, `wall`, `sandbags`, `ruin` (broken walls with gaps,
+  generated from `seed`), `rocks` (a boulder cluster: radius `w`, size `h`, count `d`).
+- Control points, vehicle spawns, scattered crates and the test range (a flat empty circle the
+  automated tests use; keep it clear).
+
+## Checking a design
+
+- **Exposure overlay**: for every 8 m square, how much of the ground within 60 m can see a person
+  standing there. Red is open killing ground, blue is cover. Aim for covered routes between
+  objectives and a mix of ranges, not one big red field. Takes a fraction of a second.
+- **Save and playtest**: saves, builds the game with the map and plays a 3-minute bot match
+  (`scripts/playtest.sh`), then shows the report and the **deaths** and **traffic** heatmaps.
+  Useful numbers: captures over time (does the front move?), lives ending within 5 s of spawning
+  (spawn safety), time to contact (aim for 15-20 s), kill distances.
+- **Checks** (right panel): vehicles spawning inside blocks or on the edge slope, points too close
+  together.
+
+Design notes behind all this: lanes and loops (several routes between objectives so no single
+chokepoint decides the game), sightline control, separate infantry and vehicle spaces, safe
+spawns and 15-20 s time to contact. See the git history of `highlands.json` for a worked example.
+
+For agents: `--screenshot out.png` saves the window after a few seconds and exits (input is
+ignored and the window doesn't take focus); `--overlay exposure|deaths|traffic` and `--top` set
+the view.

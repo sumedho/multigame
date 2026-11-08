@@ -110,15 +110,31 @@ fn bunker(out: &mut Vec<Block>, x: f32, z: f32, g: f32) {
     out.push(on_ground((x - 4.0, z + 4.0), Vec3::new(2.0, 2.0, 2.0), g, 1));
 }
 
+/// The game map's blocks.
 pub fn blocks() -> Vec<Block> {
-    let m = crate::map::map();
+    build_blocks(crate::map::map(), crate::terrain::grid())
+}
+
+/// Palette indices (the client's colours): structures, then crates, sandbags, rocks, ruins.
+pub const PALETTE_SANDBAGS: u8 = 7;
+pub const PALETTE_ROCK: u8 = 8;
+pub const PALETTE_RUIN: u8 = 9;
+
+/// The blocks for any map and its terrain.
+pub fn build_blocks(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> Vec<Block> {
     let mut out = Vec::new();
     for s in &m.structures {
-        let g = crate::terrain::height(s.x, s.z);
+        let g = grid.height(s.x, s.z);
         match s.kind.as_str() {
             "tower" => tower(&mut out, s.x, s.z, g),
             "bunker" => bunker(&mut out, s.x, s.z, g),
             "wall" => out.push(on_ground((s.x - s.w / 2.0, s.z - s.d / 2.0), Vec3::new(s.w, s.h, s.d), g, 0)),
+            "sandbags" => {
+                let h = if s.h > 0.0 { s.h } else { 1.1 };
+                out.push(on_ground((s.x - s.w / 2.0, s.z - s.d / 2.0), Vec3::new(s.w, h, s.d), g, PALETTE_SANDBAGS));
+            }
+            "ruin" => ruin(&mut out, s, grid),
+            "rocks" => rocks(&mut out, s, grid),
             other => panic!("unknown structure kind {other:?} in the map"),
         }
     }
@@ -139,15 +155,80 @@ pub fn blocks() -> Vec<Block> {
         }
         let half = size / 2.0;
         let corners = [(-half, -half), (half, -half), (-half, half), (half, half)];
-        let ground = corners.iter().map(|(dx, dz)| crate::terrain::height(x + dx, z + dz)).fold(f32::MAX, f32::min);
+        let ground = corners.iter().map(|(dx, dz)| grid.height(x + dx, z + dz)).fold(f32::MAX, f32::min);
         let crate_block = on_ground((x - half, z - half), Vec3::splat(size), ground, 4 + (i % 3) as u8);
         // Keep bases and vehicle spawns clear.
-        if crate::conquest::near_objective(&crate_block.aabb()) {
+        if crate::conquest::near_objective_in(m, grid, &crate_block.aabb()) {
             continue;
         }
         out.push(crate_block);
     }
     out
+}
+
+/// Broken walls round a `w` x `d` footprint (up to `h` tall), with gaps to get in through, and a
+/// couple of pillars inside.
+fn ruin(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::terrain::Grid) {
+    const THICK: f32 = 0.6;
+    const PIECE: f32 = 2.5;
+    let top = if s.h > 0.0 { s.h } else { 3.0 };
+    let (x0, z0, x1, z1) = (s.x - s.w / 2.0, s.z - s.d / 2.0, s.x + s.w / 2.0, s.z + s.d / 2.0);
+    let mut k = s.seed.wrapping_mul(2654435761).wrapping_add(17);
+    let mut next = || {
+        k = k.wrapping_add(0x9E37_79B9);
+        rand01(k)
+    };
+    // Each side in pieces; about a third are missing (doorways and breaches), the rest broken to
+    // different heights.
+    let sides = [(x0, z0, x1, z0), (x0, z1, x1, z1), (x0, z0, x0, z1), (x1, z0, x1, z1)];
+    for (ax, az, bx, bz) in sides {
+        let len = (bx - ax).abs().max((bz - az).abs());
+        let pieces = (len / PIECE).ceil().max(1.0) as usize;
+        for i in 0..pieces {
+            if next() < 0.33 {
+                continue;
+            }
+            let h = top * (0.35 + 0.65 * next());
+            let t0 = i as f32 / pieces as f32;
+            let t1 = (i + 1) as f32 / pieces as f32;
+            let (px, pz) = (ax + (bx - ax) * t0, az + (bz - az) * t0);
+            let (qx, qz) = (ax + (bx - ax) * t1, az + (bz - az) * t1);
+            let (minx, minz) = (px.min(qx) - THICK / 2.0, pz.min(qz) - THICK / 2.0);
+            let size = Vec3::new((qx - px).abs().max(0.0) + THICK, h, (qz - pz).abs().max(0.0) + THICK);
+            let g = grid.height(minx + size.x / 2.0, minz + size.z / 2.0);
+            out.push(on_ground((minx, minz), size, g, PALETTE_RUIN));
+        }
+    }
+    for _ in 0..2 {
+        let (px, pz) = (x0 + 2.0 + next() * (s.w - 4.0).max(0.0), z0 + 2.0 + next() * (s.d - 4.0).max(0.0));
+        let h = top * (0.5 + 0.5 * next());
+        out.push(on_ground((px - 0.5, pz - 0.5), Vec3::new(1.0, h, 1.0), grid.height(px, pz), PALETTE_RUIN));
+    }
+}
+
+/// A cluster of boulders within `w` metres of the centre: `d` of them (default 6), up to `h`
+/// metres big (default 3).
+fn rocks(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::terrain::Grid) {
+    let count = if s.d > 0.0 { s.d as u32 } else { 6 };
+    let big = if s.h > 0.0 { s.h } else { 3.0 };
+    let mut k = s.seed.wrapping_mul(2246822519).wrapping_add(5);
+    let mut next = || {
+        k = k.wrapping_add(0x9E37_79B9);
+        rand01(k)
+    };
+    for _ in 0..count {
+        // Spread over a disc (two uniform numbers, no trig: a square, rejected outside the circle).
+        let (mut dx, mut dz) = (next() * 2.0 - 1.0, next() * 2.0 - 1.0);
+        if dx * dx + dz * dz > 1.0 {
+            dx *= 0.7;
+            dz *= 0.7;
+        }
+        let (x, z) = (s.x + dx * s.w, s.z + dz * s.w);
+        let size = Vec3::new(big * (0.4 + 0.6 * next()), big * (0.3 + 0.5 * next()), big * (0.4 + 0.6 * next()));
+        // Sunk deeper than other blocks, so they look bedded into slopes.
+        let g = grid.height(x, z) - size.y * 0.25;
+        out.push(on_ground((x - size.x / 2.0, z - size.z / 2.0), size, g, PALETTE_ROCK));
+    }
 }
 
 /// Yaw that faces the middle of the arena from `pos`. Yaw 0 faces -Z.

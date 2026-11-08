@@ -6,6 +6,7 @@
 // Bevy systems routinely have "complex" query types and many parameters.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
+pub mod analysis;
 pub mod classes;
 pub mod conquest;
 pub mod level;

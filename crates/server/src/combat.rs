@@ -532,6 +532,8 @@ fn resolve_damage(
                         cause: d.cause,
                         // How far apart they were (0 when there's no attacker, e.g. a crash).
                         distance: attacker_pos.map_or(0.0, |a| (a.distance(victim_at) * 10.0).round() / 10.0),
+                        at: v3(victim_at),
+                        from: attacker_pos.map(v3),
                     });
                 }
                 send_reliable(&mut sender, &server, &Damaged { from: d.from }, NetworkTarget::Single(victim_peer));
@@ -592,6 +594,8 @@ fn respawn_players(
     mut commands: Commands,
 ) {
     let spawnable = crate::conquest::spawnable(&points);
+    // Who's alive where, for spawning out of the enemy's sight.
+    let living: Vec<(Team, Vec3)> = players.iter().filter(|q| q.6.is_alive()).map(|q| (*q.2, q.7.0)).collect();
     for (player, id, team, input, mut class, mut gadget, mut health, mut pos, mut vel, mut look, mut weapon, mut history) in
         &mut players
     {
@@ -604,7 +608,8 @@ fn respawn_players(
         }
         // At the point they picked, if their team holds it; otherwise at their base.
         let seed = id.0.to_bits().wrapping_add(timeline.tick().0 as u64);
-        let spawn = crate::conquest::spawn_position(*team, input.0.spawn_at, &spawnable, seed);
+        let enemies: Vec<Vec3> = living.iter().filter(|(t, _)| t != team).map(|(_, p)| *p).collect();
+        let spawn = crate::conquest::spawn_position(*team, input.0.spawn_at, &spawnable, seed, &enemies);
         commands.entity(player).insert(SpawnShield(SPAWN_SHIELD_TICKS));
         *health = Health::full();
         pos.0 = spawn;

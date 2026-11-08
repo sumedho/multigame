@@ -69,6 +69,14 @@ starts 10 seconds later (180 tickets each by default). You respawn at any point 
 unless enemies are in its ring (then the nearest safe one), with two seconds of spawn protection
 that ends when you fire. No friendly fire.
 
+**The map** (Highlands): bases at the west and east ends, and three objectives in a line down the
+middle, each the same distance from both bases. B, to the north, sits on a raised plateau: open,
+vehicle-friendly high ground. C, in the centre, is a tower ringed by ruins and sandbags, linked to
+B and D by trenches: the infantry fight. D, to the south, is in a sunken quarry full of boulders:
+close quarters. Ridges split each side into north, centre and south lanes, with gaps to switch
+between them, and roads lead from the bases out to the flanks. Edit it with the map editor
+(`cargo run -p editor`, see `crates/editor/README.md`).
+
 **Hover buggy** (four around the map): E near one to drive, or to ride as gunner if someone's
 already driving. Driving: W/S throttle, A/D steer, Shift boost, Space hop, mouse orbits the chase
 camera. Gunners stand on the back deck and shoot. Buggies can be shot to pieces (killing whoever's
@@ -145,5 +153,8 @@ See CLAUDE.md for how these fit together.
      settings, player names everywhere, bot callsigns, Tab scoreboard.
    - ✅ Models: our own low-poly hard-surface vehicles, guns and an animated soldier, made by
      Blender scripts in `art/` (`scripts/build-art.sh`).
+   - ✅ Map editor (egui + 3D view): edit points, vehicles, structures and terrain features
+     (ridges, trenches, plateaus, roads); sightline-exposure overlay; one-click bot playtests with
+     death and traffic heatmaps. Highlands redesigned with it (lanes, loops, safe spawns).
    - Hosting: a public server with a real certificate, and the browser build on the web.
    - Tuning from real play.

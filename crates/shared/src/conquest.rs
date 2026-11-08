@@ -96,21 +96,24 @@ pub const POINT_COUNT: usize = 5;
 pub fn points() -> [PointDef; POINT_COUNT] {
     use std::sync::OnceLock;
     static POINTS: OnceLock<[PointDef; POINT_COUNT]> = OnceLock::new();
-    *POINTS.get_or_init(|| {
-        let defs: Vec<PointDef> = crate::map::map()
-            .points
-            .iter()
-            .map(|p| PointDef {
-                name: p.name,
-                pos: Vec3::new(p.x, crate::terrain::height(p.x, p.z), p.z),
-                radius: p.radius,
-                height: p.height,
-                home: p.home,
-                flag_height: p.flag_height,
-            })
-            .collect();
-        defs.try_into().expect("the map must have exactly 5 control points")
-    })
+    *POINTS.get_or_init(|| points_in(crate::map::map(), crate::terrain::grid()))
+}
+
+/// The control points of any map (on its terrain).
+pub fn points_in(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> [PointDef; POINT_COUNT] {
+    let defs: Vec<PointDef> = m
+        .points
+        .iter()
+        .map(|p| PointDef {
+            name: p.name,
+            pos: Vec3::new(p.x, grid.height(p.x, p.z), p.z),
+            radius: p.radius,
+            height: p.height,
+            home: p.home,
+            flag_height: p.flag_height,
+        })
+        .collect();
+    defs.try_into().expect("the map must have exactly 5 control points")
 }
 
 pub fn home_point(team: Team) -> usize {
@@ -194,6 +197,34 @@ pub fn step_capture(def: &PointDef, state: &mut PointState, present: [u32; 2], d
 /// Somewhere to spawn at a point: one of a ring of spots around its centre that's clear of the
 /// level. `seed` picks which (spread players out).
 pub fn spawn_spot(def: &PointDef, seed: u64) -> Vec3 {
+    spawn_spot_safe(def, seed, &[])
+}
+
+/// A spawn spot at a point, as safe as possible from `enemies` (their feet positions): out of
+/// sight of any within 90 m, and otherwise as far from them as it can be. Ties go by `seed`.
+pub fn spawn_spot_safe(def: &PointDef, seed: u64, enemies: &[Vec3]) -> Vec3 {
+    let danger = |p: Vec3| -> f32 {
+        let body = p + Vec3::Y * 1.1;
+        enemies
+            .iter()
+            .filter(|e| e.distance(p) < 90.0)
+            .map(|e| {
+                let seen = crate::weapon::level_hit(*e + Vec3::Y * crate::movement::EYE_HEIGHT, body).is_none();
+                // Being seen dominates; nearer is worse either way.
+                (if seen { 100.0 } else { 0.0 }) + 10.0 * (1.0 - e.distance(p) / 90.0)
+            })
+            .sum()
+    };
+    let candidates = spawn_spots(def, seed);
+    candidates
+        .iter()
+        .copied()
+        .min_by(|a, b| danger(*a).total_cmp(&danger(*b)))
+        .unwrap_or(def.pos + Vec3::Y * 0.01)
+}
+
+/// The usable spawn spots at a point, starting at one picked by `seed`.
+fn spawn_spots(def: &PointDef, seed: u64) -> Vec<Vec3> {
     const SPOTS: usize = 12;
     // Bases are big and safe: spread out around them, clear of the flag. Elsewhere, spawn inside
     // the zone (holding it).
@@ -205,19 +236,23 @@ pub fn spawn_spot(def: &PointDef, seed: u64) -> Vec3 {
             let p = def.pos + Vec3::new(angle.cos(), 0.0, angle.sin()) * ring;
             p.with_y(crate::terrain::height_at(p))
         })
-        .find(|p| !collides_with_level(*p))
-        .unwrap_or(def.pos + Vec3::Y * 0.01)
+        .filter(|p| !collides_with_level(*p))
+        .collect()
 }
 
 /// Whether a block would sit on or crowd a control point or vehicle spawn (the level generator
 /// keeps these clear).
 pub fn near_objective(aabb: &Aabb) -> bool {
+    near_objective_in(crate::map::map(), crate::terrain::grid(), aabb)
+}
+
+pub fn near_objective_in(m: &crate::map::MapDef, grid: &crate::terrain::Grid, aabb: &Aabb) -> bool {
     let near = |p: Vec3, r: f32| {
         let closest = p.clamp(aabb.min, aabb.max);
         (closest - p).with_y(0.0).length() < r
     };
-    points().iter().any(|d| d.home.is_some() && near(d.pos, d.radius + 2.0))
-        || crate::vehicle::vehicle_spawns().iter().any(|(kind, p, _)| near(*p, kind.half().max_element() + 2.0))
+    points_in(m, grid).iter().any(|d| d.home.is_some() && near(d.pos, d.radius + 2.0))
+        || crate::vehicle::vehicle_spawns_in(m, grid).iter().any(|(kind, p, _)| near(*p, kind.half().max_element() + 2.0))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -363,6 +398,18 @@ mod tests {
             for seed in 0..12 {
                 assert!(!collides_with_level(spawn_spot(&def, seed)), "{} {seed}", def.name);
             }
+        }
+    }
+
+    #[test]
+    fn spawns_avoid_the_enemy() {
+        let b = points()[1];
+        let enemy = b.pos + Vec3::new(35.0, 0.0, 0.0);
+        let enemy = enemy.with_y(crate::terrain::height_at(enemy));
+        for seed in 0..12 {
+            let spot = spawn_spot_safe(&b, seed, &[enemy]);
+            // On the far side of the point from them.
+            assert!(spot.x < b.pos.x, "seed {seed}: spawned at {spot}, enemy at {enemy}");
         }
     }
 }

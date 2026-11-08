@@ -42,6 +42,12 @@ jq -s '[.[] | select(.type=="player_respawned" or .type=="player_killed")]
   | group_by(if .type=="player_killed" then .victim else .peer end)
   | map(. as $ev | [range(0; length-1) as $i | select($ev[$i].type=="player_respawned" and $ev[$i+1].type=="player_killed") | ($ev[$i+1].tick - $ev[$i].tick)/64])
   | flatten | sort | {n: length, median: (.[length/2|floor] // 0 | floor), "died within 5 s": (map(select(. < 5)) | length)}' $E -c
+echo "-- time to contact (s from spawning to first being shot at or shooting someone)"
+jq -s '[.[] | select(.type=="player_respawned" or .type=="player_hit")] as $ev
+  | [$ev[] | select(.type=="player_respawned")] as $spawns
+  | [$spawns[] as $s | ([$ev[] | select(.type=="player_hit" and .tick > $s.tick and (.victim==$s.peer or .attacker==$s.peer))][0].tick) as $t
+     | select($t != null) | (($t - $s.tick) / 64)] | sort
+  | if length == 0 then "none" else {n: length, median: (.[length/2|floor] | . * 10 | floor / 10), p75: (.[length*3/4|floor] | . * 10 | floor / 10)} end' $E -c
 echo "-- tick rate"
 jq -s '{rate: ((.[-1].tick - .[0].tick) / ((.[-1].t - .[0].t) | if . == 0 then 1 else . end) | floor)}' $D/samples.jsonl -c
 echo "-- errors: $(cat $D/*.log | grep -E 'ERROR|panicked' | grep -vc server_late_input_mismatch) (plus $(cat $D/*.log | grep -c server_late_input_mismatch) late inputs)"

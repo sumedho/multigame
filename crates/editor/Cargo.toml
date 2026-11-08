@@ -1,0 +1,24 @@
+[package]
+name = "editor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+shared.workspace = true
+bevy = { workspace = true, features = [
+  "default_app",
+  "std",
+  "bevy_winit",
+  "default_font",
+  "3d_bevy_render",
+  "tonemapping_luts",
+  "bevy_gizmos",
+  "bevy_gizmos_render",
+  "multi_threaded",
+  "x11",
+  "wayland",
+] }
+bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "default_fonts", "manage_clipboard"] }
+# preserve_order: save the map with its keys in the same order as the struct.
+serde_json = { version = "1", features = ["preserve_order"] }
+clap = { version = "4", features = ["derive"] }
