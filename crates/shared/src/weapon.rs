@@ -32,6 +32,9 @@ pub enum WeaponKind {
     Marksman,
     /// Engineer's second weapon: a rocket you steer with your aim while you hold the trigger.
     Launcher,
+    /// Recon's second weapon: a submachine gun for close quarters. Very fast, but its rounds lose
+    /// their punch with distance and fizzle out at about 40 m.
+    Smg,
 }
 
 pub struct WeaponSpec {
@@ -52,10 +55,13 @@ impl WeaponKind {
             WeaponKind::Rifle => WeaponSpec { name: "Plasma rifle", fire_interval: 7, magazine: 30, spare: 4, reload_ticks: 112, shot: ShotKind::Rifle },
             // ~10.7 shots/s, 1.5s reload. 10 body hits (~0.85s) to kill, but less reach.
             WeaponKind::Carbine => WeaponSpec { name: "Carbine", fire_interval: 6, magazine: 24, spare: 4, reload_ticks: 96, shot: ShotKind::Carbine },
-            // ~1.6 shots/s, 2.3s reload. A fifth spare magazine: a sniper running dry is no fun.
-            WeaponKind::Marksman => WeaponSpec { name: "Marksman rifle", fire_interval: 40, magazine: 6, spare: 5, reload_ticks: 150, shot: ShotKind::Marksman },
+            // 2 shots/s, 2.3s reload: three body hits in 1 s. A fifth spare magazine: a sniper
+            // running dry is no fun.
+            WeaponKind::Marksman => WeaponSpec { name: "Marksman rifle", fire_interval: 32, magazine: 6, spare: 5, reload_ticks: 150, shot: ShotKind::Marksman },
             // One rocket loaded, three spare; 2.7s to reload.
             WeaponKind::Launcher => WeaponSpec { name: "Guided launcher", fire_interval: 64, magazine: 1, spare: 3, reload_ticks: 172, shot: ShotKind::Rocket },
+            // 16 shots/s, 1.5s reload; a magazine lasts 2 s. See `ShotKind::Smg` for its range.
+            WeaponKind::Smg => WeaponSpec { name: "SMG", fire_interval: 4, magazine: 32, spare: 4, reload_ticks: 96, shot: ShotKind::Smg },
         }
     }
 }
@@ -75,6 +81,8 @@ pub enum ShotKind {
     Rocket,
     /// The Wasp's rapid-fire gun.
     Pulse,
+    /// The recon's SMG.
+    Smg,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +102,26 @@ pub struct ShotSpec {
     pub push: f32,
     /// Blast damage to destructible blocks at the centre (they have `level::TOUGHNESS`).
     pub wreck: u16,
+    /// Damage falloff with distance flown: full damage up to `.0` metres, falling evenly to
+    /// `.2` of it at `.1` metres and beyond. `(0, 0, 1)` for none. See [`ShotSpec::damage_at`].
+    pub falloff: (f32, f32, f32),
+}
+
+impl ShotSpec {
+    /// `damage` (one of this shot's damages) after flying `distance` metres.
+    pub fn damage_at(&self, damage: u16, distance: f32) -> u16 {
+        let (full, end, least) = self.falloff;
+        if end <= full || distance <= full {
+            return damage;
+        }
+        let k = ((distance - full) / (end - full)).min(1.0);
+        ((damage as f32 * (1.0 - k * (1.0 - least))).round() as u16).max(1)
+    }
+
+    /// How far a shot of this kind flies before it's gone (ignoring drop).
+    pub fn reach(&self) -> f32 {
+        self.speed * self.lifetime_ticks as f32 * DT
+    }
 }
 
 impl ShotKind {
@@ -109,6 +137,7 @@ impl ShotKind {
             splash_damage: 0,
             push: 0.0,
             wreck: 0,
+            falloff: (0.0, 0.0, 1.0),
         };
         match self {
             ShotKind::Rifle => bullet(PROJECTILE_SPEED, BODY_DAMAGE, HEAD_DAMAGE, BODY_DAMAGE),
@@ -127,6 +156,7 @@ impl ShotKind {
                 push: 14.0,
                 // Knocks a hole a piece or two wide in a wall.
                 wreck: 130,
+                falloff: (0.0, 0.0, 1.0),
             },
             ShotKind::Autocannon => ShotSpec {
                 speed: 220.0,
@@ -142,6 +172,7 @@ impl ShotKind {
                 push: 1.5,
                 // Chews through cover, slowly.
                 wreck: 6,
+                falloff: (0.0, 0.0, 1.0),
             },
             // Fast and hard-hitting at close range: eight body hits kill, and it chews up light
             // vehicles (a buggy in about 18 hits). Explosive rounds: a small splash, so near
@@ -155,6 +186,9 @@ impl ShotKind {
                 wreck: 4,
                 ..bullet(210.0, 13, 28, 22)
             },
+            // Close quarters only: 12 hits kill up close (0.7 s, faster than the rifle), but past
+            // 12 m it fades to a third of that by 32 m (so 25+ hits), and it's gone at ~40 m.
+            ShotKind::Smg => ShotSpec { lifetime_ticks: 20, falloff: (12.0, 32.0, 0.35), ..bullet(130.0, 9, 20, 4) },
             // Slow enough to steer (and to dodge); a buggy in one, the gunship in two, the tank
             // in four.
             ShotKind::Rocket => ShotSpec {
@@ -168,6 +202,7 @@ impl ShotKind {
                 splash_damage: 90,
                 push: 10.0,
                 wreck: 120,
+                falloff: (0.0, 0.0, 1.0),
             },
         }
     }
@@ -495,6 +530,23 @@ mod tests {
         let body = player_hit(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -20.0), feet).unwrap();
         assert!(!body.1);
         assert!(player_hit(Vec3::new(0.0, 2.5, 0.0), Vec3::new(0.0, 2.5, -20.0), feet).is_none());
+    }
+
+    #[test]
+    fn the_smg_is_only_deadly_up_close() {
+        let smg = ShotKind::Smg.spec();
+        let rifle = ShotKind::Rifle.spec();
+        let hits_to_kill = |s: &ShotSpec, d: f32| MAX_HEALTH.div_ceil(s.damage_at(s.body_damage, d));
+        let secs_to_kill = |w: WeaponKind, d: f32| {
+            let s = w.spec();
+            (hits_to_kill(&s.shot.spec(), d) - 1) as f32 * s.fire_interval as f32 * DT
+        };
+        // Up close it out-kills the rifle; at 30 m it's far worse, and past ~40 m it can't reach.
+        assert!(secs_to_kill(WeaponKind::Smg, 8.0) < secs_to_kill(WeaponKind::Rifle, 8.0));
+        assert!(secs_to_kill(WeaponKind::Smg, 30.0) > secs_to_kill(WeaponKind::Rifle, 30.0) * 1.3);
+        assert!((35.0..45.0).contains(&smg.reach()), "{}", smg.reach());
+        // Others don't fall off.
+        assert_eq!(rifle.damage_at(rifle.body_damage, 80.0), rifle.body_damage);
     }
 
     #[test]

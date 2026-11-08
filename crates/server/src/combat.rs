@@ -444,6 +444,9 @@ fn step_projectiles(
                         (_, KillCause::Headshot) => spec.head_damage,
                         _ => spec.body_damage,
                     };
+                    // Weaker the further it's flown (the SMG).
+                    let flown = (spec.lifetime_ticks - p.ticks_left) as f32 + t;
+                    let amount = spec.damage_at(amount, spec.speed * shared::movement::DT * flown);
                     let cause = shot_cause(p.kind, cause == KillCause::Headshot);
                     damage.0.push(Damage { attacker: p.shooter, target, amount, cause, from: a });
                     direct = Some(match target {

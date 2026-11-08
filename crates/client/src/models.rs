@@ -25,6 +25,7 @@ impl Plugin for ModelsPlugin {
         embedded_asset!(app, "models/carbine.glb");
         embedded_asset!(app, "models/marksman.glb");
         embedded_asset!(app, "models/launcher.glb");
+        embedded_asset!(app, "models/smg.glb");
         embedded_asset!(app, "models/soldier.glb");
         app.init_resource::<TintMaterials>()
             .add_systems(PreStartup, load_models)
@@ -43,6 +44,7 @@ pub struct Models {
     carbine: Handle<WorldAsset>,
     marksman: Handle<WorldAsset>,
     launcher: Handle<WorldAsset>,
+    smg: Handle<WorldAsset>,
     pub soldier: Handle<WorldAsset>,
     /// The soldier's file as a whole, for its animations.
     pub soldier_gltf: Handle<Gltf>,
@@ -68,6 +70,7 @@ impl Models {
                 WeaponKind::Carbine => &self.carbine,
                 WeaponKind::Marksman => &self.marksman,
                 WeaponKind::Launcher => &self.launcher,
+                WeaponKind::Smg => &self.smg,
             }
             .clone(),
         )
@@ -81,6 +84,7 @@ pub fn muzzle(kind: WeaponKind) -> Vec3 {
         WeaponKind::Carbine => Vec3::new(0.0, 0.0, -0.44),
         WeaponKind::Marksman => Vec3::new(0.0, 0.01, -0.84),
         WeaponKind::Launcher => Vec3::new(0.0, 0.06, -0.645),
+        WeaponKind::Smg => Vec3::new(0.0, 0.0, -0.36),
     }
 }
 
@@ -92,6 +96,7 @@ pub fn sight_eye(kind: WeaponKind) -> Vec3 {
         WeaponKind::Carbine => Vec3::new(0.0, 0.085, 0.22),
         WeaponKind::Marksman => Vec3::new(0.0, 0.105, 0.17),
         WeaponKind::Launcher => Vec3::new(0.0, 0.175, 0.12),
+        WeaponKind::Smg => Vec3::new(0.0, 0.08, 0.2),
     }
 }
 
@@ -102,6 +107,7 @@ pub fn aim_fov(kind: WeaponKind) -> f32 {
         WeaponKind::Carbine => 60.0,
         WeaponKind::Marksman => 25.0,
         WeaponKind::Launcher => 40.0,
+        WeaponKind::Smg => 64.0,
     }
 }
 
@@ -126,6 +132,7 @@ fn load_models(assets: Res<AssetServer>, mut commands: Commands) {
         carbine: scene("carbine"),
         marksman: scene("marksman"),
         launcher: scene("launcher"),
+        smg: scene("smg"),
         soldier: scene("soldier"),
         soldier_gltf: assets.load(path("soldier")),
     });
@@ -260,6 +267,7 @@ mod tests {
             (WeaponKind::Carbine, &include_bytes!("models/carbine.glb")[..]),
             (WeaponKind::Marksman, &include_bytes!("models/marksman.glb")[..]),
             (WeaponKind::Launcher, &include_bytes!("models/launcher.glb")[..]),
+            (WeaponKind::Smg, &include_bytes!("models/smg.glb")[..]),
         ] {
             let json = gltf_json(glb);
             let node = json["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "Muzzle").expect("no Muzzle node");

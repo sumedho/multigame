@@ -1688,3 +1688,26 @@ fn pings_off_the_map_are_dropped() {
     sim.step(1);
     assert_eq!(pinged(&sim), 1);
 }
+
+#[test]
+fn the_recon_smg_shreds_up_close_but_fades_with_range() {
+    // Fire one magazine at a target `d` metres away; how much damage did it do?
+    let burst = |d: f32| {
+        let mut sim = Sim::new();
+        let recon = sim.spawn_player_on(Team::Cobalt, OPEN_());
+        sim.set_class(recon, Class::Recon);
+        let target = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -d));
+        sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
+        sim.hold(recon, PlayerInput { slot: 2, ..default() }, shared::weapon::SWITCH_TICKS as u32 + 2);
+        assert_eq!(sim.get::<Weapon>(recon).kind, shared::weapon::WeaponKind::Smg);
+        // Six rounds, aimed at the chest.
+        let interval = shared::weapon::WeaponKind::Smg.spec().fire_interval as u32;
+        shoot_at(&mut sim, recon, |s| s.pos(target) + Vec3::Y * 1.0, interval * 6 - 1);
+        sim.step(30);
+        MAX_HEALTH - sim.health(target).hp
+    };
+    let (close, mid, far) = (burst(8.0), burst(30.0), burst(50.0));
+    assert_eq!(close, 6 * 9, "full damage up close");
+    assert!(mid < close / 2, "much weaker at 30 m: {mid} vs {close}");
+    assert_eq!(far, 0, "out of reach at 50 m");
+}

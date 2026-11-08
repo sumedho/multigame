@@ -90,4 +90,27 @@ def launcher():
     return obj
 
 
-BUILDERS = {"rifle": rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher}
+def smg():
+    """The recon's submachine gun: stubby, with a vented barrel shroud, a long energy cell, a
+    foregrip and a wire stock. Iron sights, sight line y = 0.08."""
+    p = Part("Smg")
+    _common(p, 0.16, 0.1, height=0.095, width=0.07)
+    p.box((0, -0.005, -0.23), (0.062, 0.07, 0.14), "Trim", chamfer=0.01)  # barrel shroud
+    for z in (-0.19, -0.23, -0.27):
+        p.mirror_x(lambda s, z=z: p.box((s * 0.0315, 0.0, z), (0.002, 0.03, 0.018), "Glow"))  # vents
+    p.cylinder((0, 0.0, -0.3), (0, 0.0, -0.36), 0.015, "Dark", sides=8)
+    p.box((0, -0.085, -0.2), (0.032, 0.09, 0.032), "Rubber")  # foregrip
+    p.box((0, -0.19, -0.08), (0.045, 0.07, 0.055), "Glow")  # long energy cell
+    # Wire stock: two rails and a butt plate.
+    p.mirror_x(lambda s: p.box((s * 0.022, 0.0, 0.17), (0.008, 0.012, 0.16), "Dark"))
+    p.box((0, -0.02, 0.25), (0.05, 0.09, 0.012), "Rubber")
+    # Iron sights: rear aperture ears, front post with a glowing tip.
+    p.mirror_x(lambda s: p.box((s * 0.008, 0.075, 0.02), (0.005, 0.018, 0.012), "Dark"))
+    p.box((0, 0.05, -0.2), (0.012, 0.042, 0.012), "Dark")  # front post, down onto the shroud
+    p.box((0, 0.076, -0.2), (0.003, 0.009, 0.004), "Glow")
+    obj = p.to_object()
+    empty("Muzzle", (0, 0.0, -0.36), parent=obj)
+    return obj
+
+
+BUILDERS = {"rifle": rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher, "smg": smg}

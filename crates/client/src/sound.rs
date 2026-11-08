@@ -47,6 +47,7 @@ impl Plugin for SoundPlugin {
 pub enum Sfx {
     Rifle,
     Carbine,
+    Smg,
     Marksman,
     Autocannon,
     Cannon,
@@ -82,9 +83,10 @@ pub enum Sfx {
 }
 
 impl Sfx {
-    const ALL: [Sfx; 27] = [
+    const ALL: [Sfx; 28] = [
         Sfx::Rifle,
         Sfx::Carbine,
+        Sfx::Smg,
         Sfx::Marksman,
         Sfx::Autocannon,
         Sfx::Cannon,
@@ -116,6 +118,7 @@ impl Sfx {
         match kind {
             ShotKind::Rifle => Sfx::Rifle,
             ShotKind::Carbine => Sfx::Carbine,
+            ShotKind::Smg => Sfx::Smg,
             ShotKind::Marksman => Sfx::Marksman,
             ShotKind::Autocannon => Sfx::Autocannon,
             ShotKind::Shell => Sfx::Cannon,
@@ -132,7 +135,7 @@ impl Sfx {
             Sfx::Explosion | Sfx::Cannon => 30.0,
             Sfx::Crumble => 22.0,
             Sfx::Marksman | Sfx::Autocannon | Sfx::Rocket => 18.0,
-            Sfx::Rifle | Sfx::Carbine => 10.0,
+            Sfx::Rifle | Sfx::Carbine | Sfx::Smg => 10.0,
             Sfx::GunshipEngine => 14.0,
             Sfx::TankEngine | Sfx::HoverEngine | Sfx::BikeEngine => 8.0,
             Sfx::Pulse => 12.0,
@@ -143,7 +146,7 @@ impl Sfx {
     /// Gunfire from other players is the most common sound; it's dropped first when too many
     /// sounds are playing.
     fn droppable(self) -> bool {
-        matches!(self, Sfx::Rifle | Sfx::Carbine | Sfx::Autocannon | Sfx::Pulse)
+        matches!(self, Sfx::Rifle | Sfx::Carbine | Sfx::Smg | Sfx::Autocannon | Sfx::Pulse)
     }
 }
 
@@ -479,7 +482,7 @@ fn peak(sfx: Sfx) -> f32 {
         Sfx::Hit | Sfx::Click => 0.35,
         Sfx::Kill => 0.45,
         Sfx::HoverEngine | Sfx::TankEngine | Sfx::GunshipEngine | Sfx::BikeEngine | Sfx::Jetpack => 0.5,
-        Sfx::Pulse => 0.5,
+        Sfx::Pulse | Sfx::Smg => 0.5,
         _ => 0.7,
     }
 }
@@ -490,6 +493,8 @@ fn make(sfx: Sfx) -> Vec<f32> {
         // Plasma guns: a falling zap with a burst of noise at the start.
         Sfx::Rifle => s.zap(0.16, 1500.0, 260.0, 0.5),
         Sfx::Carbine => s.zap(0.12, 1900.0, 420.0, 0.4),
+        // Sixteen a second, so short and not shrill: a quick, low, papery snap.
+        Sfx::Smg => s.zap(0.055, 1400.0, 480.0, 0.6),
         Sfx::Marksman => {
             let mut a = s.zap(0.45, 2600.0, 140.0, 0.8);
             mix(&mut a, &s.boom(0.5, 110.0, 50.0, 1800.0, 300.0, 0.0), 0.6);

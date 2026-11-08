@@ -97,6 +97,8 @@ fn bolt_size(kind: ShotKind) -> (f32, f32) {
     match kind {
         ShotKind::Rifle => (1.0, 1.0),
         ShotKind::Carbine => (0.75, 0.7),
+        // Short little darts: lots of them, not much each.
+        ShotKind::Smg => (0.6, 0.55),
         ShotKind::Marksman => (0.8, 2.5),
         // A big glowing slug you can follow across the map (with a smoke trail).
         ShotKind::Shell => (7.0, 1.6),
@@ -234,6 +236,7 @@ fn spawn_local_tracers(
             ShotKind::Rifle => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Rifle)),
             ShotKind::Carbine => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Carbine)),
             ShotKind::Marksman => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Marksman)),
+            ShotKind::Smg => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Smg)),
             ShotKind::Rocket | ShotKind::Pulse => Vec3::ZERO,
         };
         spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, me, true, shot.kind);

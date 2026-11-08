@@ -347,7 +347,9 @@ fn test_launcher(
     let base = *base.get_or_insert(local_look.0.yaw);
     let t = *ticks as f32 / 64.0;
     local_look.0 = Look { yaw: base + 0.45 * (t * 1.1).sin(), pitch: 0.03 };
-    action.0 = PlayerInput { slot: 2, fire: true, look: local_look.0, ..default() };
+    // (Keeping the class and spawn choices, so `--class` still applies.)
+    let PlayerInput { class_choice, spawn_at, .. } = action.0;
+    action.0 = PlayerInput { slot: 2, fire: true, look: local_look.0, class_choice, spawn_at, ..default() };
 }
 
 /// `--script pinger`: a "here" ping every two seconds, for testing that pings get through.

@@ -92,6 +92,12 @@ fn role_for(index: u32, period: u32) -> Role {
     ROLES[((index / 2) + period) as usize % ROLES.len()]
 }
 
+/// A bot's class: a mix across each team (halving the index, as for roles; without that, one team
+/// got only assault and medics and the other only engineers and recon).
+fn class_for(index: u32) -> Class {
+    Class::ALL[(index / 2) as usize % Class::ALL.len()]
+}
+
 #[derive(Component)]
 pub struct Bot {
     /// Whether it's fighting someone right now (for the dev API).
@@ -474,7 +480,7 @@ fn bot_think(
         input.detonate = alive && bot.ticks.is_multiple_of(2) && should_detonate(me, pos.0, *team, &world);
 
         // A mix of classes across the bots.
-        input.class_choice = Class::ALL[bot.index as usize % 4].choice();
+        input.class_choice = class_for(bot.index).choice();
         // Respawn near the objective: the nearest point we can spawn at.
         input.spawn_at = (0..POINT_COUNT)
             .filter(|&i| world.owner[i] == Some(*team) && (!world.attacked[i] || points()[i].home.is_some()))
@@ -1108,7 +1114,12 @@ fn on_foot(
         .and_then(|v| world.vehicles.iter().find(|i| i.entity == v))
         .filter(|_| loadout.secondary(weapon).is_some_and(|l| !l.is_dry()))
         .map(|v| v.pos);
-    input.slot = if rocket_at.is_some() { 2 } else { 1 };
+    // Recon: the SMG for anyone close, the marksman rifle further out (switching takes a moment, so
+    // with a gap between the two).
+    let smg = class == Class::Recon && loadout.secondary(weapon).is_some_and(|l| !l.is_dry());
+    let close = enemy.as_ref().map(|e| e.dist);
+    let smg_range = close.is_some_and(|d| d < 20.0 || (d < 26.0 && loadout.secondary_active));
+    input.slot = if rocket_at.is_some() || (smg && smg_range) { 2 } else { 1 };
     if enemy.is_none() {
         bot.target_rocket = false;
     }
@@ -1433,6 +1444,17 @@ mod tests {
             let team: Vec<Role> = (0..8).step_by(2).map(|i| role_for(i, period)).collect();
             assert_eq!(team.iter().filter(|r| **r == Role::Assault).count(), 2, "{team:?}");
             assert!(team.contains(&Role::Flank) && team.contains(&Role::Defend), "{team:?}");
+        }
+    }
+
+    #[test]
+    fn each_team_gets_every_class() {
+        // Teams alternate by index: evens on one side, odds on the other.
+        for first in [0, 1] {
+            let team: Vec<Class> = (first..first + 8).step_by(2).map(class_for).collect();
+            for class in Class::ALL {
+                assert!(team.contains(&class), "{class:?} missing from {team:?}");
+            }
         }
     }
 

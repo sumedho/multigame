@@ -270,7 +270,7 @@ fn blurb(class: Class) -> &'static str {
         Class::Assault => "Plasma rifle. G throws a grenade (2).",
         Class::Engineer => "Carbine, and a guided launcher (2): hold the trigger to steer the rocket. G repairs (and reloads) a vehicle you're next to, otherwise sticks a demolition charge (3) on whatever you're looking at; F sets them off. Charges blow holes in walls and bridges, and go off under enemy vehicles.",
         Class::Medic => "Carbine. Hold G to heal and hand ammo to the nearest teammate who needs it, or heal yourself.",
-        Class::Recon => "Marksman rifle (right mouse to zoom). Hold G for the jetpack.",
+        Class::Recon => "Marksman rifle (right mouse to zoom), and an SMG (2) for close quarters: deadly up close, weak past 15 m. Hold G for the jetpack.",
     }
 }
 

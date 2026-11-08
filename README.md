@@ -51,7 +51,7 @@ respawn, Esc to release the mouse.
 | Assault  | Plasma rifle   | Grenades (2)                                                     |
 | Engineer | Carbine + guided launcher (2) | Hold by a vehicle to repair it and load shells; otherwise stick a demolition charge (3) on what you're looking at (a wall, a bridge, a vehicle, the ground). F sets them off; on the ground or a wall they also go off under enemy vehicles |
 | Medic    | Carbine        | Hold to heal and hand ammo to the nearest teammate who needs it (or heal yourself, slowly) |
-| Recon    | Marksman rifle | Jetpack (hold G); right mouse zooms; one-shot headshots          |
+| Recon    | Marksman rifle + SMG (2) | Jetpack (hold G); right mouse zooms; one-shot headshots; the SMG is for close quarters only |
 
 **Guided launcher** (engineer, press 2): fires a slow rocket that follows your crosshair for as
 long as you hold the trigger; let go and it flies straight on. One rocket wrecks a buggy, two the
