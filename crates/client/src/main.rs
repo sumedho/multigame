@@ -29,6 +29,7 @@ mod sound;
 #[cfg(all(debug_assertions, not(target_family = "wasm")))]
 mod testing;
 mod vehicles;
+mod supplies;
 mod world;
 
 use bevy::prelude::*;
@@ -167,6 +168,7 @@ fn main() {
             hud::HudPlugin,
             vehicles::VehicleViewPlugin,
             conquest::ConquestViewPlugin,
+            supplies::SuppliesViewPlugin,
             sound::SoundPlugin,
             menu::MenuPlugin,
         ));

@@ -16,7 +16,7 @@ the game's own code (`shared::terrain::Grid::build`, `shared::level::build_block
 - **Select and move**: click anything (control points, vehicle spawns, structures, terrain
   features and their path corners) in the view or the lists on the left, then drag it across the
   ground. Its properties are on the right.
-- **Add**: the buttons at the bottom left add vehicles, structures and terrain features at the
+- **Add**: the buttons at the bottom left add vehicles, structures, supplies and terrain features at the
   middle of the view. Ctrl-click adds a corner to the selected ridge / trench / road.
 - **Delete** / Backspace removes the selection; Ctrl+Z / Ctrl+Shift+Z undo and redo; Ctrl+S saves.
   The game needs exactly five control points (two of them bases), so those can be moved but not
@@ -28,12 +28,24 @@ the game's own code (`shared::terrain::Grid::build`, `shared::level::build_block
   (`point` or `mirror_x`) so both teams get the same ground.
 - **Features**: `ridge` (raised along a path: splits lanes, blocks sightlines), `trench` (sunken
   path: covered routes), `plateau` (raised or sunk level area), `road` (levelled track for
-  vehicles).
-- **Structures**: `house` (two storeys, `w` x `d`: doorways, windows you can shoot through, stairs
+  vehicles), `river` (water too deep to wade along a path, with shallow `fords`), `lake` (a pond).
+  Deep water funnels infantry to bridges and fords: swimmers are slow, can't shoot, and drown
+  after 6 s. Hover vehicles skim over it.
+- **Sea**: the terrain's `sea level` floods everything below it; a negative `edge rise` sinks the
+  map's edge into it, making an island.
+- **Destruction**: in the game, walls, house walls, compounds, crates, sandbags, ruins and bridges
+  can be blown apart (towers, bunkers, rocks and house floors can't), so a bridge is also a
+  crossing that can be cut.
+- **Structures**: `bridge` (a deck over water, `w` x `d`, spanning the longer side, with railings
+  and steps down at a lower end), `house` (two storeys, `w` x `d`: doorways, windows you can shoot through, stairs
   up to the first floor and the roof), `compound` (a wall round a `w` x `d` yard: a gate in each
   side, firing slots, a collapsed stretch or two to vault), `tower`, `bunker`, `wall`,
   `sandbags`, `ruin` (broken walls with gaps), `rocks` (a boulder cluster: radius `w`, size `h`,
   count `d`). `seed` varies the generated ones.
+- **Supplies**: `ammo` crates and vehicle `pad`s serve the team holding the nearest control point;
+  `medkit` and `big_medkit` health packs are for anyone. `h` lifts one onto an upper floor (3.2
+  for a house's first floor, 6.4 for its roof): it rests on whatever floor is below that. The
+  warnings list flags any buried in a block. Bots only use supplies on the ground.
 - Control points, vehicle spawns, scattered crates and the test range (a flat empty circle the
   automated tests use; keep it clear).
 

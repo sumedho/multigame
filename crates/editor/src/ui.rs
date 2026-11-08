@@ -6,7 +6,7 @@ use crate::state::{Built, Editor, Selection, feature_path, feature_path_mut, war
 use bevy::prelude::*;
 use bevy_egui::egui::{self, LayerId, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass};
-use shared::map::{Feature, StructureJson, VehicleJson};
+use shared::map::{Feature, StructureJson, SupplyJson, SupplyKind, VehicleJson};
 use shared::vehicle::Vehicle;
 
 pub struct UiPlugin;
@@ -112,8 +112,19 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
             c |= ui.add(egui::Slider::new(&mut t.amplitude, 0.0..=40.0).text("hill height")).changed();
             c |= ui.add(egui::Slider::new(&mut t.scale, 20.0..=300.0).text("hill size")).changed();
             c |= ui.add(egui::Slider::new(&mut t.octaves, 1..=5).text("detail")).changed();
-            c |= ui.add(egui::Slider::new(&mut t.edge_rise, 0.0..=60.0).text("edge rise")).changed();
+            c |= ui.add(egui::Slider::new(&mut t.edge_rise, -40.0..=60.0).text("edge rise")).changed();
             c |= ui.add(egui::Slider::new(&mut t.edge_width, 5.0..=60.0).text("edge width")).changed();
+            ui.horizontal(|ui| {
+                let mut sea = t.sea_level.is_some();
+                if ui.checkbox(&mut sea, "sea").changed() {
+                    t.sea_level = sea.then_some(-6.0);
+                    c = true;
+                }
+                if let Some(level) = &mut t.sea_level {
+                    c |= ui.add(egui::Slider::new(level, -30.0..=10.0).text("sea level")).changed();
+                }
+            });
+            ui.small("Edge rise below zero sinks the edge: with a sea, an island.");
         });
         egui::CollapsingHeader::new("Crates").show(ui, |ui| {
             c |= ui.add(egui::Slider::new(&mut m.crates.count, 0..=400).text("count")).changed();
@@ -148,6 +159,14 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
         for (i, s) in editor.map.structures.iter().enumerate() {
             if ui.selectable_label(sel == Some(Selection::Structure(i)), format!("{} at ({:.0}, {:.0})", s.kind, s.x, s.z)).clicked() {
                 pick = Some(Selection::Structure(i));
+            }
+        }
+    });
+    egui::CollapsingHeader::new(format!("Supplies ({})", editor.map.supplies.len())).default_open(false).show(ui, |ui| {
+        for (i, s) in editor.map.supplies.iter().enumerate() {
+            let up = if s.h > 0.0 { format!(", {:.1} up", s.h) } else { String::new() };
+            if ui.selectable_label(sel == Some(Selection::Supply(i)), format!("{} at ({:.0}, {:.0}{up})", s.kind.name(), s.x, s.z)).clicked() {
+                pick = Some(Selection::Supply(i));
             }
         }
     });
@@ -196,12 +215,24 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
         }
     });
     ui.horizontal_wrapped(|ui| {
+        for kind in SupplyKind::ALL {
+            if ui.button(kind.name()).clicked() {
+                editor.checkpoint();
+                editor.map.supplies.push(SupplyJson { kind, x, z, h: 0.0 });
+                editor.selection = Some(Selection::Supply(editor.map.supplies.len() - 1));
+                editor.changed();
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
         let path = vec![[x - 20.0, z], [x + 20.0, z]];
         let new = [
             ("ridge", Feature::Ridge { points: path.clone(), width: 16.0, height: 6.0 }),
             ("trench", Feature::Trench { points: path.clone(), width: 6.0, depth: 2.5 }),
             ("road", Feature::Road { points: path, width: 8.0 }),
             ("plateau", Feature::Plateau { x, z, radius: 15.0, height: 5.0 }),
+            ("river", Feature::River { points: vec![[x, z - 40.0], [x, z + 40.0]], width: 12.0, depth: 3.0, fords: vec![] }),
+            ("lake", Feature::Lake { x, z, radius: 10.0, depth: 2.5 }),
         ];
         for (label, f) in new {
             if ui.button(label).clicked() {
@@ -272,6 +303,22 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
                     });
                 }
             }
+            Selection::Supply(i) => {
+                let s = &mut m.supplies[i];
+                egui::ComboBox::from_label("kind").selected_text(s.kind.name()).show_ui(ui, |ui| {
+                    for k in SupplyKind::ALL {
+                        c |= ui.selectable_value(&mut s.kind, k, k.name()).changed();
+                    }
+                });
+                c |= drag(ui, "x", &mut s.x, 0.5);
+                c |= drag(ui, "z", &mut s.z, 0.5);
+                c |= drag(ui, "height (floor)", &mut s.h, 0.1);
+                ui.label(match s.kind {
+                    SupplyKind::Ammo => "Refills ammo and grenades / charges for the team holding the nearest point.",
+                    SupplyKind::Pad => "Rearms and repairs vehicles of the team holding the nearest point.",
+                    _ => "Heals anyone who walks over it hurt; comes back after a while. Set the height to put it on an upper floor.",
+                });
+            }
             Selection::Feature(i) | Selection::FeatureVertex(i, _) => {
                 let f = &mut m.features[i];
                 ui.label(format!("{} #{i}", f.name()));
@@ -285,6 +332,39 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
                         c |= drag(ui, "depth", depth, 0.1);
                     }
                     Feature::Road { width, .. } => c |= drag(ui, "width", width, 0.1),
+                    Feature::River { points, width, depth, fords } => {
+                        c |= drag(ui, "width", width, 0.1);
+                        c |= drag(ui, "depth", depth, 0.1);
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Fords (shallow crossings): {}", fords.len()));
+                            if ui.small_button("add").clicked() {
+                                // Half way along; then drag the numbers to place it.
+                                let mid = points[points.len() / 2];
+                                fords.push(mid);
+                                c = true;
+                            }
+                        });
+                        let mut remove = None;
+                        for (k, f) in fords.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                c |= ui.add(egui::DragValue::new(&mut f[0]).speed(0.5).prefix("x ")).changed();
+                                c |= ui.add(egui::DragValue::new(&mut f[1]).speed(0.5).prefix("z ")).changed();
+                                if ui.small_button("x").clicked() {
+                                    remove = Some(k);
+                                }
+                            });
+                        }
+                        if let Some(k) = remove {
+                            fords.remove(k);
+                            c = true;
+                        }
+                    }
+                    Feature::Lake { x, z, radius, depth } => {
+                        c |= drag(ui, "x", x, 0.5);
+                        c |= drag(ui, "z", z, 0.5);
+                        c |= drag(ui, "radius", radius, 0.2);
+                        c |= drag(ui, "depth", depth, 0.1);
+                    }
                     Feature::Plateau { x, z, radius, height } => {
                         c |= drag(ui, "x", x, 0.5);
                         c |= drag(ui, "z", z, 0.5);

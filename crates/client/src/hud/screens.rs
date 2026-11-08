@@ -1,0 +1,424 @@
+//! The rest of the HUD's panels: connection status (top left), the kill feed (top right), the
+//! death screen (respawn countdown, class and spawn point to pick), the end-of-round banner and
+//! the scoreboard (hold Tab).
+
+use super::style::*;
+use super::{FeedEntry, HudState};
+use crate::player::{LocalPlayer, is_mouse_captured};
+use bevy::prelude::*;
+use bevy::window::{CursorOptions, PrimaryWindow};
+use lightyear::prelude::*;
+use shared::classes::Class;
+use shared::conquest::{ControlPoint, MatchState, POINT_COUNT, PointState, Team, points};
+use shared::protocol::*;
+use shared::weapon::RESPAWN_TICKS;
+
+pub const FEED_LINES: usize = 5;
+const SCOREBOARD_REFRESH_SECS: f32 = 0.25;
+
+#[derive(Component)]
+struct StatusText;
+/// One kill feed line: killer, how, victim.
+#[derive(Component)]
+struct FeedLine(usize);
+#[derive(Component)]
+struct FeedPart(usize, u8);
+#[derive(Component)]
+struct RoundBanner;
+#[derive(Component)]
+struct RoundTitle;
+#[derive(Component)]
+struct RoundSub;
+#[derive(Component)]
+struct DeathScreen;
+#[derive(Component)]
+struct KilledBy;
+#[derive(Component)]
+struct RespawnFill;
+#[derive(Component)]
+struct RespawnText;
+#[derive(Component)]
+struct ClassChip(Class);
+#[derive(Component)]
+struct SpawnChip(usize);
+#[derive(Component)]
+pub struct Scoreboard;
+#[derive(Component)]
+struct ScoreColumn(Team);
+#[derive(Component)]
+struct ScoreHeader(Team);
+
+fn chip_node() -> Node {
+    Node {
+        padding: UiRect::axes(px(9), px(3)),
+        column_gap: px(5),
+        align_items: AlignItems::Center,
+        border: UiRect::all(px(1)),
+        border_radius: BorderRadius::all(px(3)),
+        ..default()
+    }
+}
+
+pub fn spawn(commands: &mut Commands) {
+    commands.spawn((
+        StatusText,
+        Text::new(""),
+        light(14.0),
+        TextColor(MUTED),
+        shadow(),
+        Node { position_type: PositionType::Absolute, top: px(10), left: px(12), ..default() },
+    ));
+
+    // Kill feed.
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            top: px(10),
+            right: px(12),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::End,
+            row_gap: px(3),
+            ..default()
+        })
+        .with_children(|col| {
+            for i in 0..FEED_LINES {
+                col.spawn((
+                    FeedLine(i),
+                    Node {
+                        column_gap: px(8),
+                        align_items: AlignItems::Center,
+                        padding: UiRect::axes(px(8), px(2)),
+                        border: UiRect::right(px(2)),
+                        border_radius: BorderRadius::all(px(3)),
+                        ..default()
+                    },
+                    BackgroundColor(PLATE),
+                    BorderColor::all(Color::NONE),
+                    Visibility::Hidden,
+                ))
+                .with_children(|line| {
+                    line.spawn((FeedPart(i, 0), Text::new(""), bold(15.0), TextColor(TEXT)));
+                    line.spawn((FeedPart(i, 1), Text::new(""), light(13.0), TextColor(MUTED)));
+                    line.spawn((FeedPart(i, 2), Text::new(""), bold(15.0), TextColor(TEXT)));
+                });
+            }
+        });
+
+    // End of round.
+    commands
+        .spawn(Node { position_type: PositionType::Absolute, top: percent(20), width: percent(100), justify_content: JustifyContent::Center, ..default() })
+        .with_children(|row| {
+            row.spawn((
+                RoundBanner,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::axes(px(40), px(14)),
+                    border: UiRect::vertical(px(2)),
+                    border_radius: BorderRadius::all(px(4)),
+                    ..default()
+                },
+                BackgroundColor(PLATE),
+                BorderColor::all(ACCENT),
+                Visibility::Hidden,
+            ))
+            .with_children(|b| {
+                b.spawn((RoundTitle, Text::new(""), bold(52.0), TextColor(TEXT), shadow()));
+                b.spawn((RoundSub, Text::new(""), font(20.0), TextColor(TEXT)));
+            });
+        });
+
+    // Death screen.
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|root| {
+            root.spawn((
+                DeathScreen,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: px(10),
+                    padding: UiRect::axes(px(28), px(18)),
+                    border: UiRect::top(px(3)),
+                    border_radius: BorderRadius::all(px(5)),
+                    min_width: px(440),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.02, 0.04, 0.07, 0.8)),
+                BorderColor::all(DANGER),
+                Visibility::Hidden,
+            ))
+            .with_children(|d| {
+                d.spawn((Text::new("ELIMINATED"), bold(40.0), TextColor(DANGER), shadow()));
+                d.spawn((KilledBy, Text::new(""), font(18.0), TextColor(TEXT)));
+                d.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(4), width: percent(100), ..default() })
+                    .with_children(|r| {
+                        bar(r, percent(100), 5.0, ACCENT, RespawnFill);
+                        r.spawn((RespawnText, Text::new(""), light(14.0), TextColor(MUTED)));
+                    });
+                // Class: Q cycles.
+                d.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, margin: UiRect::top(px(4)), ..default() }).with_children(|r| {
+                    r.spawn((Text::new("CLASS"), bold(13.0), TextColor(MUTED), Node { width: px(70), ..default() }));
+                    for class in Class::ALL {
+                        r.spawn((ClassChip(class), chip_node(), BorderColor::all(TRACK), BackgroundColor(Color::NONE)))
+                            .with_child((Text::new(class.name()), font(15.0), TextColor(TEXT)));
+                    }
+                    keycap(r, "Q");
+                });
+                // Spawn point: number keys.
+                d.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+                    r.spawn((Text::new("SPAWN AT"), bold(13.0), TextColor(MUTED), Node { width: px(70), ..default() }));
+                    for i in 0..POINT_COUNT {
+                        r.spawn((SpawnChip(i), chip_node(), BorderColor::all(TRACK), BackgroundColor(Color::NONE))).with_children(|c| {
+                            c.spawn((Text::new(format!("{}", i + 1)), light(12.0), TextColor(MUTED)));
+                            c.spawn((Text::new(points()[i].name.to_string()), bold(16.0), TextColor(TEXT)));
+                        });
+                    }
+                });
+                d.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+                    keycap(r, "T");
+                    r.spawn((Text::new("switch team"), light(14.0), TextColor(MUTED)));
+                });
+            });
+        });
+
+    // Scoreboard (hold Tab): one column per team.
+    commands
+        .spawn((
+            Scoreboard,
+            Node { position_type: PositionType::Absolute, top: percent(13), width: percent(100), justify_content: JustifyContent::Center, ..default() },
+            Visibility::Hidden,
+            GlobalZIndex(50),
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Node { column_gap: px(28), padding: UiRect::all(px(18)), border_radius: BorderRadius::all(px(6)), ..default() },
+                BackgroundColor(Color::srgba(0.02, 0.04, 0.07, 0.94)),
+            ))
+            .with_children(|board| {
+                for team in [Team::Cobalt, Team::Ember] {
+                    board
+                        .spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(3), width: px(340), ..default() })
+                        .with_children(|col| {
+                            col.spawn((
+                                Node { justify_content: JustifyContent::SpaceBetween, border: UiRect::bottom(px(2)), padding: UiRect::bottom(px(4)), margin: UiRect::bottom(px(4)), ..default() },
+                                BorderColor::all(team.color()),
+                            ))
+                            .with_children(|h| {
+                                h.spawn((Text::new(team.name().to_uppercase()), bold(22.0), TextColor(team.color())));
+                                h.spawn((ScoreHeader(team), Text::new(""), font(16.0), TextColor(MUTED)));
+                            });
+                            col.spawn(score_row(("NAME", "CLASS", "K", "D"), MUTED, true));
+                            col.spawn((ScoreColumn(team), Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() }));
+                        });
+                }
+            });
+        });
+}
+
+/// A scoreboard row: name, class, kills, deaths.
+fn score_row(cells: (&str, &str, &str, &str), color: Color, header: bool) -> impl Bundle {
+    let f = |size| if header { bold(12.0) } else { font(size) };
+    let cell = |text: &str, width: f32, end: bool| {
+        (
+            Node { width: px(width), justify_content: if end { JustifyContent::End } else { JustifyContent::Start }, ..default() },
+            children![(Text::new(text), f(16.0), TextColor(color))],
+        )
+    };
+    (
+        Node { padding: UiRect::axes(px(6), px(1)), border_radius: BorderRadius::all(px(2)), ..default() },
+        BackgroundColor(Color::NONE),
+        children![cell(cells.0, 170.0, false), cell(cells.1, 90.0, false), cell(cells.2, 34.0, true), cell(cells.3, 34.0, true)],
+    )
+}
+
+pub struct ScreensPlugin;
+
+impl Plugin for ScreensPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            (update_status, update_kill_feed, update_round_banner, update_death_screen, update_scoreboard)
+                .after(super::receive_combat_messages)
+                .run_if(in_state(crate::GameState::Playing)),
+        );
+    }
+}
+
+fn update_status(
+    mut text: Single<(&mut Text, &mut TextColor), With<StatusText>>,
+    local: Query<(), With<LocalPlayer>>,
+    remotes: Query<(), (With<Interpolated>, With<PlayerId>)>,
+    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+) {
+    let (text, color) = &mut *text;
+    let captured = is_mouse_captured(&cursor);
+    text.0 = if local.is_empty() {
+        "Connecting...".to_string()
+    } else if !captured {
+        "CLICK TO PLAY".to_string()
+    } else {
+        format!("{} players   |   Tab scores   Esc release mouse", remotes.iter().count() + 1)
+    };
+    color.0 = if captured || local.is_empty() { MUTED } else { ACCENT };
+}
+
+fn team_color(team: Option<Team>) -> Color {
+    team.map_or(TEXT, |t| t.color())
+}
+
+fn update_kill_feed(
+    time: Res<Time>,
+    mut hud: ResMut<HudState>,
+    mut lines: Query<(&FeedLine, &mut Visibility, &mut BorderColor)>,
+    mut parts: Query<(&FeedPart, &mut Text, &mut TextColor)>,
+) {
+    let dt = time.delta_secs();
+    hud.kill_feed.iter_mut().for_each(|e| e.ttl -= dt);
+    hud.kill_feed.retain(|e| e.ttl > 0.0);
+    let start = hud.kill_feed.len().saturating_sub(FEED_LINES);
+    let shown: &[FeedEntry] = &hud.kill_feed[start..];
+    for (line, mut vis, mut border) in &mut lines {
+        let entry = shown.get(line.0);
+        vis.set_if_neq(if entry.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        // Highlight the ones you're in.
+        let mine = entry.is_some_and(|e| e.killer.0 == "You" || e.victim.0 == "You");
+        *border = BorderColor::all(if mine { ACCENT } else { Color::NONE });
+    }
+    for (part, mut text, mut color) in &mut parts {
+        let Some(e) = shown.get(part.0) else {
+            continue;
+        };
+        // Killed themselves: just "how" and who.
+        let suicide = e.killer.0 == e.victim.0;
+        (text.0, color.0) = match part.1 {
+            0 if suicide => (String::new(), TEXT),
+            0 => (e.killer.0.clone(), team_color(e.killer.1)),
+            1 => (e.how.trim_matches(|c| c == '[' || c == ']').to_string(), MUTED),
+            _ => (e.victim.0.clone(), team_color(e.victim.1)),
+        };
+    }
+}
+
+fn update_round_banner(
+    matches: Query<&MatchState>,
+    local: Query<&Team, With<LocalPlayer>>,
+    mut banner: Single<(&mut Visibility, &mut BorderColor), With<RoundBanner>>,
+    mut title: Single<(&mut Text, &mut TextColor), (With<RoundTitle>, Without<RoundSub>)>,
+    mut sub: Single<&mut Text, (With<RoundSub>, Without<RoundTitle>)>,
+) {
+    let Some((winner, m)) = matches.single().ok().and_then(|m| m.winner.map(|w| (w, m))) else {
+        banner.0.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    banner.0.set_if_neq(Visibility::Inherited);
+    *banner.1 = BorderColor::all(winner.color());
+    let mine = local.single().ok() == Some(&winner);
+    let secs = m.restart_in as f32 / shared::FIXED_TIMESTEP_HZ as f32;
+    title.0.0 = format!("{} WINS", winner.name().to_uppercase());
+    title.1.0 = winner.color();
+    sub.0 = format!("{}   |   next round in {secs:.0}s", if mine { "VICTORY" } else { "DEFEAT" });
+}
+
+fn update_death_screen(
+    local: Query<(&Health, &Team, &Class), With<LocalPlayer>>,
+    class_choice: Res<crate::conquest::ClassChoice>,
+    cps: Query<(&ControlPoint, &PointState)>,
+    choice: Res<crate::conquest::SpawnChoice>,
+    hud: Res<HudState>,
+    mut screen: Single<&mut Visibility, With<DeathScreen>>,
+    mut texts: ParamSet<(Single<&mut Text, With<KilledBy>>, Single<&mut Text, With<RespawnText>>)>,
+    mut fill: Single<&mut Node, With<RespawnFill>>,
+    mut class_chips: Query<(&ClassChip, &mut BorderColor, &mut BackgroundColor), Without<SpawnChip>>,
+    mut spawn_chips: Query<(&SpawnChip, &mut Node, &mut BorderColor, &mut BackgroundColor), (Without<ClassChip>, Without<RespawnFill>)>,
+) {
+    let Ok((health, team, class)) = local.single() else {
+        return;
+    };
+    if health.is_alive() {
+        screen.set_if_neq(Visibility::Hidden);
+        return;
+    }
+    screen.set_if_neq(Visibility::Inherited);
+    texts.p0().0 = hud.last_killer.as_ref().map_or_else(|| "".into(), |k| format!("by {k}"));
+    let secs = health.respawn_in as f32 / shared::FIXED_TIMESTEP_HZ as f32;
+    texts.p1().0 = format!("respawning in {secs:.1}s");
+    fill.width = percent(100.0 * (1.0 - health.respawn_in as f32 / RESPAWN_TICKS as f32));
+
+    let picked = class_choice.0.unwrap_or(*class);
+    for (chip, mut border, mut bg) in &mut class_chips {
+        let on = chip.0 == picked;
+        *border = BorderColor::all(if on { ACCENT } else { TRACK });
+        bg.0 = if on { ACCENT.with_alpha(0.2) } else { Color::NONE };
+    }
+    // The points you can spawn at, with the one you'll get highlighted.
+    let mut owned = [false; POINT_COUNT];
+    for (cp, st) in &cps {
+        owned[cp.0 as usize] = st.owner == Some(*team);
+    }
+    let home = shared::conquest::home_point(*team);
+    let chosen = (choice.0 as usize).checked_sub(1).filter(|&i| i < POINT_COUNT && owned[i]).unwrap_or(home);
+    for (chip, mut node, mut border, mut bg) in &mut spawn_chips {
+        node.display = if owned[chip.0] { Display::Flex } else { Display::None };
+        let on = chip.0 == chosen;
+        *border = BorderColor::all(if on { team.color() } else { TRACK });
+        bg.0 = if on { team.color().with_alpha(0.25) } else { Color::NONE };
+    }
+}
+
+fn update_scoreboard(
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut board: Single<&mut Visibility, With<Scoreboard>>,
+    players: Query<(&Team, &Score, &Health, Option<&PlayerName>, Option<&Class>, Has<LocalPlayer>), With<PlayerId>>,
+    matches: Query<&MatchState>,
+    columns: Query<(Entity, &ScoreColumn)>,
+    mut headers: Query<(&ScoreHeader, &mut Text)>,
+    mut since_refresh: Local<f32>,
+    mut commands: Commands,
+) {
+    if !keys.pressed(KeyCode::Tab) {
+        board.set_if_neq(Visibility::Hidden);
+        *since_refresh = SCOREBOARD_REFRESH_SECS;
+        return;
+    }
+    board.set_if_neq(Visibility::Inherited);
+    *since_refresh += time.delta_secs();
+    if *since_refresh < SCOREBOARD_REFRESH_SECS {
+        return;
+    }
+    *since_refresh = 0.0;
+    let tickets = matches.single().map(|m| m.tickets).unwrap_or_default();
+    for (h, mut text) in &mut headers {
+        text.0 = format!("{} tickets", tickets[h.0.index()]);
+    }
+    for (column, ScoreColumn(team)) in &columns {
+        let mut rows: Vec<_> = players.iter().filter(|(t, ..)| *t == team).collect();
+        // Most kills first, then fewest deaths.
+        rows.sort_by_key(|(_, score, ..)| (core::cmp::Reverse(score.kills), score.deaths));
+        commands.entity(column).despawn_related::<Children>();
+        commands.entity(column).with_children(|list| {
+            for (_, score, health, name, class, me) in rows {
+                let color = if me {
+                    ACCENT
+                } else if health.is_alive() {
+                    TEXT
+                } else {
+                    MUTED
+                };
+                let (k, d) = (score.kills.to_string(), score.deaths.to_string());
+                let mut row = list.spawn(score_row((name.map_or("?", |n| n.0.as_str()), class.map_or("", |c| c.name()), &k, &d), color, false));
+                if me {
+                    row.insert(BackgroundColor(ACCENT.with_alpha(0.12)));
+                }
+            }
+        });
+    }
+}

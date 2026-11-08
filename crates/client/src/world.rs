@@ -31,7 +31,8 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(SKY))
             .insert_resource(DirectionalLightShadowMap { size: 2048 })
-            .add_systems(Startup, spawn_world);
+            .add_systems(Startup, spawn_world)
+            .add_systems(Update, (show_rubble, fly_debris));
     }
 }
 
@@ -57,6 +58,26 @@ fn spawn_world(
     let ground = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, ..default() });
     commands.spawn((Name::new("Terrain"), Mesh3d(meshes.add(terrain_mesh())), MeshMaterial3d(ground)));
 
+    // Rivers, lakes and the sea: a translucent surface.
+    let water = shared::terrain::water_triangles(shared::terrain::grid());
+    if !water.is_empty() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::{Indices, PrimitiveTopology};
+        let count = water.len() as u32;
+        let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; water.len()])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, water)
+            .with_inserted_indices(Indices::U32((0..count).collect()));
+        let material = materials.add(StandardMaterial {
+            base_color: Color::srgba(0.12, 0.38, 0.58, 0.72),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.15,
+            reflectance: 0.6,
+            ..default()
+        });
+        commands.spawn((Name::new("Water"), Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
+    }
+
     let palette: Vec<_> = PALETTE
         .iter()
         .map(|&base_color| {
@@ -64,6 +85,8 @@ fn spawn_world(
         })
         .collect();
     let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let pile = materials.add(StandardMaterial { base_color: Color::srgb(0.42, 0.40, 0.37), perceptual_roughness: 1.0, ..default() });
+    commands.insert_resource(RubbleAssets { cube: cube.clone(), palette: palette.clone(), pile });
     // A thin glowing band just below the top of the big structures (bunkers, walls, the tower), so
     // they aren't featureless slabs and read as sci-fi from a distance. Cosmetic only.
     let trim = materials.add(StandardMaterial {
@@ -88,8 +111,9 @@ fn spawn_world(
             ));
         }
     }
-    for block in level::blocks() {
+    for (i, block) in shared::movement::level_blocks().iter().enumerate() {
         commands.spawn((
+            BlockView(i),
             Mesh3d(cube.clone()),
             MeshMaterial3d(palette[block.palette as usize % palette.len()].clone()),
             Transform::from_translation(block.center).with_scale(block.half_size * 2.0),
@@ -98,11 +122,136 @@ fn spawn_world(
         if structure && block.half_size.y > 0.8 && block.half_size.x.max(block.half_size.z) > 1.5 {
             let top = block.center + Vec3::Y * (block.half_size.y - 0.3);
             commands.spawn((
+                BlockView(i),
                 Mesh3d(cube.clone()),
                 MeshMaterial3d(trim.clone()),
                 Transform::from_translation(top)
                     .with_scale(Vec3::new(block.half_size.x * 2.0 + 0.06, 0.14, block.half_size.z * 2.0 + 0.06)),
             ));
+        }
+    }
+}
+
+/// Draws level block `.0` (hidden once it's destroyed).
+#[derive(Component)]
+struct BlockView(usize);
+
+/// A low heap of rubble where block `.0` stood (cosmetic: you walk through it).
+#[derive(Component)]
+struct RubblePile(usize);
+
+/// A chunk thrown out of a destroyed block. Cosmetic.
+#[derive(Component)]
+struct Debris {
+    vel: Vec3,
+    spin: Vec3,
+    age: f32,
+}
+
+#[derive(Resource)]
+struct RubbleAssets {
+    cube: Handle<Mesh>,
+    palette: Vec<Handle<StandardMaterial>>,
+    pile: Handle<StandardMaterial>,
+}
+
+/// Hide blocks that have been blown up, and throw some debris about; bring them all back for a
+/// new round.
+fn show_rubble(
+    rubble: Query<&level::Rubble, Changed<level::Rubble>>,
+    mut views: Query<(&BlockView, &mut Visibility)>,
+    piles: Query<(Entity, &RubblePile)>,
+    mut seen: Local<level::Rubble>,
+    assets: Res<RubbleAssets>,
+    mut sfx: MessageWriter<crate::sound::PlaySfx>,
+    mut commands: Commands,
+) {
+    let Some(rubble) = rubble.iter().next() else {
+        return;
+    };
+    let blocks = shared::movement::level_blocks();
+    for (view, mut visibility) in &mut views {
+        visibility.set_if_neq(if rubble.is_destroyed(view.0) { Visibility::Hidden } else { Visibility::Inherited });
+    }
+    for (e, pile) in &piles {
+        if !rubble.is_destroyed(pile.0) {
+            commands.entity(e).despawn();
+        }
+    }
+    let mut seed = 0x2545_f491u32;
+    let mut rand = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed % 10_000) as f32 / 10_000.0
+    };
+    let mut loudest: Option<Vec3> = None;
+    // Joining a round in progress: just show what's already down, without the fireworks.
+    let fresh = rubble.count().saturating_sub(seen.count());
+    let effects = fresh <= 40;
+    for (i, b) in blocks.iter().enumerate() {
+        if !rubble.is_destroyed(i) || seen.is_destroyed(i) {
+            continue;
+        }
+        if effects {
+            loudest.get_or_insert(b.center);
+        }
+        let material = assets.palette[b.palette as usize % assets.palette.len()].clone();
+        // Chunks: more for bigger blocks.
+        let volume = (b.half_size * 2.0).element_product();
+        let chunks = if effects { (volume * 1.5).clamp(3.0, 10.0) as usize } else { 0 };
+        for _ in 0..chunks {
+            let offset = (Vec3::new(rand(), rand(), rand()) * 2.0 - 1.0) * b.half_size;
+            let size = 0.15 + rand() * 0.45;
+            commands.spawn((
+                Debris {
+                    vel: Vec3::new(rand() * 8.0 - 4.0, 2.0 + rand() * 6.0, rand() * 8.0 - 4.0),
+                    spin: Vec3::new(rand(), rand(), rand()) * 8.0,
+                    age: 0.0,
+                },
+                Mesh3d(assets.cube.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(b.center + offset).with_scale(Vec3::splat(size)),
+            ));
+        }
+        // What was standing on the ground leaves a low heap.
+        let a = b.aabb();
+        let ground = shared::terrain::height(b.center.x, b.center.z);
+        if a.min.y < ground + 0.5 {
+            let size = Vec3::new(b.half_size.x * 2.0 + 0.4, 0.35, b.half_size.z * 2.0 + 0.4);
+            commands.spawn((
+                RubblePile(i),
+                Mesh3d(assets.cube.clone()),
+                MeshMaterial3d(assets.pile.clone()),
+                Transform::from_translation(b.center.with_y(ground + 0.1)).with_scale(size),
+            ));
+        }
+    }
+    if let Some(at) = loudest {
+        sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::Crumble, at));
+    }
+    *seen = rubble.clone();
+}
+
+/// Debris arcs, tumbles, lands and sinks out of sight.
+fn fly_debris(time: Res<Time>, mut debris: Query<(Entity, &mut Debris, &mut Transform)>, mut commands: Commands) {
+    let dt = time.delta_secs();
+    for (e, mut d, mut t) in &mut debris {
+        d.age += dt;
+        if d.age > 4.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let ground = shared::terrain::height(t.translation.x, t.translation.z) + t.scale.y * 0.5;
+        if t.translation.y > ground || d.vel.y > 0.0 {
+            d.vel.y -= 18.0 * dt;
+            t.translation += d.vel * dt;
+            let spin = d.spin * dt;
+            t.rotate(Quat::from_euler(EulerRot::XYZ, spin.x, spin.y, spin.z));
+        } else {
+            // Landed: settle, then sink away.
+            t.translation.y = ground - (d.age - 2.5).max(0.0) * 0.4;
+            d.vel = Vec3::ZERO;
         }
     }
 }

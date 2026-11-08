@@ -1,7 +1,7 @@
 //! First-person character movement, run identically by the server (authoritative) and the client
 //! (prediction). It must only depend on its inputs and the fixed tick length, never on frame time.
 
-use crate::level::{Aabb, Block};
+use crate::level::{Aabb, Block, Rubble};
 use crate::protocol::{Look, PlayerInput, Position, Velocity};
 use crate::classes::{Gadget, JET_FUEL};
 use crate::terrain;
@@ -32,17 +32,22 @@ pub fn level_blocks() -> &'static [Block] {
     BLOCKS.get_or_init(crate::level::blocks)
 }
 
+/// The level's blocks that are still standing.
+pub fn solid_blocks(rubble: &Rubble) -> impl Iterator<Item = &'static Block> + '_ {
+    level_blocks().iter().enumerate().filter(|(i, _)| !rubble.is_destroyed(*i)).map(|(_, b)| b)
+}
+
 fn player_aabb(feet: Vec3) -> Aabb {
     Aabb::new(feet + Vec3::Y * PLAYER_HALF_EXTENTS.y, PLAYER_HALF_EXTENTS)
 }
 
 /// Whether there's something solid just under the player's feet.
-fn is_grounded(feet: Vec3) -> bool {
+fn is_grounded(feet: Vec3, rubble: &Rubble) -> bool {
     if feet.y <= terrain::height_at(feet) + 0.001 {
         return true;
     }
     let probe = player_aabb(feet - Vec3::Y * 0.02);
-    level_blocks().iter().any(|b| probe.intersects(&b.aabb()))
+    solid_blocks(rubble).any(|b| probe.intersects(&b.aabb()))
 }
 
 /// The vehicle roof the player is standing on, if any.
@@ -56,10 +61,15 @@ fn standing_on(feet: Vec3, obstacles: &[Obstacle]) -> Option<&Obstacle> {
 }
 
 /// True if a player standing at `feet` would overlap the level.
-pub fn collides_with_level(feet: Vec3) -> bool {
+pub fn collides_with_level(feet: Vec3, rubble: &Rubble) -> bool {
     let aabb = player_aabb(feet);
-    feet.y < terrain::height_at(feet) - 0.01 || level_blocks().iter().any(|b| aabb.intersects(&b.aabb()))
+    feet.y < terrain::height_at(feet) - 0.01 || solid_blocks(rubble).any(|b| aabb.intersects(&b.aabb()))
 }
+
+/// In deep water you float with your feet this far under the surface (head above it), and swim
+/// this fast.
+pub const FLOAT_DEPTH: f32 = 1.25;
+const SWIM_SPEED: f32 = 2.6;
 
 /// Jetpack thrust on top of cancelling gravity (m/s²), and the fastest it'll climb.
 const JET_ACCEL: f32 = 9.0;
@@ -68,7 +78,8 @@ const JET_AIR_ACCEL: f32 = 35.0;
 
 /// Advance one player by one tick. Dead players still fall and can look around, but can't move.
 /// `obstacles` are the vehicles in the world: you bump into them, and can ride on their roofs.
-/// `jetpack` is the player's gadget if they have a jetpack (recon).
+/// `jetpack` is the player's gadget if they have a jetpack (recon). `rubble` is what's been blown
+/// up.
 pub fn step_player(
     pos: &mut Position,
     vel: &mut Velocity,
@@ -77,6 +88,7 @@ pub fn step_player(
     alive: bool,
     obstacles: &[Obstacle],
     jetpack: Option<&mut Gadget>,
+    rubble: &Rubble,
 ) {
     let idle;
     let input = if alive {
@@ -97,7 +109,8 @@ pub fn step_player(
             pos.y = p.top() + SKIN;
         }
     }
-    let grounded = platform.is_some() || is_grounded(pos.0);
+    let grounded = platform.is_some() || is_grounded(pos.0, rubble);
+    let swimming = platform.is_none() && terrain::is_swimming(pos.0);
     let jetting = match jetpack {
         Some(g) => {
             let on = input.gadget && g.fuel > 0;
@@ -117,20 +130,45 @@ pub fn step_player(
     let forward = rot * Vec3::NEG_Z;
     let right = rot * Vec3::X;
     let wish = (forward * input.forward as f32 + right * input.strafe as f32).normalize_or_zero();
-    let speed = if input.sprint && input.forward > 0 { SPRINT_SPEED } else { WALK_SPEED };
+    let speed = if swimming {
+        SWIM_SPEED
+    } else if input.sprint && input.forward > 0 {
+        SPRINT_SPEED
+    } else {
+        WALK_SPEED
+    };
     let target = wish * speed;
 
     // Steer horizontal velocity towards the target velocity, limited by acceleration.
-    let accel = if grounded { GROUND_ACCEL } else if jetting { JET_AIR_ACCEL } else { AIR_ACCEL };
+    let accel = if swimming {
+        GROUND_ACCEL * 0.4
+    } else if grounded {
+        GROUND_ACCEL
+    } else if jetting {
+        JET_AIR_ACCEL
+    } else {
+        AIR_ACCEL
+    };
     let horiz = Vec3::new(vel.x, 0.0, vel.z);
     let delta = target - horiz;
     let max_change = accel * DT;
-    let horiz = horiz + delta.clamp_length_max(max_change);
+    // In the air with no keys held you keep your momentum (so a blast can throw you); otherwise
+    // steer towards where you want to go.
+    let coasting = !grounded && !swimming && !jetting && wish == Vec3::ZERO;
+    let horiz = if coasting { horiz } else { horiz + delta.clamp_length_max(max_change) };
     vel.x = horiz.x;
     vel.z = horiz.z;
 
     if jetting {
         vel.y = (vel.y + JET_ACCEL * DT).min(JET_MAX_CLIMB);
+    } else if swimming {
+        // Float with your head up; a jump from there is a hop, enough to climb out over a bank.
+        let float = terrain::water_level(pos.x, pos.z).unwrap_or(pos.y) - FLOAT_DEPTH;
+        if input.jump && pos.y >= float - 0.15 {
+            vel.y = JUMP_SPEED * 0.75;
+        } else {
+            vel.y = ((float - pos.y) * 5.0).clamp(-3.0, 3.0);
+        }
     } else if grounded {
         if input.jump {
             vel.y = JUMP_SPEED;
@@ -141,7 +179,7 @@ pub fn step_player(
         vel.y -= GRAVITY * DT;
     }
 
-    move_and_collide(pos, vel);
+    move_and_collide(pos, vel, rubble);
     for obstacle in obstacles {
         push_out_of(obstacle, pos, vel);
     }
@@ -179,14 +217,14 @@ pub const STEP_UP: f32 = 0.55;
 /// Move one axis at a time and push the player out of any block they end up overlapping.
 /// Crude, but stable and deterministic for an axis-aligned blocky world. Walking into something
 /// at most [`STEP_UP`] high lifts you onto it (stairs), if there's room.
-fn move_and_collide(pos: &mut Position, vel: &mut Velocity) {
+fn move_and_collide(pos: &mut Position, vel: &mut Velocity, rubble: &Rubble) {
     for axis in 0..3 {
         let step = vel.0[axis] * DT;
         if step == 0.0 {
             continue;
         }
         pos.0[axis] += step;
-        for block in level_blocks() {
+        for block in solid_blocks(rubble) {
             let b = block.aabb();
             // (Recomputed per block: a step-up moves the player.)
             if !player_aabb(pos.0).intersects(&b) {
@@ -197,7 +235,7 @@ fn move_and_collide(pos: &mut Position, vel: &mut Velocity) {
                 let rise = b.max.y - pos.0.y;
                 if rise > 0.0 && rise <= STEP_UP {
                     let lifted = pos.0.with_y(b.max.y + SKIN);
-                    if !collides_with_level(lifted) {
+                    if !collides_with_level(lifted, rubble) {
                         pos.0 = lifted;
                         continue;
                     }
@@ -238,7 +276,7 @@ mod tests {
         let mut vel = Velocity::default();
         let mut look = Look::default();
         for _ in 0..ticks {
-            step_player(pos, &mut vel, &mut look, input, true, &[], None);
+            step_player(pos, &mut vel, &mut look, input, true, &[], None, &crate::level::NO_RUBBLE);
         }
     }
 
@@ -292,7 +330,7 @@ mod tests {
         let idle = PlayerInput::default();
         let mut v = vehicle;
         for _ in 0..64 {
-            step_player(&mut pos, &mut vel, &mut look, &idle, true, &[v], None);
+            step_player(&mut pos, &mut vel, &mut look, &idle, true, &[v], None, &crate::level::NO_RUBBLE);
             v.center += v.velocity * DT;
         }
         assert!((pos.y - v.top()).abs() < 0.05, "should be standing on the roof: {:?} top {}", pos.0, v.top());
@@ -309,7 +347,7 @@ mod tests {
         let mut look = Look::default();
         let walk_right = PlayerInput { strafe: 1, ..default() };
         for _ in 0..200 {
-            step_player(&mut pos, &mut vel, &mut look, &walk_right, true, &[vehicle], None);
+            step_player(&mut pos, &mut vel, &mut look, &walk_right, true, &[vehicle], None, &crate::level::NO_RUBBLE);
         }
         let stop = vehicle.center.x - vehicle.half.x - PLAYER_HALF_EXTENTS.x;
         assert!((pos.x - stop).abs() < 0.05, "{:?}", pos.0);
@@ -324,12 +362,12 @@ mod tests {
         let mut g = Gadget { fuel: JET_FUEL, ..default() };
         let jet = PlayerInput { gadget: true, ..default() };
         for _ in 0..JET_FUEL {
-            step_player(&mut pos, &mut vel, &mut look, &jet, true, &[], Some(&mut g));
+            step_player(&mut pos, &mut vel, &mut look, &jet, true, &[], Some(&mut g), &crate::level::NO_RUBBLE);
         }
         assert_eq!(g.fuel, 0);
         assert!(pos.y > ground.y + 8.0, "should have flown up: {}", pos.y);
         for _ in 0..(JET_FUEL as usize * 3) {
-            step_player(&mut pos, &mut vel, &mut look, &PlayerInput::default(), true, &[], Some(&mut g));
+            step_player(&mut pos, &mut vel, &mut look, &PlayerInput::default(), true, &[], Some(&mut g), &crate::level::NO_RUBBLE);
         }
         assert!(pos.y < ground.y + 0.01, "should have landed");
         assert!(g.fuel > JET_FUEL / 2, "should be recharging: {}", g.fuel);
@@ -347,7 +385,37 @@ mod tests {
         let mut look = Look::default();
         let input = PlayerInput { forward: 1, ..default() };
         for _ in 0..64 {
-            step_player(pos, &mut vel, &mut look, &input, false, &[], None);
+            step_player(pos, &mut vel, &mut look, &input, false, &[], None, &crate::level::NO_RUBBLE);
         }
+    }
+
+    #[test]
+    fn in_deep_water_you_float_and_can_swim_out() {
+        // Dropped into the west river: you float with your head above the surface.
+        let mut pos = Position(Vec3::new(-118.5, 20.0, -25.0));
+        run(&mut pos, &PlayerInput::default(), 200);
+        let surface = terrain::water_level(pos.x, pos.z).expect("in the river");
+        assert!((pos.y - (surface - FLOAT_DEPTH)).abs() < 0.1, "floating: {:?}, surface {surface}", pos.0);
+        assert!(terrain::is_swimming(pos.0));
+        // Swim east: slowly, but out onto the bank.
+        let before = pos.x;
+        run(&mut pos, &PlayerInput { forward: 1, sprint: true, look: EAST, ..default() }, 64);
+        assert!(pos.x - before < 3.0, "swimming should be slow: {}", pos.x - before);
+        run(&mut pos, &PlayerInput { forward: 1, look: EAST, ..default() }, 320);
+        assert!(!terrain::is_swimming(pos.0), "should have got out: {:?}", pos.0);
+    }
+
+    #[test]
+    fn bridges_keep_your_feet_dry() {
+        // Walk east across the west river's centre-lane bridge.
+        let mut pos = Position(Vec3::new(-131.0, terrain::height(-131.0, 0.0), 0.0));
+        let (mut vel, mut look) = (Velocity::default(), Look::default());
+        let input = PlayerInput { forward: 1, look: EAST, ..default() };
+        let mut wet = false;
+        for _ in 0..400 {
+            step_player(&mut pos, &mut vel, &mut look, &input, true, &[], None, &crate::level::NO_RUBBLE);
+            wet |= terrain::is_swimming(pos.0);
+        }
+        assert!(!wet && pos.x > -105.0, "should cross dry: {:?}", pos.0);
     }
 }

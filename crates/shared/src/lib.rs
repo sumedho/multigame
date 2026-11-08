@@ -13,6 +13,7 @@ pub mod level;
 pub mod map;
 pub mod movement;
 pub mod protocol;
+pub mod supply;
 pub mod terrain;
 pub mod vehicle;
 pub mod weapon;
@@ -62,5 +63,8 @@ impl Plugin for SharedPlugin {
         );
         app.add_systems(Startup, vehicle::spawn_level_colliders);
         app.add_systems(FixedUpdate, vehicle::drive_vehicles);
+        // (Not chained into FixedUpdate: an extra command flush there changes when freshly
+        // spawned players' components appear.)
+        app.add_systems(Update, vehicle::sync_level_colliders);
     }
 }

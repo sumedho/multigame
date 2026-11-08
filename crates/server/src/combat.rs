@@ -9,6 +9,7 @@
 //! shooter's screen is a hit on the server.
 
 use avian3d::prelude as av;
+use avian3d::prelude::WriteRigidBodyForces;
 use crate::events::{EventLog, GameEvent, peer_name, v3};
 use bevy::prelude::*;
 use lightyear::interpolation::prelude::InterpolationDelay;
@@ -16,7 +17,7 @@ use lightyear::prelude::input::native::ActionState;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::conquest::{ControlPoint, MatchState, PointState, Team};
-use shared::level::yaw_towards_center;
+use shared::level::{NO_RUBBLE, Rubble, yaw_towards_center};
 use shared::movement::step_player;
 use shared::protocol::*;
 use shared::vehicle::{Seated, Vehicle, VehicleHealth, vehicle_hit, vehicle_obstacles};
@@ -36,16 +37,43 @@ pub struct ResolveDamage;
 
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DamageQueue>().init_resource::<Explosions>().add_systems(
+        app.init_resource::<DamageQueue>().init_resource::<Explosions>().init_resource::<BlockHealth>().add_systems(
             FixedUpdate,
             (
-                (simulate_players, record_history, step_projectiles).chain().in_set(CombatSystems),
+                (simulate_players, drown, record_history, step_projectiles).chain().in_set(CombatSystems),
                 (resolve_explosions, resolve_damage).chain().in_set(ResolveDamage),
                 respawn_players,
                 wear_off_spawn_shields,
             )
                 .chain(),
         );
+    }
+}
+
+/// Out of your depth, your breath runs down; at zero you drown. It refills once you're out.
+fn drown(
+    mut players: Query<(Entity, &Position, &Health, &mut Breath, Option<&Seated>)>,
+    mut damage: ResMut<DamageQueue>,
+) {
+    for (player, pos, health, mut breath, seated) in &mut players {
+        if !health.is_alive() {
+            breath.set_if_neq(Breath::default());
+            continue;
+        }
+        if seated.is_none() && shared::terrain::is_swimming(pos.0) {
+            breath.0 = breath.0.saturating_sub(1);
+            if breath.0 == 0 {
+                damage.0.push(Damage {
+                    attacker: player,
+                    target: DamageTarget::Player(player),
+                    amount: u16::MAX,
+                    cause: KillCause::Drowned,
+                    from: pos.0,
+                });
+            }
+        } else if breath.0 < BREATH_TICKS {
+            breath.0 = (breath.0 + 4).min(BREATH_TICKS);
+        }
     }
 }
 
@@ -167,7 +195,28 @@ pub struct Explosion {
     pub cause: KillCause,
     /// Already took a direct hit from this shot.
     pub exclude: Option<Entity>,
+    /// How hard it shoves people (m/s at the centre, falling off to 0 at the radius); vehicles
+    /// get an impulse to match.
+    pub push: f32,
+    /// Damage to destructible blocks at the centre (with the same falloff).
+    pub wreck: u16,
 }
+
+/// What's left of each destructible block's toughness this round.
+#[derive(Resource)]
+pub struct BlockHealth(pub Vec<u16>);
+
+impl Default for BlockHealth {
+    fn default() -> Self {
+        Self(shared::movement::level_blocks().iter().map(|b| b.toughness).collect())
+    }
+}
+
+/// A vehicle's share of a blast's push: an impulse of this many kg times the push speed, so a
+/// buggy (~600 kg) gets thrown about, a tank (~5 t) barely rocks and a gunship is knocked off line.
+const VEHICLE_PUSH_MASS: f32 = 400.0;
+/// Blasts throw people up as well as away.
+const PUSH_LIFT: f32 = 0.6;
 
 #[derive(Resource, Default)]
 pub struct Explosions(pub Vec<Explosion>);
@@ -181,6 +230,7 @@ pub fn new_player_bundle() -> impl Bundle {
         Gadget::for_class(class),
         Health::full(),
         Score::default(),
+        Breath::default(),
         PositionHistory::default(),
     )
 }
@@ -205,6 +255,7 @@ type VehicleMotion<'a> = (&'a Vehicle, &'a av::Position, &'a av::Rotation, &'a a
 
 fn simulate_players(
     mut players: Query<PlayerSim>,
+    rubble: Query<&Rubble>,
     vehicles: Query<VehicleMotion, With<Vehicle>>,
     links: Query<&InterpolationDelay, With<ClientOf>>,
     matches: Query<&MatchState>,
@@ -215,19 +266,21 @@ fn simulate_players(
     let obstacles = vehicle_obstacles(vehicles.iter());
     // Between rounds everyone is frozen (they can still look around).
     let live = matches.iter().next().is_none_or(|m| m.live());
+    let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
     for (entity, id, controlled_by, mut pos, mut vel, mut look, mut weapon, mut gadget, class, health, team, seated, input) in
         &mut players
     {
         let alive = health.is_alive() && live;
         if seated.is_none() {
             let jetpack = (*class == Class::Recon).then_some(&mut *gadget);
-            step_player(&mut pos, &mut vel, &mut look, &input.0, alive, &obstacles, jetpack);
+            step_player(&mut pos, &mut vel, &mut look, &input.0, alive, &obstacles, jetpack, rubble);
         } else {
             // Seated players are posed by the vehicle (see vehicles.rs); they can still look around.
             look.yaw = input.0.look.yaw;
             look.pitch = input.0.look.pitch;
         }
-        let can_shoot = alive && seated.is_none_or(|s| s.seat.can_shoot());
+        // No shooting while swimming.
+        let can_shoot = alive && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0);
         if !weapon::step_weapon(&mut weapon, &input.0, can_shoot) {
             continue;
         }
@@ -286,16 +339,18 @@ fn step_projectiles(
     vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &PoseHistory)>,
     mut damage: ResMut<DamageQueue>,
     mut explosions: ResMut<Explosions>,
+    rubble: Query<&Rubble>,
     mut commands: Commands,
 ) {
     let now = timeline.tick();
+    let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
     for (entity, mut p) in &mut projectiles {
         let p = &mut *p;
         let spec = p.kind.spec();
         let (a, b) = weapon::step_projectile_tick(&mut p.pos, &mut p.vel, p.kind);
         // Closest thing along this tick's path: (fraction, what).
         let mut best: Option<(f32, Option<(DamageTarget, KillCause)>)> =
-            weapon::level_hit(a, b).map(|t| (t, None));
+            weapon::level_hit(a, b, rubble).map(|t| (t, None));
         let mut consider = |t: f32, what: Option<(DamageTarget, KillCause)>| {
             if best.is_none_or(|(bt, _)| t < bt) {
                 best = Some((t, what));
@@ -350,6 +405,8 @@ fn step_projectiles(
                         attacker: p.shooter,
                         cause: shot_cause(p.kind, false),
                         exclude: direct,
+                        push: spec.push,
+                        wreck: spec.wreck,
                     });
                 }
                 commands.entity(entity).despawn();
@@ -360,40 +417,77 @@ fn step_projectiles(
     }
 }
 
-/// Turn queued explosions into damage (with falloff, and only with a clear line from the blast)
-/// and tell clients to draw them.
+/// Turn queued explosions into damage (with falloff, and only with a clear line from the blast),
+/// shove people and vehicles away, wreck blocks, and tell clients to draw them.
 fn resolve_explosions(
     mut explosions: ResMut<Explosions>,
-    players: Query<(Entity, &Position, &Health, Option<&Seated>)>,
+    mut players: Query<(Entity, &Position, &mut Velocity, &Health, Option<&Seated>)>,
     vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation)>,
+    mut forces: Query<av::Forces, With<Vehicle>>,
+    mut rubble: Query<&mut Rubble>,
+    mut block_health: ResMut<BlockHealth>,
     mut damage: ResMut<DamageQueue>,
+    players_ids: Query<&PlayerId>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
     mut sender: ServerMultiMessageSender,
     server: Single<&Endpoint, With<Server>>,
 ) {
+    let mut rubble = rubble.single_mut().ok();
     for x in explosions.0.drain(..) {
-        let clear = |to: Vec3| weapon::level_hit(x.at, to).is_none();
-        for (e, pos, health, seated) in &players {
+        let standing = rubble.as_deref().cloned().unwrap_or_default();
+        let clear = |to: Vec3| weapon::level_hit(x.at, to, &standing).is_none();
+        let falloff = |d: f32| (1.0 - d / x.radius).max(0.0);
+        for (e, pos, mut vel, health, seated) in &mut players {
             // Seated players are shielded by their vehicle (it takes the hit instead).
-            if Some(e) == x.exclude || !health.is_alive() || seated.is_some() {
+            if !health.is_alive() || seated.is_some() {
                 continue;
             }
             let chest = pos.0 + Vec3::Y * 1.0;
-            let amount = weapon::splash_at(x.radius, x.player_damage, chest.distance(x.at));
-            if amount > 0 && clear(chest) {
-                damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Player(e), amount, cause: x.cause, from: x.at });
-            }
-        }
-        for (v, kind, vpos, vrot) in &vehicles {
-            if Some(v) == x.exclude {
+            let d = chest.distance(x.at);
+            if d >= x.radius || !clear(chest) {
                 continue;
             }
+            if Some(e) != x.exclude {
+                let amount = weapon::splash_at(x.radius, x.player_damage, d);
+                if amount > 0 {
+                    damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Player(e), amount, cause: x.cause, from: x.at });
+                }
+            }
+            let away = (chest - x.at).normalize_or(Vec3::Y);
+            vel.0 += (away + Vec3::Y * PUSH_LIFT).normalize() * x.push * falloff(d);
+        }
+        for (v, kind, vpos, vrot) in &vehicles {
             // Distance to the nearest point of the vehicle's box.
             let local = vrot.0.inverse() * (x.at - vpos.0);
             let half = kind.half();
             let nearest = vpos.0 + vrot.0 * local.clamp(-half, half);
-            let amount = weapon::splash_at(x.radius, x.vehicle_damage, nearest.distance(x.at));
-            if amount > 0 {
-                damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Vehicle(v), amount, cause: x.cause, from: x.at });
+            let d = nearest.distance(x.at);
+            if d >= x.radius {
+                continue;
+            }
+            if Some(v) != x.exclude {
+                let amount = weapon::splash_at(x.radius, x.vehicle_damage, d);
+                if amount > 0 {
+                    damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Vehicle(v), amount, cause: x.cause, from: x.at });
+                }
+            }
+            // Shove it at the point nearest the blast, so a blast under one side flips it.
+            if x.push > 0.0
+                && let Ok(mut f) = forces.get_mut(v)
+            {
+                let away = (vpos.0 - x.at).normalize_or(Vec3::Y);
+                let impulse = (away + Vec3::Y * PUSH_LIFT).normalize() * x.push * falloff(d) * VEHICLE_PUSH_MASS;
+                f.apply_linear_impulse_at_point(impulse, nearest);
+            }
+        }
+        if x.wreck > 0
+            && let Some(rubble) = rubble.as_deref_mut()
+        {
+            let wrecked = wreck(rubble, &mut block_health.0, x.at, x.radius, x.wreck);
+            if wrecked > 0 {
+                let by = players_ids.get(x.attacker).map(|id| peer_name(id.0)).unwrap_or_default();
+                log.push(timeline.tick(), GameEvent::StructureDamaged { by, blocks: wrecked, at: v3(x.at) });
             }
         }
         let msg = Exploded { at: x.at, radius: x.radius };
@@ -401,6 +495,53 @@ fn resolve_explosions(
             warn!("Failed to send Exploded: {e:?}");
         }
     }
+}
+
+/// Damage the destructible blocks near a blast at `at`; destroy those worn down to nothing, and
+/// anything that was resting only on them. Returns how many blocks were destroyed.
+pub fn wreck(rubble: &mut Rubble, health: &mut [u16], at: Vec3, radius: f32, power: u16) -> u32 {
+    let blocks = shared::movement::level_blocks();
+    let mut fallen = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        if !b.destructible() || rubble.is_destroyed(i) {
+            continue;
+        }
+        let a = b.aabb();
+        let amount = weapon::splash_at(radius, power, at.distance(at.clamp(a.min, a.max)));
+        if amount == 0 {
+            continue;
+        }
+        health[i] = health[i].saturating_sub(amount);
+        if health[i] == 0 {
+            rubble.destroy(i);
+            fallen.push(i);
+        }
+    }
+    let mut count = fallen.len() as u32;
+    // Whatever stood on a destroyed block comes down too, unless something else holds it up.
+    let overlaps = |a: &shared::level::Aabb, b: &shared::level::Aabb| {
+        a.min.x < b.max.x - 0.05 && a.max.x > b.min.x + 0.05 && a.min.z < b.max.z - 0.05 && a.max.z > b.min.z + 0.05
+    };
+    while let Some(gone) = fallen.pop() {
+        let below = blocks[gone].aabb();
+        for (i, b) in blocks.iter().enumerate() {
+            let a = b.aabb();
+            if !b.destructible() || rubble.is_destroyed(i) || (a.min.y - below.max.y).abs() > 0.05 || !overlaps(&a, &below) {
+                continue;
+            }
+            let held = blocks.iter().enumerate().any(|(j, s)| {
+                let sa = s.aabb();
+                !rubble.is_destroyed(j) && (sa.max.y - a.min.y).abs() < 0.05 && overlaps(&sa, &a)
+            });
+            if !held {
+                rubble.destroy(i);
+                health[i] = 0;
+                fallen.push(i);
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 type Victim<'a> = (
@@ -516,6 +657,9 @@ fn resolve_damage(
                     }
                     if seated.is_some() {
                         commands.entity(victim).remove::<Seated>();
+                    } else if !shared::terrain::is_swimming(victim_at) {
+                        // Whatever they were carrying is up for grabs.
+                        crate::supplies::drop_pouch(&mut commands, victim_at);
                     }
                 }
                 log.push(tick, GameEvent::PlayerHit {

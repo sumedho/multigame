@@ -7,7 +7,7 @@
 //! a projectile hits anyone is decided only by the server.
 
 use crate::level::Aabb;
-use crate::movement::{DT, EYE_HEIGHT, level_blocks};
+use crate::movement::{DT, EYE_HEIGHT};
 use crate::protocol::{Look, PlayerInput, Weapon};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,8 @@ pub struct WeaponSpec {
     /// Ticks between shots.
     pub fire_interval: u16,
     pub magazine: u16,
+    /// Spare magazines you spawn with (and the most you can carry).
+    pub spare: u16,
     pub reload_ticks: u16,
     pub shot: ShotKind,
 }
@@ -45,11 +47,11 @@ impl WeaponKind {
     pub fn spec(self) -> WeaponSpec {
         match self {
             // ~9.1 shots/s, 1.75s reload. 9 body hits (~0.9s) to kill.
-            WeaponKind::Rifle => WeaponSpec { name: "Plasma rifle", fire_interval: 7, magazine: 30, reload_ticks: 112, shot: ShotKind::Rifle },
+            WeaponKind::Rifle => WeaponSpec { name: "Plasma rifle", fire_interval: 7, magazine: 30, spare: 4, reload_ticks: 112, shot: ShotKind::Rifle },
             // ~10.7 shots/s, 1.5s reload. 10 body hits (~0.85s) to kill, but less reach.
-            WeaponKind::Carbine => WeaponSpec { name: "Carbine", fire_interval: 6, magazine: 24, reload_ticks: 96, shot: ShotKind::Carbine },
-            // ~1.6 shots/s, 2.3s reload.
-            WeaponKind::Marksman => WeaponSpec { name: "Marksman rifle", fire_interval: 40, magazine: 6, reload_ticks: 150, shot: ShotKind::Marksman },
+            WeaponKind::Carbine => WeaponSpec { name: "Carbine", fire_interval: 6, magazine: 24, spare: 4, reload_ticks: 96, shot: ShotKind::Carbine },
+            // ~1.6 shots/s, 2.3s reload. A fifth spare magazine: a sniper running dry is no fun.
+            WeaponKind::Marksman => WeaponSpec { name: "Marksman rifle", fire_interval: 40, magazine: 6, spare: 5, reload_ticks: 150, shot: ShotKind::Marksman },
         }
     }
 }
@@ -80,6 +82,10 @@ pub struct ShotSpec {
     /// Explosion on impact (0 = none): damage at the centre, falling off to 0 at the radius.
     pub splash_radius: f32,
     pub splash_damage: u16,
+    /// How hard the blast shoves people (m/s at the centre); vehicles get a matching impulse.
+    pub push: f32,
+    /// Blast damage to destructible blocks at the centre (they have `level::TOUGHNESS`).
+    pub wreck: u16,
 }
 
 impl ShotKind {
@@ -93,6 +99,8 @@ impl ShotKind {
             vehicle_damage: vehicle,
             splash_radius: 0.0,
             splash_damage: 0,
+            push: 0.0,
+            wreck: 0,
         };
         match self {
             ShotKind::Rifle => bullet(PROJECTILE_SPEED, BODY_DAMAGE, HEAD_DAMAGE, BODY_DAMAGE),
@@ -108,6 +116,9 @@ impl ShotKind {
                 vehicle_damage: 280,
                 splash_radius: 6.0,
                 splash_damage: 150,
+                push: 14.0,
+                // Knocks a hole a piece or two wide in a wall.
+                wreck: 130,
             },
             ShotKind::Autocannon => ShotSpec {
                 speed: 220.0,
@@ -120,6 +131,9 @@ impl ShotKind {
                 vehicle_damage: 40,
                 splash_radius: 2.5,
                 splash_damage: 15,
+                push: 1.5,
+                // Chews through cover, slowly.
+                wreck: 6,
             },
         }
     }
@@ -132,13 +146,46 @@ pub const BODY_DAMAGE: u16 = 12;
 pub const HEAD_DAMAGE: u16 = 30;
 pub const PROJECTILE_SPEED: f32 = 150.0;
 
+impl WeaponSpec {
+    /// The most spare rounds you can carry.
+    pub fn max_reserve(&self) -> u16 {
+        self.magazine * self.spare
+    }
+}
+
 impl Weapon {
+    /// A loaded weapon with a full set of spare magazines.
     pub fn new(kind: WeaponKind) -> Self {
-        Self { kind, cooldown: 0, ammo: kind.spec().magazine, reload: 0 }
+        let spec = kind.spec();
+        Self { kind, cooldown: 0, ammo: spec.magazine, reserve: spec.max_reserve(), reload: 0 }
     }
 
     pub fn is_reloading(&self) -> bool {
         self.reload > 0
+    }
+
+    /// Carrying as many spare rounds as you can.
+    pub fn is_full(&self) -> bool {
+        self.reserve >= self.kind.spec().max_reserve()
+    }
+
+    /// Nothing left at all.
+    pub fn is_dry(&self) -> bool {
+        self.ammo == 0 && self.reserve == 0
+    }
+
+    /// Rounds left, loaded and spare, in magazines (for deciding when to go and resupply).
+    pub fn magazines_left(&self) -> f32 {
+        (self.ammo + self.reserve) as f32 / self.kind.spec().magazine as f32
+    }
+
+    /// Add `n` magazines' worth of spare rounds (up to the most you can carry). Returns whether
+    /// anything was added.
+    pub fn give_magazines(&mut self, n: u16) -> bool {
+        let spec = self.kind.spec();
+        let add = (spec.magazine * n).min(spec.max_reserve().saturating_sub(self.reserve));
+        self.reserve += add;
+        add > 0
     }
 }
 
@@ -149,14 +196,17 @@ pub fn step_weapon(weapon: &mut Weapon, input: &PlayerInput, alive: bool) -> boo
     if weapon.reload > 0 {
         weapon.reload -= 1;
         if weapon.reload == 0 {
-            weapon.ammo = spec.magazine;
+            // Top the magazine up from what's spare.
+            let take = (spec.magazine - weapon.ammo).min(weapon.reserve);
+            weapon.ammo += take;
+            weapon.reserve -= take;
         }
         return false;
     }
     if !alive {
         return false;
     }
-    if input.reload && weapon.ammo < spec.magazine {
+    if input.reload && weapon.ammo < spec.magazine && weapon.reserve > 0 {
         weapon.reload = spec.reload_ticks;
         return false;
     }
@@ -164,8 +214,10 @@ pub fn step_weapon(weapon: &mut Weapon, input: &PlayerInput, alive: bool) -> boo
         return false;
     }
     if weapon.ammo == 0 {
-        // Pulling the trigger on an empty magazine starts a reload.
-        weapon.reload = spec.reload_ticks;
+        // Pulling the trigger on an empty magazine starts a reload (if there's anything to load).
+        if weapon.reserve > 0 {
+            weapon.reload = spec.reload_ticks;
+        }
         return false;
     }
     weapon.ammo -= 1;
@@ -208,9 +260,9 @@ pub fn splash_at(radius: f32, damage: u16, distance: f32) -> u16 {
 
 /// Where the segment `a -> b` first hits the level (blocks or ground), as a fraction of the way
 /// along it.
-pub fn level_hit(a: Vec3, b: Vec3) -> Option<f32> {
-    let mut best = crate::terrain::segment_hit(a, b);
-    for block in level_blocks() {
+pub fn level_hit(a: Vec3, b: Vec3, rubble: &crate::level::Rubble) -> Option<f32> {
+    let mut best = crate::terrain::grid().segment_hit_surface(a, b);
+    for block in crate::movement::solid_blocks(rubble) {
         if let Some(t) = block.aabb().segment_hit(a, b)
             && best.is_none_or(|bt| t < bt)
         {
@@ -269,6 +321,33 @@ mod tests {
     }
 
     #[test]
+    fn reloading_draws_on_spare_magazines_until_they_run_out() {
+        let spec = WeaponKind::Rifle.spec();
+        let mut w = Weapon::new(WeaponKind::Rifle);
+        assert_eq!(w.reserve, spec.magazine * 4);
+        let mut shots = 0;
+        for _ in 0..20_000 {
+            shots += step_weapon(&mut w, &firing(), true) as usize;
+        }
+        // The loaded magazine and four spares, then nothing: no reload with nothing to load.
+        assert_eq!(shots, spec.magazine as usize * 5);
+        assert!(w.is_dry() && !w.is_reloading());
+        // A partial reload when there's less than a magazine spare.
+        w.reserve = 10;
+        assert!(!step_weapon(&mut w, &firing(), true));
+        for _ in 0..spec.reload_ticks {
+            step_weapon(&mut w, &PlayerInput::default(), true);
+        }
+        assert_eq!((w.ammo, w.reserve), (10, 0));
+        // Resupplying tops up the spares, but no further than you can carry.
+        assert!(w.give_magazines(2));
+        assert_eq!(w.reserve, spec.magazine * 2);
+        assert!(w.give_magazines(9));
+        assert!(w.is_full());
+        assert!(!w.give_magazines(1));
+    }
+
+    #[test]
     fn dead_players_cannot_fire() {
         let mut w = Weapon::new(WeaponKind::Rifle);
         assert!(!step_weapon(&mut w, &firing(), false));
@@ -305,7 +384,7 @@ mod tests {
     #[test]
     fn shots_hit_the_ground() {
         let ground = crate::map::test_range();
-        let t = level_hit(ground + Vec3::Y, ground - Vec3::Y).unwrap();
+        let t = level_hit(ground + Vec3::Y, ground - Vec3::Y, &crate::level::NO_RUBBLE).unwrap();
         assert!((t - 0.5).abs() < 1e-3, "{t}");
     }
 }

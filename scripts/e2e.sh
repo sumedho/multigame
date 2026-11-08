@@ -81,6 +81,11 @@ run() { # mode
         local at=$(state | jq -c ".vehicles[] | select(.id==$buggy) | .pos | .[0] += 30")
         local attacker=$(state | jq '.players[] | select(.bot|not) | select(.team=="Ember") | .id')
         api "{\"cmd\":\"teleport\",\"id\":$attacker,\"pos\":$at}" > /dev/null
+        # Ammo is limited, and a moving buggy takes a lot of rounds: keep the attacker supplied.
+        ( for i in $(seq 1 20); do
+            sleep 2
+            api "{\"cmd\":\"set_ammo\",\"id\":$attacker,\"reserve\":999}" > /dev/null
+          done ) &
       else
         $client --script gunner --team cobalt > $dir/client2.log 2>&1 &
       fi ;;

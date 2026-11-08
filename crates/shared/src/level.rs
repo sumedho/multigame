@@ -3,6 +3,7 @@
 //! server agree on it without sending any level data.
 
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 pub use crate::map::arena_half;
 
@@ -12,12 +13,18 @@ pub struct Block {
     pub half_size: Vec3,
     /// Palette index, used only by the client for colouring.
     pub palette: u8,
+    /// How much blast it takes to destroy (see `Explosion::wreck`); 0 = indestructible.
+    pub toughness: u16,
 }
 
 impl Block {
     fn new(min: Vec3, size: Vec3, palette: u8) -> Self {
         let half_size = size * 0.5;
-        Self { center: min + half_size, half_size, palette }
+        Self { center: min + half_size, half_size, palette, toughness: 0 }
+    }
+
+    pub fn destructible(&self) -> bool {
+        self.toughness > 0
     }
 
     pub fn aabb(&self) -> Aabb {
@@ -69,6 +76,64 @@ impl Aabb {
             }
         }
         Some(t_min)
+    }
+}
+
+/// Which of the level's blocks have been destroyed (by index into the level's blocks). Lives on
+/// the match entity and is replicated, so movement, shots and vehicle colliders agree on both
+/// sides; a new round clears it.
+#[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Rubble {
+    bits: Vec<u64>,
+}
+
+/// No rubble: the level as built. For things that don't care (spawn spots, the editor, tests).
+pub static NO_RUBBLE: Rubble = Rubble { bits: Vec::new() };
+
+impl Rubble {
+    pub fn is_destroyed(&self, i: usize) -> bool {
+        self.bits.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
+    }
+
+    pub fn destroy(&mut self, i: usize) {
+        if self.bits.len() <= i / 64 {
+            self.bits.resize(i / 64 + 1, 0);
+        }
+        self.bits[i / 64] |= 1 << (i % 64);
+    }
+
+    pub fn count(&self) -> usize {
+        self.bits.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub fn clear(&mut self) {
+        self.bits.clear();
+    }
+}
+
+/// Destructible pieces are at most this long (and this tall), so a blast knocks a hole in a wall
+/// rather than taking the whole thing.
+const PIECE: f32 = 3.0;
+const PIECE_HEIGHT: f32 = 4.0;
+
+/// Toughness of ordinary destructible blocks (walls, crates, bridges) and of sandbags.
+pub const TOUGHNESS: u16 = 100;
+const SANDBAG_TOUGHNESS: u16 = 160;
+
+/// Split a block into roughly equal pieces no longer than [`PIECE`] (and [`PIECE_HEIGHT`]).
+fn chop(b: Block, out: &mut Vec<Block>) {
+    let size = b.half_size * 2.0;
+    let n = |len: f32, max: f32| (len / max - 0.05).ceil().max(1.0) as usize;
+    let (nx, ny, nz) = (n(size.x, PIECE), n(size.y, PIECE_HEIGHT), n(size.z, PIECE));
+    let piece = size / Vec3::new(nx as f32, ny as f32, nz as f32);
+    let min = b.center - b.half_size;
+    for ix in 0..nx {
+        for iy in 0..ny {
+            for iz in 0..nz {
+                let at = min + piece * Vec3::new(ix as f32, iy as f32, iz as f32);
+                out.push(Block { toughness: b.toughness, ..Block::new(at, piece, b.palette) });
+            }
+        }
     }
 }
 
@@ -128,6 +193,7 @@ pub fn build_blocks(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> Vec<
     let mut out = Vec::new();
     for s in &m.structures {
         let g = grid.height(s.x, s.z);
+        let start = out.len();
         match s.kind.as_str() {
             "tower" => tower(&mut out, s.x, s.z, g),
             "bunker" => bunker(&mut out, s.x, s.z, g),
@@ -139,8 +205,19 @@ pub fn build_blocks(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> Vec<
             "ruin" => ruin(&mut out, s, grid),
             "rocks" => rocks(&mut out, s, grid),
             "house" => house(&mut out, s, g),
+            "bridge" => bridge(&mut out, s, grid),
             "compound" => compound(&mut out, s, g),
             other => panic!("unknown structure kind {other:?} in the map"),
+        }
+        // What can be blown up: walls of all kinds, sandbags, ruins and bridges; not towers,
+        // bunkers, rocks, or houses' floors and stairs (so the buildings stay standing).
+        for b in &mut out[start..] {
+            b.toughness = match s.kind.as_str() {
+                "wall" | "ruin" | "compound" | "bridge" => TOUGHNESS,
+                "house" if b.palette == PALETTE_HOUSE => TOUGHNESS,
+                "sandbags" => SANDBAG_TOUGHNESS,
+                _ => 0,
+            };
         }
     }
 
@@ -161,14 +238,19 @@ pub fn build_blocks(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> Vec<
         let half = size / 2.0;
         let corners = [(-half, -half), (half, -half), (-half, half), (half, half)];
         let ground = corners.iter().map(|(dx, dz)| grid.height(x + dx, z + dz)).fold(f32::MAX, f32::min);
-        let crate_block = on_ground((x - half, z - half), Vec3::splat(size), ground, 4 + (i % 3) as u8);
+        let crate_block =
+            Block { toughness: TOUGHNESS, ..on_ground((x - half, z - half), Vec3::splat(size), ground, 4 + (i % 3) as u8) };
         // Keep bases and vehicle spawns clear.
         if crate::conquest::near_objective_in(m, grid, &crate_block.aabb()) {
             continue;
         }
         out.push(crate_block);
     }
-    out
+    let mut chopped = Vec::with_capacity(out.len() * 2);
+    for b in out {
+        if b.destructible() { chop(b, &mut chopped) } else { chopped.push(b) }
+    }
+    chopped
 }
 
 /// Broken walls round a `w` x `d` footprint (up to `h` tall), with gaps to get in through, and a
@@ -409,6 +491,50 @@ fn compound(out: &mut Vec<Block>, s: &crate::map::StructureJson, g: f32) {
             ops.push(Opening { at, width: 3.0, bottom: lift + 0.9, top: h + lift + 1.0 });
         }
         wall_with_openings(out, along_x, a0, a1, f, THICK, base, g + h, &ops, PALETTE_COMPOUND);
+    }
+}
+
+/// A bridge `w` x `d`, spanning the longer side: a deck level with the higher bank (so you walk
+/// on and off it), with railings along both sides.
+fn bridge(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::terrain::Grid) {
+    let (w, d) = (s.w.max(2.0), s.d.max(2.0));
+    let along_x = w >= d;
+    let (len, width) = if along_x { (w, d) } else { (d, w) };
+    let end = |sign: f32| {
+        if along_x { grid.height(s.x + sign * len / 2.0, s.z) } else { grid.height(s.x, s.z + sign * len / 2.0) }
+    };
+    let top = end(-1.0).max(end(1.0)) + 0.1;
+    let (hx, hz) = if along_x { (len / 2.0, width / 2.0) } else { (width / 2.0, len / 2.0) };
+    solid(out, Vec3::new(s.x - hx, top - 0.6, s.z - hz), Vec3::new(s.x + hx, top, s.z + hz), PALETTE_FLOOR);
+    // Steps down off the end on a lower bank, so you can walk on and off.
+    for sign in [-1.0f32, 1.0] {
+        let mut k = 1;
+        loop {
+            let h = top - k as f32 * 0.4;
+            let (a, b) = (len / 2.0 + (k - 1) as f32 * 0.6, len / 2.0 + k as f32 * 0.6);
+            let (cx, cz) = if along_x { (s.x + sign * (a + b) / 2.0, s.z) } else { (s.x, s.z + sign * (a + b) / 2.0) };
+            let ground = grid.height(cx, cz);
+            if h <= ground + 0.05 || k > 12 {
+                break;
+            }
+            let (min, max) = if along_x {
+                let (x0, x1) = if sign > 0.0 { (s.x + a, s.x + b) } else { (s.x - b, s.x - a) };
+                (Vec3::new(x0, ground - SINK, s.z - hz), Vec3::new(x1, h, s.z + hz))
+            } else {
+                let (z0, z1) = if sign > 0.0 { (s.z + a, s.z + b) } else { (s.z - b, s.z - a) };
+                (Vec3::new(s.x - hx, ground - SINK, z0), Vec3::new(s.x + hx, h, z1))
+            };
+            solid(out, min, max, PALETTE_FLOOR);
+            k += 1;
+        }
+    }
+    for side in [-1.0, 1.0] {
+        let (min, max) = if along_x {
+            (Vec3::new(s.x - hx, top, s.z + side * hz - 0.15), Vec3::new(s.x + hx, top + 1.0, s.z + side * hz + 0.15))
+        } else {
+            (Vec3::new(s.x + side * hx - 0.15, top, s.z - hz), Vec3::new(s.x + side * hx + 0.15, top + 1.0, s.z + hz))
+        };
+        solid(out, min, max, PALETTE_HOUSE);
     }
 }
 

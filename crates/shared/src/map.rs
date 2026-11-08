@@ -28,6 +28,9 @@ pub struct MapDef {
     pub points: Vec<PointJson>,
     pub vehicles: Vec<VehicleJson>,
     pub structures: Vec<StructureJson>,
+    /// Ammo crates, health packs and vehicle rearm pads.
+    #[serde(default)]
+    pub supplies: Vec<SupplyJson>,
     pub crates: CratesDef,
     /// A flat, empty area (no structures or crates) used by tests.
     pub test_range: Circle,
@@ -49,6 +52,10 @@ pub struct TerrainDef {
     /// Make the hills the same for both teams.
     #[serde(default, skip_serializing_if = "Symmetry::is_none")]
     pub symmetry: Symmetry,
+    /// Sea level: ground below it is ocean. With a negative `edge_rise` (the edge falls away) this
+    /// makes an island.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sea_level: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -81,6 +88,17 @@ pub enum Feature {
     Plateau { x: f32, z: f32, radius: f32, height: f32 },
     /// A track: the ground is levelled across it, so vehicles can run along it.
     Road { points: Vec<[f32; 2]>, width: f32 },
+    /// Water in a channel along a path: too deep to wade (you swim, and drown if you stay in),
+    /// except at `fords`, shallow crossings near the given points. Hover vehicles skim over it.
+    River {
+        points: Vec<[f32; 2]>,
+        width: f32,
+        depth: f32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fords: Vec<[f32; 2]>,
+    },
+    /// A round body of water (a pond or lake), `depth` deep in the middle with sloping shores.
+    Lake { x: f32, z: f32, radius: f32, depth: f32 },
 }
 
 impl Feature {
@@ -90,6 +108,8 @@ impl Feature {
             Feature::Trench { .. } => "trench",
             Feature::Plateau { .. } => "plateau",
             Feature::Road { .. } => "road",
+            Feature::River { .. } => "river",
+            Feature::Lake { .. } => "lake",
         }
     }
 }
@@ -117,6 +137,7 @@ pub struct VehicleJson {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StructureJson {
+    /// "bridge" (a deck `w` x `d` over water, spanning the longer side, with railings),
     /// "tower", "bunker", "wall", "sandbags" (a low wall), "ruin" (broken walls round a w x d
     /// footprint), "rocks" (a cluster of boulders within `w` metres), "house" (a two-storey
     /// building, w x d, with stairs to the first floor and roof) or "compound" (a wall round a
@@ -148,6 +169,53 @@ impl StructureJson {
             "rocks" => self.w + 1.0,
             _ => self.w.max(self.d) * 0.5 + 2.0,
         }
+    }
+}
+
+/// Something to resupply from. Ammo crates and pads serve whichever team holds the nearest
+/// control point; health packs are for anyone.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SupplyJson {
+    pub kind: SupplyKind,
+    pub x: f32,
+    pub z: f32,
+    /// Roughly how far above the ground (e.g. 3.2 for a house's first floor): it rests on
+    /// whatever floor is below that.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub h: f32,
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum SupplyKind {
+    /// Stand by it to refill your spare magazines and grenades / charges.
+    Ammo,
+    /// Walk over it to heal; it comes back after a while.
+    Medkit,
+    /// A bigger heal that takes longer to come back.
+    BigMedkit,
+    /// Park a vehicle on it to rearm and slowly repair.
+    Pad,
+}
+
+impl SupplyKind {
+    pub const ALL: [SupplyKind; 4] = [SupplyKind::Ammo, SupplyKind::Medkit, SupplyKind::BigMedkit, SupplyKind::Pad];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SupplyKind::Ammo => "ammo crate",
+            SupplyKind::Medkit => "health pack",
+            SupplyKind::BigMedkit => "big health pack",
+            SupplyKind::Pad => "vehicle pad",
+        }
+    }
+
+    pub fn is_medkit(self) -> bool {
+        matches!(self, SupplyKind::Medkit | SupplyKind::BigMedkit)
     }
 }
 

@@ -209,7 +209,7 @@ pub fn spawn_spot_safe(def: &PointDef, seed: u64, enemies: &[Vec3]) -> Vec3 {
             .iter()
             .filter(|e| e.distance(p) < 90.0)
             .map(|e| {
-                let seen = crate::weapon::level_hit(*e + Vec3::Y * crate::movement::EYE_HEIGHT, body).is_none();
+                let seen = crate::weapon::level_hit(*e + Vec3::Y * crate::movement::EYE_HEIGHT, body, &crate::level::NO_RUBBLE).is_none();
                 // Being seen dominates; nearer is worse either way.
                 (if seen { 100.0 } else { 0.0 }) + 10.0 * (1.0 - e.distance(p) / 90.0)
             })
@@ -236,7 +236,8 @@ fn spawn_spots(def: &PointDef, seed: u64) -> Vec<Vec3> {
             let p = def.pos + Vec3::new(angle.cos(), 0.0, angle.sin()) * ring;
             p.with_y(crate::terrain::height_at(p))
         })
-        .filter(|p| !collides_with_level(*p))
+        // Not in a block, and not in the water.
+        .filter(|p| !collides_with_level(*p, &crate::level::NO_RUBBLE) && crate::terrain::water_level(p.x, p.z).is_none())
         .collect()
 }
 
@@ -396,7 +397,7 @@ mod tests {
     fn spawn_spots_are_clear() {
         for def in points() {
             for seed in 0..12 {
-                assert!(!collides_with_level(spawn_spot(&def, seed)), "{} {seed}", def.name);
+                assert!(!collides_with_level(spawn_spot(&def, seed), &crate::level::NO_RUBBLE), "{} {seed}", def.name);
             }
         }
     }

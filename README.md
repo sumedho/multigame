@@ -38,7 +38,7 @@ cd crates/client && trunk serve     # then open the URL the server printed:
 
 Click the window to capture the mouse. Hold Tab for the scoreboard. Controls: WASD to move, Space to jump, Shift to sprint,
 left mouse to fire, right mouse to aim down the sights (a slight zoom; the marksman rifle's scope
-zooms further), R to reload, G to use your gadget, E to
+zooms further), R to reload, G to use your gadget, F to set off your charges (engineer), E to
 get in or out of a vehicle, T to switch team, Q to pick your next class, 1-5 to choose where to
 respawn, Esc to release the mouse.
 
@@ -47,15 +47,30 @@ respawn, Esc to release the mouse.
 | Class    | Weapon         | Gadget (G)                                                       |
 |----------|----------------|------------------------------------------------------------------|
 | Assault  | Plasma rifle   | Grenades (2)                                                     |
-| Engineer | Carbine        | Hold by a vehicle to repair it; otherwise plant an anti-vehicle mine (3) |
-| Medic    | Carbine        | Hold to heal the nearest hurt teammate (or yourself, slowly)    |
+| Engineer | Carbine        | Hold by a vehicle to repair it and load shells; otherwise stick a demolition charge (3) on what you're looking at (a wall, a bridge, a vehicle, the ground). F sets them off; on the ground or a wall they also go off under enemy vehicles |
+| Medic    | Carbine        | Hold to heal and hand ammo to the nearest teammate who needs it (or heal yourself, slowly) |
 | Recon    | Marksman rifle | Jetpack (hold G); right mouse zooms; one-shot headshots          |
+
+**Ammo and health**: you carry a loaded magazine and four spares (five for the marksman rifle),
+shown as `30 / 120`; reloading uses up the spares. Get more from:
+
+- **Ammo crates** (in the bases and in B, C and D's houses): stand by one to refill your spares and
+  grenades / charges. A crate only serves the team holding its point (its band glows their colour).
+- **Ammo pouches**: everyone who dies on foot drops one (a small glowing box, there for 20 s) with
+  two magazines in it, for anyone.
+- **Medics**: holding G next to a teammate heals them and hands them magazines.
+
+Health doesn't come back by itself: **health packs** (white, with a green cross) heal 40 when you
+walk over one hurt, and come back after 15 s. A big one on C's roof heals 100 (back after 30 s).
+There are packs upstairs in B, C and D's houses, in the trenches and in the ruins.
 
 **Vehicles**: each base has a buggy, a hover tank and a VTOL gunship; two more buggies sit on the
 flanks. Tank: the driver steers and aims the turret with the mouse, LMB fires the cannon (2.5s
-reload), with a gunner in the top hatch. Gunship: W/S/A/D thrust, Space up, Shift down, it turns
-to face your view, LMB fires the nose autocannon; there's a door gunner seat. An empty gunship
-falls out of the sky.
+reload, 12 shells), with a gunner in the top hatch. Gunship: W/S/A/D thrust, Space up, Shift down,
+it turns to face your view, LMB fires the nose autocannon, which overheats after about 4 s of
+steady fire (fire in bursts); there's a door gunner seat. An empty gunship falls out of the sky.
+**Pads** (hexagons in the bases and by B and D) rearm and slowly repair a vehicle parked on one,
+if your team holds the point; an engineer can also load shells by hand.
 
 **Map**: *Highlands*, 400 x 400 m of rolling low-poly terrain (`crates/shared/maps/highlands.json`),
 bases about 320 m apart.
@@ -75,7 +90,10 @@ walled compound: doorways, windows to shoot through, stairs to the first floor a
 flag flies up there, and the capture zone covers every floor), and a perimeter wall with gates,
 firing slots and collapsed stretches to vault. B, to the north, sits on a raised plateau with
 open ground round it; C, in the centre, is linked to B and D by trenches; D, to the south, is down
-in a sunken quarry among boulders. Ridges split each side into north, centre and south lanes, with gaps to switch
+in a sunken quarry among boulders. A river runs between each base and the middle: on foot you
+cross at its bridges (the centre lane and the roads) or wade the shallow fords (north and south
+lanes). Fall in and you swim: slowly, gun stowed, with six seconds of air before you drown.
+Hover vehicles skim straight over. Ridges split each side into north, centre and south lanes, with gaps to switch
 between them, and roads lead from the bases out to the flanks. Edit it with the map editor
 (`cargo run -p editor`, see `crates/editor/README.md`).
 
@@ -158,5 +176,13 @@ See CLAUDE.md for how these fit together.
    - ✅ Map editor (egui + 3D view): edit points, vehicles, structures and terrain features
      (ridges, trenches, plateaus, roads); sightline-exposure overlay; one-click bot playtests with
      death and traffic heatmaps. Highlands redesigned with it (lanes, loops, safe spawns).
+   - ✅ Water: rivers with bridges and fords, ponds, and the sea; swimming, and drowning.
+   - ✅ Destruction and blasts: explosions throw people and vehicles about; walls, houses' walls,
+     compounds, crates, sandbags and bridges are built from pieces that blasts knock out (a tank
+     shell makes a hole, two grenades do, a charge breaches a wall or drops a bridge into the
+     river). Everything's rebuilt for the next round.
+   - ✅ Limited ammo and resupplying: spare magazines, ammo crates, dropped pouches, medics
+     handing out ammo; health packs; tank shells and an overheating autocannon, with rearm pads
+     and engineers. Bots go and resupply.
    - Hosting: a public server with a real certificate, and the browser build on the web.
    - Tuning from real play.

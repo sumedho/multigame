@@ -20,7 +20,7 @@ start=$(date +%s)
 while [ $(( $(date +%s) - start )) -lt $SECS ]; do
   sleep 5
   curl -s -m 2 localhost:5996/state | jq -c --argjson t $(( $(date +%s) - start )) \
-    '{t: $t, tick, match, players: [.players[] | {name, team, class, pos, alive, seat: (.seat.seat // null)}]}' \
+    '{t: $t, tick, match, players: [.players[] | {name, team, class, pos, alive, seat: (.seat.seat // null), rounds: (.ammo + .reserve)}], tanks: [.vehicles[] | select(.kind=="Tank") | .gun.ammo]}' \
     >> $D/samples.jsonl 2>/dev/null
 done
 wait
@@ -48,6 +48,11 @@ jq -s '[.[] | select(.type=="player_respawned" or .type=="player_hit")] as $ev
   | [$spawns[] as $s | ([$ev[] | select(.type=="player_hit" and .tick > $s.tick and (.victim==$s.peer or .attacker==$s.peer))][0].tick) as $t
      | select($t != null) | (($t - $s.tick) / 64)] | sort
   | if length == 0 then "none" else {n: length, median: (.[length/2|floor] | . * 10 | floor / 10), p75: (.[length*3/4|floor] | . * 10 | floor / 10)} end' $E -c
+echo "-- resupply (magazines from crates / medics, pickups, and how often people were out of ammo)"
+jq -r 'select(.type=="resupplied") | "from \(.from)"' $E | sort | uniq -c
+jq -r 'select(.type=="picked_up") | .item' $E | sort | uniq -c
+jq -s '{alive_samples_out_of_ammo: ([.[].players[] | select(.alive and .seat == null)] | (map(select(.rounds == 0)) | length) as $dry | "\($dry) of \(length)"),
+  tank_samples_out_of_shells: ([.[].tanks[]] | "\(map(select(. == 0)) | length) of \(length)")}' $D/samples.jsonl -c
 echo "-- tick rate"
 jq -s '{rate: ((.[-1].tick - .[0].tick) / ((.[-1].t - .[0].t) | if . == 0 then 1 else . end) | floor)}' $D/samples.jsonl -c
 echo "-- errors: $(cat $D/*.log | grep -E 'ERROR|panicked' | grep -vc server_late_input_mismatch) (plus $(cat $D/*.log | grep -c server_late_input_mismatch) late inputs)"

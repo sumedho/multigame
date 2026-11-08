@@ -77,7 +77,7 @@ const ACCENT: Color = Color::srgb(0.30, 0.90, 1.0);
 const DIM: Color = Color::srgb(0.62, 0.68, 0.75);
 
 fn font(size: f32) -> TextFont {
-    TextFont { font_size: FontSize::Px(size), ..default() }
+    crate::hud::hud_font(size)
 }
 
 fn spawn_menu(mut commands: Commands, settings: Res<Settings>, args: Res<Args>) {
@@ -268,8 +268,8 @@ fn class_of(settings: &Settings) -> Class {
 fn blurb(class: Class) -> &'static str {
     match class {
         Class::Assault => "Plasma rifle. G throws a grenade (2).",
-        Class::Engineer => "Carbine. G repairs a vehicle you're next to, otherwise plants an anti-vehicle mine (3).",
-        Class::Medic => "Carbine. Hold G to heal the nearest hurt teammate, or yourself.",
+        Class::Engineer => "Carbine. G repairs (and reloads) a vehicle you're next to, otherwise sticks a demolition charge (3) on whatever you're looking at; F sets them off. Charges blow holes in walls and bridges, and go off under enemy vehicles.",
+        Class::Medic => "Carbine. Hold G to heal and hand ammo to the nearest teammate who needs it, or heal yourself.",
         Class::Recon => "Marksman rifle (right mouse to zoom). Hold G for the jetpack.",
     }
 }

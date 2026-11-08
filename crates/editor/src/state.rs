@@ -25,6 +25,8 @@ pub enum Selection {
     Point(usize),
     Vehicle(usize),
     Structure(usize),
+    /// An ammo crate, health pack or vehicle pad.
+    Supply(usize),
     Feature(usize),
     /// One corner of a ridge, trench or road path.
     FeatureVertex(usize, usize),
@@ -96,6 +98,7 @@ impl Editor {
             Some(Selection::Point(i)) => i < m.points.len(),
             Some(Selection::Vehicle(i)) => i < m.vehicles.len(),
             Some(Selection::Structure(i)) => i < m.structures.len(),
+            Some(Selection::Supply(i)) => i < m.supplies.len(),
             Some(Selection::Feature(i)) => i < m.features.len(),
             Some(Selection::FeatureVertex(i, v)) => {
                 m.features.get(i).and_then(feature_path).is_some_and(|p| v < p.len())
@@ -123,6 +126,9 @@ impl Editor {
             Selection::Structure(i) => {
                 self.map.structures.remove(i);
             }
+            Selection::Supply(i) => {
+                self.map.supplies.remove(i);
+            }
             Selection::Feature(i) => {
                 self.map.features.remove(i);
             }
@@ -145,16 +151,16 @@ impl Editor {
 pub fn feature_path(f: &shared::map::Feature) -> Option<&Vec<[f32; 2]>> {
     use shared::map::Feature::*;
     match f {
-        Ridge { points, .. } | Trench { points, .. } | Road { points, .. } => Some(points),
-        Plateau { .. } => None,
+        Ridge { points, .. } | Trench { points, .. } | Road { points, .. } | River { points, .. } => Some(points),
+        Plateau { .. } | Lake { .. } => None,
     }
 }
 
 pub fn feature_path_mut(f: &mut shared::map::Feature) -> Option<&mut Vec<[f32; 2]>> {
     use shared::map::Feature::*;
     match f {
-        Ridge { points, .. } | Trench { points, .. } | Road { points, .. } => Some(points),
-        Plateau { .. } => None,
+        Ridge { points, .. } | Trench { points, .. } | Road { points, .. } | River { points, .. } => Some(points),
+        Plateau { .. } | Lake { .. } => None,
     }
 }
 
@@ -209,6 +215,18 @@ pub fn warnings(map: &MapDef, built: &Built) -> Vec<String> {
         }
         if pos.x.abs() > inner || pos.z.abs() > inner {
             out.push(format!("A {} spawns on the edge slope at ({:.0}, {:.0})", kind.spec().name, pos.x, pos.z));
+        }
+    }
+    if map.supplies.len() > 64 {
+        out.push(format!("{} supplies: only the first 64 health packs can be tracked", map.supplies.len()));
+    }
+    for s in shared::supply::supplies_in(map, &built.grid, &built.blocks) {
+        let probe = s.pos + Vec3::Y * 0.4;
+        if built.blocks.iter().any(|b| {
+            let a = b.aabb();
+            probe.cmpgt(a.min).all() && probe.cmplt(a.max).all()
+        }) {
+            out.push(format!("A {} is inside a block at ({:.0}, {:.0})", s.kind.name(), s.pos.x, s.pos.z));
         }
     }
     for p in &built.points {

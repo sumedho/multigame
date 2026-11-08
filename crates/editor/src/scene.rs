@@ -29,6 +29,7 @@ struct MapGeometry;
 #[derive(Resource)]
 struct SceneAssets {
     terrain_material: Handle<StandardMaterial>,
+    water_material: Handle<StandardMaterial>,
     cube: Handle<Mesh>,
     palette: Vec<Handle<StandardMaterial>>,
 }
@@ -69,6 +70,7 @@ fn setup(
         .collect();
     commands.insert_resource(SceneAssets {
         terrain_material: materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, ..default() }),
+        water_material: materials.add(water_material()),
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         palette,
     });
@@ -104,6 +106,10 @@ fn rebuild(
         Mesh3d(meshes.add(terrain_mesh(&built.grid, &overlay))),
         MeshMaterial3d(assets.terrain_material.clone()),
     ));
+    let water = shared::terrain::water_triangles(&built.grid);
+    if !water.is_empty() {
+        commands.spawn((MapGeometry, Mesh3d(meshes.add(flat_mesh(water))), MeshMaterial3d(assets.water_material.clone())));
+    }
     for block in &built.blocks {
         commands.spawn((
             MapGeometry,
@@ -112,6 +118,26 @@ fn rebuild(
             Transform::from_translation(block.center).with_scale(block.half_size * 2.0),
         ));
     }
+}
+
+/// Translucent blue water (the same look as the game's).
+fn water_material() -> StandardMaterial {
+    StandardMaterial {
+        base_color: Color::srgba(0.12, 0.38, 0.58, 0.72),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.15,
+        reflectance: 0.6,
+        ..default()
+    }
+}
+
+/// A mesh from triangles facing up.
+fn flat_mesh(points: Vec<[f32; 3]>) -> Mesh {
+    let count = points.len() as u32;
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; points.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
+        .with_inserted_indices(Indices::U32((0..count).collect()))
 }
 
 /// The terrain, flat-shaded and coloured like the game's, tinted by the overlay if there is one.
@@ -199,6 +225,33 @@ fn draw_gizmos(editor: Res<Editor>, built: Res<Built>, mut gizmos: Gizmos) {
         gizmos.arrow(pos, pos + rot * Vec3::NEG_Z * (kind.half().z + 3.0), color);
     }
 
+    // Supplies: crates orange, health packs green, pads as hexagons; on whatever floor they rest.
+    for (i, s) in shared::supply::supplies_in(&editor.map, &built.grid, &built.blocks).iter().enumerate() {
+        let selected = sel == Some(Selection::Supply(i));
+        let at = s.pos + Vec3::Y * 0.3;
+        match s.kind {
+            shared::map::SupplyKind::Pad => {
+                let color = if selected { SELECTED } else { Color::srgb(0.3, 0.9, 1.0) };
+                let ring = (0..=6).map(|k| {
+                    let a = k as f32 * core::f32::consts::TAU / 6.0;
+                    at + Vec3::new(a.cos(), 0.0, a.sin()) * shared::supply::PAD_RADIUS
+                });
+                gizmos.linestrip(ring, color);
+            }
+            kind => {
+                let color = if selected {
+                    SELECTED
+                } else if kind == shared::map::SupplyKind::Ammo {
+                    Color::srgb(1.0, 0.6, 0.15)
+                } else {
+                    Color::srgb(0.3, 1.0, 0.45)
+                };
+                gizmos.cube(Transform::from_translation(at + Vec3::Y * 0.2).with_scale(Vec3::splat(1.0)), color);
+                gizmos.line(at, at + Vec3::Y * 4.0, color);
+            }
+        }
+    }
+
     // Structures: their footprints.
     for (i, s) in editor.map.structures.iter().enumerate() {
         let color = if sel == Some(Selection::Structure(i)) { SELECTED } else { Color::srgba(1.0, 1.0, 1.0, 0.5) };
@@ -224,10 +277,11 @@ fn draw_gizmos(editor: Res<Editor>, built: Res<Built>, mut gizmos: Gizmos) {
                 Feature::Trench { .. } => Color::srgb(0.3, 0.6, 1.0),
                 Feature::Road { .. } => Color::srgb(0.85, 0.85, 0.85),
                 Feature::Plateau { .. } => Color::srgb(0.6, 0.9, 0.5),
+                Feature::River { .. } | Feature::Lake { .. } => Color::srgb(0.2, 0.5, 1.0),
             }
         };
         match f {
-            Feature::Plateau { x, z, radius, .. } => {
+            Feature::Plateau { x, z, radius, .. } | Feature::Lake { x, z, radius, .. } => {
                 gizmos.circle(flat(ground(*x, *z)), *radius, color);
             }
             _ => {

@@ -220,7 +220,7 @@ fn exit_spot(kind: Vehicle, vpos: Vec3, vrot: Quat) -> Vec3 {
             let p = vpos + yaw * o;
             p.with_y(feet_y(p))
         })
-        .find(|p| !collides_with_level(*p))
+        .find(|p| !collides_with_level(*p, &shared::level::NO_RUBBLE))
         .unwrap_or(vpos + Vec3::Y * (half.y + 0.05))
 }
 

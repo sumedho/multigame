@@ -16,6 +16,7 @@ pub mod events;
 pub mod gadgets;
 pub mod names;
 pub mod sim;
+pub mod supplies;
 pub mod vehicles;
 
 use bevy::prelude::*;
@@ -41,6 +42,7 @@ impl Plugin for GamePlugin {
             bots::BotsPlugin,
             vehicles::VehiclesPlugin,
             names::NamesPlugin,
+            supplies::SuppliesPlugin,
         ));
     }
 }

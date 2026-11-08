@@ -110,8 +110,9 @@ pub fn selection_position(editor: &Editor, built: &Built) -> Option<Vec3> {
         Selection::Point(i) => (m.points[i].x, m.points[i].z),
         Selection::Vehicle(i) => (m.vehicles[i].x, m.vehicles[i].z),
         Selection::Structure(i) => (m.structures[i].x, m.structures[i].z),
+        Selection::Supply(i) => (m.supplies[i].x, m.supplies[i].z),
         Selection::Feature(i) => match &m.features[i] {
-            shared::map::Feature::Plateau { x, z, .. } => (*x, *z),
+            shared::map::Feature::Plateau { x, z, .. } | shared::map::Feature::Lake { x, z, .. } => (*x, *z),
             f => {
                 let p = crate::state::feature_path(f)?;
                 (p[0][0], p[0][1])

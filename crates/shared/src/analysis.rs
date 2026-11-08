@@ -33,7 +33,7 @@ impl CellMap {
 pub fn can_see(grid: &Grid, blocks: &[&Block], a: Vec3, b: Vec3) -> bool {
     let eye = a + Vec3::Y * crate::movement::EYE_HEIGHT;
     let body = b + Vec3::Y * 1.1;
-    grid.segment_hit(eye, body).is_none() && !blocks.iter().any(|bl| bl.aabb().segment_hit(eye, body).is_some())
+    grid.segment_hit_surface(eye, body).is_none() && !blocks.iter().any(|bl| bl.aabb().segment_hit(eye, body).is_some())
 }
 
 /// Exposure: for each `cell`-sized square, the fraction of ground within `range` metres from which

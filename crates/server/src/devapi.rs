@@ -164,6 +164,7 @@ fn state(world: &mut World) -> Value {
                 "goal": shared::conquest::points()[b.goal].name.to_string(),
                 "engaged": b.engaged,
                 "ride": b.ride.map(|v| v.to_bits()),
+                "resupplying": b.resupplying,
             })),
             "scripted": scripted.is_some(),
             "pos": v3(pos.0),
@@ -174,6 +175,7 @@ fn state(world: &mut World) -> Value {
             "alive": health.is_alive(),
             "respawn_in_ticks": health.respawn_in,
             "ammo": weapon.ammo,
+            "reserve": weapon.reserve,
             "reloading": weapon.is_reloading(),
             "kills": score.kills,
             "deaths": score.deaths,
@@ -189,12 +191,14 @@ fn state(world: &mut World) -> Value {
         &av::Position,
         &av::Rotation,
         &av::LinearVelocity,
+        &shared::vehicle::VehicleWeapon,
     ), With<Vehicle>>();
-    for (e, kind, hull, pos, rot, vel) in q.iter(world) {
+    for (e, kind, hull, pos, rot, vel, gun) in q.iter(world) {
         vehicles.push(json!({
             "id": e.to_bits(),
             "kind": format!("{kind:?}"),
             "hull": hull.0,
+            "gun": {"ammo": gun.ammo, "heat": gun.heat, "overheated": gun.overheated},
             "pos": v3(pos.0),
             "yaw": round(yaw_of(rot.0)),
             "upright": round((rot.0 * Vec3::Y).y),
@@ -245,6 +249,13 @@ fn state(world: &mut World) -> Value {
         "tick": tick(world),
         "map": {"name": shared::map::map().name, "test_range": v3(shared::map::test_range())},
         "match": match_state,
+        "rubble": world.query::<&shared::level::Rubble>().iter(world).next().map_or(0, |r| r.count()),
+        "health_packs_taken": world
+            .query::<&shared::supply::SupplyState>()
+            .iter(world)
+            .next()
+            .map_or(0, |s| s.taken.count_ones()),
+        "pouches": world.query_filtered::<(), With<shared::supply::AmmoPouch>>().iter(world).count(),
         "points": points.into_iter().map(|p| p.1).collect::<Vec<_>>(),
         "players": players,
         "vehicles": vehicles,
@@ -304,6 +315,7 @@ fn input_arg(cmd: &Value) -> PlayerInput {
         interact: flag("interact"),
         spawn_at: i.get("spawn_at").and_then(Value::as_u64).unwrap_or(0) as u8,
         gadget: flag("gadget"),
+        detonate: flag("detonate"),
         class_choice: i.get("class_choice").and_then(Value::as_u64).unwrap_or(0) as u8,
         look: Look { yaw: f("yaw"), pitch: f("pitch") },
     }
@@ -314,12 +326,16 @@ fn input_arg(cmd: &Value) -> PlayerInput {
 /// - `teleport {id, pos}`: move a player or vehicle (stops it).
 /// - `set_health {id, hp}` / `kill {id}`: a player.
 /// - `set_hull {id, hull}`: a vehicle. 0 destroys it.
+/// - `set_ammo {id, ammo?, reserve?}`: a player's magazine / spare rounds; or a vehicle gun's
+///   rounds (`ammo`) and `heat` (1000 = overheated).
 /// - `seat {id, vehicle, seat: "driver"|"gunner"}` / `unseat {id}`.
 /// - `spawn_bot {pos?}` / `spawn_vehicle {pos, yaw?, kind?: "buggy"|"tank"|"gunship"}` / `despawn {id}`.
 /// - `set_team {id, team: "Cobalt"|"Ember"}`: moves a player (respawns them at their new base).
 /// - `set_class {id, class: "Assault"|"Engineer"|"Medic"|"Recon"}`: re-equips immediately.
 /// - `set_tickets {team, tickets}`: e.g. to test the end of a round.
 /// - `set_point {point: "A".."E", owner: "Cobalt"|"Ember"|null}`.
+/// - `explode {at, radius?, damage?, push?, wreck?, by?}`: a blast (default: a tank shell's push and
+///   wreck, no damage). `by` (a player id) is needed for damage.
 /// - `input {id, input: {forward, strafe, jump, sprint, fire, reload, interact, yaw, pitch}, ticks?}`:
 ///   drive a bot (or replace its AI). Without `ticks` it holds until `clear_input {id}`.
 fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
@@ -357,6 +373,27 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
                 cause: KillCause::Plasma,
                 from: Vec3::ZERO,
             });
+        }
+        "set_ammo" => {
+            let e = entity_arg(world, cmd, "id")?;
+            let n = |k: &str| cmd.get(k).and_then(Value::as_u64).map(|v| v as u16);
+            if let Some(mut gun) = world.get_mut::<shared::vehicle::VehicleWeapon>(e) {
+                if let Some(a) = n("ammo") {
+                    gun.ammo = a;
+                }
+                if let Some(h) = n("heat") {
+                    gun.heat = h.min(shared::vehicle::HEAT_MAX);
+                    gun.overheated = gun.heat == shared::vehicle::HEAT_MAX;
+                }
+            } else {
+                let mut w = world.get_mut::<Weapon>(e).ok_or("not a player or vehicle")?;
+                if let Some(a) = n("ammo") {
+                    w.ammo = a.min(w.kind.spec().magazine);
+                }
+                if let Some(r) = n("reserve") {
+                    w.reserve = r.min(w.kind.spec().max_reserve());
+                }
+            }
         }
         "set_hull" => {
             let e = entity_arg(world, cmd, "id")?;
@@ -463,6 +500,27 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
             let (_, mut st) = q.iter_mut(world).find(|(cp, _)| cp.def().name == name).ok_or("no such point")?;
             st.owner = owner;
             st.capture = owner.map_or(0.0, Team::sign);
+        }
+        "explode" => {
+            let at = vec3_arg(cmd, "at")?;
+            let damage = cmd.get("damage").and_then(Value::as_u64).unwrap_or(0) as u16;
+            let attacker = match cmd.get("by") {
+                Some(_) => entity_arg(world, cmd, "by")?,
+                None if damage == 0 => Entity::PLACEHOLDER,
+                None => return Err("damage needs \"by\"".into()),
+            };
+            let shell = shared::weapon::ShotKind::Shell.spec();
+            world.resource_mut::<crate::combat::Explosions>().0.push(crate::combat::Explosion {
+                at,
+                radius: f32_arg(cmd, "radius").unwrap_or(shell.splash_radius),
+                player_damage: damage,
+                vehicle_damage: damage,
+                attacker,
+                cause: KillCause::Shell,
+                exclude: None,
+                push: f32_arg(cmd, "push").unwrap_or(shell.push),
+                wreck: cmd.get("wreck").and_then(Value::as_u64).map_or(shell.wreck, |w| w as u16),
+            });
         }
         "clear_input" => {
             let e = entity_arg(world, cmd, "id")?;

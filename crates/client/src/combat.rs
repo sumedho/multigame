@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use lightyear::prelude::*;
 use shared::protocol::*;
 use shared::vehicle::{Seated, Vehicle, vehicle_hit};
-use shared::classes::{GrenadeMarker, MineMarker};
+use shared::classes::{GrenadeMarker, ChargeMarker};
 use shared::weapon::{self, ShotKind, WeaponKind};
 
 pub struct CombatPlugin;
@@ -32,7 +32,7 @@ impl Plugin for CombatPlugin {
             )
             .add_observer(attach_viewmodel)
             .add_observer(grenade_model)
-            .add_observer(mine_model);
+            .add_observer(charge_model);
     }
 }
 
@@ -59,8 +59,8 @@ struct CombatAssets {
     heavy_bolt: Handle<StandardMaterial>,
     grenade: Handle<Mesh>,
     grenade_material: Handle<StandardMaterial>,
-    mine: Handle<Mesh>,
-    mine_materials: [Handle<StandardMaterial>; 2],
+    charge: Handle<Mesh>,
+    charge_materials: [Handle<StandardMaterial>; 2],
     impact: Handle<Mesh>,
     impact_material: Handle<StandardMaterial>,
 }
@@ -127,8 +127,8 @@ fn init_assets(
             emissive: LinearRgba::rgb(3.0, 0.4, 0.1),
             ..default()
         }),
-        mine: meshes.add(Cylinder::new(0.35, 0.12)),
-        mine_materials: [
+        charge: meshes.add(Cuboid::new(0.32, 0.2, 0.32)),
+        charge_materials: [
             materials.add(StandardMaterial { base_color: shared::conquest::Team::Cobalt.color(), emissive: LinearRgba::rgb(0.2, 0.5, 2.0), ..default() }),
             materials.add(StandardMaterial { base_color: shared::conquest::Team::Ember.color(), emissive: LinearRgba::rgb(2.0, 0.6, 0.1), ..default() }),
         ],
@@ -223,10 +223,12 @@ fn fly_tracers(
     mut tracers: Query<(Entity, &mut Tracer, &mut Transform)>,
     players: Query<(&PlayerId, &Position, &Health), Or<(With<Interpolated>, With<LocalPlayer>)>>,
     vehicles: Query<(&Vehicle, &av::Position, &av::Rotation)>,
+    rubble: Query<&shared::level::Rubble>,
     assets: Res<CombatAssets>,
     mut commands: Commands,
 ) {
     let dt = time.delta_secs();
+    let rubble = rubble.iter().next().unwrap_or(&shared::level::NO_RUBBLE);
     for (entity, mut tracer, mut transform) in &mut tracers {
         let t = &mut *tracer;
         let spec = t.kind.spec();
@@ -234,7 +236,7 @@ fn fly_tracers(
         t.age += dt;
 
         // Stop at walls, and at any player body other than the shooter's.
-        let mut hit = weapon::level_hit(a, b);
+        let mut hit = weapon::level_hit(a, b, rubble);
         for (id, pos, health) in &players {
             if Some(id.0) == t.shooter || !health.is_alive() {
                 continue;
@@ -343,13 +345,15 @@ fn animate_viewmodel(
     time: Res<Time>,
     mut recoil: ResMut<Recoil>,
     aim: Res<crate::player::Aim>,
-    local: Query<(&Weapon, &Health, Option<&Seated>), With<LocalPlayer>>,
+    local: Query<(&Weapon, &Health, Option<&Seated>, &Position), With<LocalPlayer>>,
     mut gun: Single<(&mut Transform, &mut Visibility), (With<Viewmodel>, Without<MuzzleFlash>)>,
     mut flash: Single<&mut Visibility, With<MuzzleFlash>>,
 ) {
     let (weapon, alive) = match local.single() {
-        // Drivers have their hands on the controls.
-        Ok((w, h, seated)) => (*w, h.is_alive() && seated.is_none_or(|s| s.seat.can_shoot())),
+        // Drivers have their hands on the controls; swimmers can't shoot either.
+        Ok((w, h, seated, pos)) => {
+            (*w, h.is_alive() && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0))
+        }
         Err(_) => (Weapon::default(), false),
     };
     let (transform, visibility) = &mut *gun;
@@ -400,20 +404,20 @@ fn grenade_model(trigger: On<Add<GrenadeMarker>>, assets: Res<CombatAssets>, mut
     ));
 }
 
-fn mine_model(trigger: On<Add<MineMarker>>, mines: Query<&MineMarker>, assets: Res<CombatAssets>, mut commands: Commands) {
-    let Ok(mine) = mines.get(trigger.entity) else {
+fn charge_model(trigger: On<Add<ChargeMarker>>, charges: Query<&ChargeMarker>, assets: Res<CombatAssets>, mut commands: Commands) {
+    let Ok(charge) = charges.get(trigger.entity) else {
         return;
     };
     commands.entity(trigger.entity).insert((
-        Mesh3d(assets.mine.clone()),
-        MeshMaterial3d(assets.mine_materials[mine.0.index()].clone()),
+        Mesh3d(assets.charge.clone()),
+        MeshMaterial3d(assets.charge_materials[charge.0.index()].clone()),
         Transform::default(),
         Visibility::default(),
     ));
 }
 
-/// Grenades and mines are drawn where the server says they are.
-fn place_props(mut q: Query<(&Position, &mut Transform), Or<(With<GrenadeMarker>, With<MineMarker>)>>) {
+/// Grenades and charges are drawn where the server says they are.
+fn place_props(mut q: Query<(&Position, &mut Transform), Or<(With<GrenadeMarker>, With<ChargeMarker>)>>) {
     for (pos, mut t) in &mut q {
         t.translation = pos.0 + Vec3::Y * 0.06;
     }

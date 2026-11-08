@@ -24,7 +24,13 @@ pub struct Grid {
     pub origin: f32,
     /// `heights[ix * n + iz]`.
     pub heights: Vec<f32>,
+    /// Water surface height at each sample (`f32::NEG_INFINITY` where there's none). There's
+    /// water wherever this is above the ground.
+    pub water: Vec<f32>,
 }
+
+/// Deeper than this and you're swimming, not wading.
+pub const SWIM_DEPTH: f32 = 1.0;
 
 impl Grid {
     pub fn at(&self, ix: usize, iz: usize) -> f32 {
@@ -46,10 +52,37 @@ impl Grid {
         a + (b - a) * tz
     }
 
+    /// The water surface at a point, if there's water there.
+    pub fn water_level(&self, x: f32, z: f32) -> Option<f32> {
+        let ix = (((x - self.origin) / self.cell).round().max(0.0) as usize).min(self.n - 1);
+        let iz = (((z - self.origin) / self.cell).round().max(0.0) as usize).min(self.n - 1);
+        let level = self.water[ix * self.n + iz];
+        (level > self.height(x, z)).then_some(level)
+    }
+
+    /// How deep the water is at a point (0 on dry land).
+    pub fn water_depth(&self, x: f32, z: f32) -> f32 {
+        self.water_level(x, z).map_or(0.0, |w| w - self.height(x, z))
+    }
+
+    /// The ground, or the water's surface where that's higher: what shots and sight stop at.
+    pub fn surface(&self, x: f32, z: f32) -> f32 {
+        let ground = self.height(x, z);
+        self.water_level(x, z).map_or(ground, |w| w.max(ground))
+    }
+
+    /// Like [`Grid::segment_hit`], but stopping at the water's surface too.
+    pub fn segment_hit_surface(&self, a: Vec3, b: Vec3) -> Option<f32> {
+        self.segment_hit_with(a, b, |p| p.y < self.surface(p.x, p.z))
+    }
+
     /// Where the segment `a -> b` first goes below the ground, as a fraction along it. Marches in
     /// steps of at most a metre, then refines by bisection.
     pub fn segment_hit(&self, a: Vec3, b: Vec3) -> Option<f32> {
-        let below = |p: Vec3| p.y < self.height(p.x, p.z);
+        self.segment_hit_with(a, b, |p| p.y < self.height(p.x, p.z))
+    }
+
+    fn segment_hit_with(&self, a: Vec3, b: Vec3, below: impl Fn(Vec3) -> bool) -> Option<f32> {
         if below(a) {
             return Some(0.0);
         }
@@ -93,6 +126,34 @@ pub fn height_at(p: Vec3) -> f32 {
 /// Where the segment `a -> b` first goes below the ground, as a fraction along it.
 pub fn segment_hit(a: Vec3, b: Vec3) -> Option<f32> {
     grid().segment_hit(a, b)
+}
+
+/// The water surface at a point on the game's map, if there's water there.
+pub fn water_level(x: f32, z: f32) -> Option<f32> {
+    grid().water_level(x, z)
+}
+
+/// Whether someone standing (or floating) with their feet at `feet` is out of their depth.
+pub fn is_swimming(feet: Vec3) -> bool {
+    water_level(feet.x, feet.z).is_some_and(|w| w - feet.y > SWIM_DEPTH && grid().water_depth(feet.x, feet.z) > SWIM_DEPTH)
+}
+
+/// The water's surface as triangles (three points each), for drawing: a flat quad over every grid
+/// cell that has water in it.
+pub fn water_triangles(g: &Grid) -> Vec<[f32; 3]> {
+    let mut out = Vec::new();
+    for ix in 0..g.n - 1 {
+        for iz in 0..g.n - 1 {
+            let corners = [(ix, iz), (ix + 1, iz), (ix, iz + 1), (ix + 1, iz + 1)];
+            let level = corners.iter().map(|&(x, z)| g.water[x * g.n + z]).fold(f32::NEG_INFINITY, f32::max);
+            if !corners.iter().any(|&(x, z)| g.water[x * g.n + z] > g.at(x, z)) {
+                continue;
+            }
+            let p = |x: usize, z: usize| [g.origin + x as f32 * g.cell, level, g.origin + z as f32 * g.cell];
+            out.extend([p(ix, iz), p(ix, iz + 1), p(ix + 1, iz), p(ix + 1, iz), p(ix, iz + 1), p(ix + 1, iz + 1)]);
+        }
+    }
+    out
 }
 
 /// The ground's physics collider and where to put it.
@@ -200,10 +261,61 @@ fn shaped(m: &MapDef, x: f32, z: f32) -> f32 {
                 let k = 1.0 - smooth(((d - radius) / 8.0).clamp(0.0, 1.0));
                 h += (target - h) * k;
             }
+            Feature::River { points, width, depth, fords } => {
+                let (d, [cx, cz]) = path_distance(points, x, z);
+                let half = width * 0.5;
+                if d < half + 3.0 {
+                    let surface = river_surface(m, cx, cz);
+                    // Shallow enough to wade at a ford.
+                    let ford = fords.iter().any(|f| ((f[0] - cx) * (f[0] - cx) + (f[1] - cz) * (f[1] - cz)).sqrt() < 6.0);
+                    let bed = surface - if ford { SWIM_DEPTH * 0.6 } else { *depth };
+                    // Flat bed over the middle, sloping up to the banks.
+                    let t = ((d - half * 0.55) / (half * 0.45 + 3.0)).clamp(0.0, 1.0);
+                    h = h.min(bed + (h - bed) * smooth(t));
+                }
+            }
+            Feature::Lake { x: lx, z: lz, radius, depth } => {
+                let d = ((x - lx) * (x - lx) + (z - lz) * (z - lz)).sqrt();
+                if d < radius + 6.0 {
+                    let bed = lake_surface(m, *lx, *lz) - depth;
+                    let t = (d / (radius + 6.0)).clamp(0.0, 1.0);
+                    h = h.min(bed + (h - bed) * smooth(t * t));
+                }
+            }
             Feature::Road { .. } => {}
         }
     }
     h
+}
+
+/// A river's surface next to the point (cx, cz) on its centre line: a little below the land there.
+fn river_surface(m: &MapDef, cx: f32, cz: f32) -> f32 {
+    hills(m, cx, cz) - 0.6
+}
+
+fn lake_surface(m: &MapDef, x: f32, z: f32) -> f32 {
+    hills(m, x, z) - 0.6
+}
+
+/// The water surface at a point: the sea, or a river or lake that reaches here
+/// (`f32::NEG_INFINITY` for none).
+fn water_at(m: &MapDef, x: f32, z: f32) -> f32 {
+    let mut level = m.terrain.sea_level.unwrap_or(f32::NEG_INFINITY);
+    for f in &m.features {
+        match f {
+            Feature::River { points, width, .. } => {
+                let (d, [cx, cz]) = path_distance(points, x, z);
+                if d < width * 0.5 + 3.0 {
+                    level = level.max(river_surface(m, cx, cz));
+                }
+            }
+            Feature::Lake { x: lx, z: lz, radius, .. } if ((x - lx) * (x - lx) + (z - lz) * (z - lz)).sqrt() < radius + 6.0 => {
+                level = level.max(lake_surface(m, *lx, *lz));
+            }
+            _ => {}
+        }
+    }
+    level
 }
 
 fn build_grid(m: &MapDef) -> Grid {
@@ -222,7 +334,8 @@ fn build_grid(m: &MapDef) -> Grid {
             .map_or_else(|| shaped(m, x, z), |p| shaped(m, p.x, p.z))
     };
     let mut flats: Vec<(f32, f32, f32)> = Vec::new();
-    flats.extend(m.structures.iter().filter(|s| s.kind != "rocks").map(|s| (s.x, s.z, s.footprint())));
+    // (Not under rocks, which sit on the ground as it is, or bridges, which span rivers.)
+    flats.extend(m.structures.iter().filter(|s| s.kind != "rocks" && s.kind != "bridge").map(|s| (s.x, s.z, s.footprint())));
     flats.push((m.test_range.x, m.test_range.z, m.test_range.radius));
     flats.extend(m.vehicles.iter().map(|v| (v.x, v.z, 7.0)));
     flats.extend(m.points.iter().map(|p| (p.x, p.z, p.radius + 6.0)));
@@ -238,6 +351,7 @@ fn build_grid(m: &MapDef) -> Grid {
         .collect();
 
     let mut heights = Vec::with_capacity(n * n);
+    let mut water = Vec::with_capacity(n * n);
     for ix in 0..n {
         for iz in 0..n {
             let x = origin + ix as f32 * cell;
@@ -265,9 +379,10 @@ fn build_grid(m: &MapDef) -> Grid {
                 h += m.terrain.edge_rise * t * t;
             }
             heights.push(h);
+            water.push(water_at(m, x, z));
         }
     }
-    Grid { n, cell, origin, heights }
+    Grid { n, cell, origin, heights, water }
 }
 
 #[cfg(test)]
@@ -297,5 +412,28 @@ mod tests {
     fn the_game_grid_matches_a_fresh_build() {
         let fresh = Grid::build(map());
         assert_eq!(fresh.heights, grid().heights);
+    }
+
+    #[test]
+    fn rivers_are_deep_except_at_fords() {
+        let g = grid();
+        // The west river, between its centre-lane bridge and the south road's.
+        assert!(g.water_depth(-118.5, -25.0) > SWIM_DEPTH, "mid-river should be deep");
+        // A ford on the north lane.
+        let ford = g.water_depth(-117.5, 95.0);
+        assert!(ford > 0.0 && ford < SWIM_DEPTH, "the ford should be wadeable: {ford}");
+        // Dry land well away from it.
+        assert!(g.water_level(-90.0, -25.0).is_none());
+    }
+
+    #[test]
+    fn the_sea_floods_low_ground() {
+        let mut m = test_map(vec![]);
+        m.terrain.sea_level = Some(-3.0);
+        let g = Grid::build(&m);
+        let low = (0..g.n * g.n).find(|&i| g.heights[i] < -4.0).expect("some low ground");
+        let (x, z) = (g.origin + (low / g.n) as f32 * g.cell, g.origin + (low % g.n) as f32 * g.cell);
+        assert_eq!(g.water_level(x, z), Some(-3.0));
+        assert_eq!(g.surface(x, z), -3.0);
     }
 }

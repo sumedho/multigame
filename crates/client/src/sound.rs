@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use core::f32::consts::TAU;
 use shared::classes::{Class, Gadget};
 use shared::conquest::{MatchState, PointState, Team};
-use shared::protocol::Weapon;
+use shared::protocol::{Health, Weapon};
 use shared::vehicle::{Seat, Seated, Vehicle};
 use shared::weapon::ShotKind;
 use std::sync::Arc;
@@ -65,10 +65,16 @@ pub enum Sfx {
     TankEngine,
     GunshipEngine,
     Jetpack,
+    /// A wall or bridge coming down.
+    Crumble,
+    /// Picked up ammo or health.
+    Pickup,
+    /// The gunship's autocannon overheating.
+    Overheat,
 }
 
 impl Sfx {
-    const ALL: [Sfx; 20] = [
+    const ALL: [Sfx; 23] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Marksman,
@@ -89,6 +95,9 @@ impl Sfx {
         Sfx::TankEngine,
         Sfx::GunshipEngine,
         Sfx::Jetpack,
+        Sfx::Crumble,
+        Sfx::Pickup,
+        Sfx::Overheat,
     ];
 
     pub fn shot(kind: ShotKind) -> Sfx {
@@ -107,6 +116,7 @@ impl Sfx {
     fn range(self) -> f32 {
         match self {
             Sfx::Explosion | Sfx::Cannon => 30.0,
+            Sfx::Crumble => 22.0,
             Sfx::Marksman | Sfx::Autocannon => 18.0,
             Sfx::Rifle | Sfx::Carbine => 10.0,
             Sfx::GunshipEngine => 14.0,
@@ -205,24 +215,41 @@ fn add_listener(trigger: On<Add<FpsCamera>>, mut commands: Commands) {
 // Sounds driven by game state
 // ---------------------------------------------------------------------------------------------
 
-/// Reload whine when your weapon starts reloading; a blip when you throw a grenade or plant a mine.
+/// Reload whine when your weapon starts reloading; a blip when you throw a grenade or plant a
+/// charge; a chirp when you pick up ammo or health; a click when you pull the trigger with nothing
+/// left; a hiss when your gunship's cannon overheats.
 fn reload_and_gadget_sounds(
-    local: Query<(&Weapon, &Gadget), With<LocalPlayer>>,
-    mut last: Local<Option<(bool, u8)>>,
+    local: Query<(&Weapon, &Gadget, &Health, Option<&Seated>), With<LocalPlayer>>,
+    guns: Query<&shared::vehicle::VehicleWeapon>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    mut last: Local<Option<(bool, u8, u16, u16, bool, bool)>>,
     mut out: MessageWriter<PlaySfx>,
 ) {
-    let Ok((weapon, gadget)) = local.single() else {
+    let Ok((weapon, gadget, health, seated)) = local.single() else {
         *last = None;
         return;
     };
-    let now = (weapon.is_reloading(), gadget.charges);
-    if let Some((was_reloading, charges)) = *last {
+    let overheated = seated.and_then(|s| guns.get(s.vehicle).ok()).is_some_and(|g| g.overheated);
+    let now = (weapon.is_reloading(), gadget.charges, weapon.reserve, health.hp, health.is_alive(), overheated);
+    if let Some((was_reloading, charges, reserve, hp, was_alive, was_overheated)) = *last {
         if now.0 && !was_reloading {
             out.write(PlaySfx::local(Sfx::Reload).volume(0.6));
         }
         if now.1 < charges {
             out.write(PlaySfx::local(Sfx::Gadget).volume(0.7));
         }
+        // (Not the refill you get on respawning; and medics heal a point at a time, so a jump in
+        // health is a health pack.)
+        let refilled = now.2 > reserve || now.1 > charges || now.3 >= hp + 30;
+        if was_alive && now.4 && refilled {
+            out.write(PlaySfx::local(Sfx::Pickup).volume(0.6));
+        }
+        if now.5 && !was_overheated {
+            out.write(PlaySfx::local(Sfx::Overheat).volume(0.5));
+        }
+    }
+    if seated.is_none() && health.is_alive() && weapon.is_dry() && buttons.just_pressed(MouseButton::Left) {
+        out.write(PlaySfx::local(Sfx::Click));
     }
     *last = Some(now);
 }
@@ -410,6 +437,12 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::TankEngine => s.engine(&[(38.0, 0.7), (76.0, 0.4), (115.0, 0.2)], 0.35, 400.0, 6.0),
         Sfx::GunshipEngine => s.engine(&[(90.0, 0.4), (600.0, 0.08)], 0.6, 1200.0, 12.0),
         Sfx::Jetpack => s.engine(&[], 1.0, 2500.0, 9.0),
+        // A low rumble with plenty of clatter.
+        Sfx::Crumble => s.boom(1.5, 46.0, 24.0, 1600.0, 260.0, 2.5),
+        // A quick rising pair: something good happened.
+        Sfx::Pickup => s.notes(&[(660.0, 0.0, 0.07), (990.0, 0.06, 0.12)], 0.1),
+        // A long falling hiss.
+        Sfx::Overheat => s.zap(0.7, 3200.0, 500.0, 1.0),
     }
 }
 

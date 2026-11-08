@@ -99,7 +99,10 @@ pub struct Weapon {
     pub kind: crate::weapon::WeaponKind,
     /// Ticks until the next shot is allowed.
     pub cooldown: u16,
+    /// Rounds in the magazine.
     pub ammo: u16,
+    /// Spare rounds (reloading takes from these).
+    pub reserve: u16,
     /// Ticks of reload remaining; 0 when not reloading.
     pub reload: u16,
 }
@@ -119,6 +122,20 @@ impl Health {
 
     pub fn is_alive(&self) -> bool {
         self.respawn_in == 0
+    }
+}
+
+/// Ticks of breath left while swimming: in deep water it runs down, and at zero you drown. It
+/// refills (faster) once you're out.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Breath(pub u16);
+
+/// Six seconds in deep water.
+pub const BREATH_TICKS: u16 = 6 * crate::FIXED_TIMESTEP_HZ as u16;
+
+impl Default for Breath {
+    fn default() -> Self {
+        Breath(BREATH_TICKS)
     }
 }
 
@@ -163,13 +180,15 @@ pub enum KillCause {
     /// Killed when the vehicle you were in blew up.
     Explosion,
     Grenade,
-    Mine,
+    Charge,
     /// Tank shell.
     Shell,
     /// Gunship nose gun.
     Autocannon,
     /// Hit the ground too hard (aircraft).
     Crash,
+    /// Stayed out of their depth too long.
+    Drowned,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -222,6 +241,8 @@ pub struct PlayerInput {
     pub spawn_at: u8,
     /// Use your class gadget (G).
     pub gadget: bool,
+    /// Set off your charges (F, engineer).
+    pub detonate: bool,
     /// Class to respawn as: 0 = keep, 1..=4 = see `Class::from_choice`.
     pub class_choice: u8,
     /// The look direction is absolute (not a delta), so a dropped input packet can't make the
@@ -285,9 +306,10 @@ impl Plugin for ProtocolPlugin {
         app.component::<crate::classes::Class>().replicate();
         app.component::<crate::classes::Gadget>().replicate().predict();
         app.component::<crate::classes::GrenadeMarker>().replicate();
-        app.component::<crate::classes::MineMarker>().replicate();
+        app.component::<crate::classes::ChargeMarker>().replicate();
         app.component::<Health>().replicate();
         app.component::<Score>().replicate();
+        app.component::<Breath>().replicate();
 
         app.component::<crate::vehicle::Vehicle>().replicate();
         app.component::<crate::vehicle::VehicleHealth>().replicate();
@@ -298,6 +320,9 @@ impl Plugin for ProtocolPlugin {
         app.component::<crate::conquest::ControlPoint>().replicate();
         app.component::<crate::conquest::PointState>().replicate();
         app.component::<crate::conquest::MatchState>().replicate();
+        app.component::<crate::level::Rubble>().replicate();
+        app.component::<crate::supply::SupplyState>().replicate();
+        app.component::<crate::supply::AmmoPouch>().replicate();
         // Avian's Position/Rotation/velocities are registered by LightyearAvianPlugin.
     }
 }

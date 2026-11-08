@@ -1,7 +1,7 @@
 //! Selecting and dragging things with the mouse, plus keyboard shortcuts for editing.
 //!
-//! Left-click selects whatever is under the cursor (feature corners first, then vehicles, points,
-//! structures, features) and dragging moves it across the ground. With a ridge / trench / road
+//! Left-click selects whatever is under the cursor (feature corners first, then vehicles,
+//! supplies, points, structures, features) and dragging moves it across the ground. With a ridge / trench / road
 //! selected, Ctrl-click adds a corner at the cursor.
 
 use crate::state::{Built, Editor, Selection, feature_path, feature_path_mut};
@@ -114,6 +114,11 @@ fn pick(editor: &Editor, at: Vec2) -> Option<Selection> {
     if let Some(i) = m.vehicles.iter().position(|v| near(v.x, v.z, v.kind.half().z + 0.5)) {
         return Some(Selection::Vehicle(i));
     }
+    // Supplies before points: crates and health packs sit inside the points' zones.
+    let reach = |k: shared::map::SupplyKind| if k == shared::map::SupplyKind::Pad { shared::supply::PAD_RADIUS } else { 2.0 };
+    if let Some(i) = m.supplies.iter().position(|s| near(s.x, s.z, reach(s.kind))) {
+        return Some(Selection::Supply(i));
+    }
     if let Some(i) = m.points.iter().position(|p| near(p.x, p.z, p.radius)) {
         return Some(Selection::Point(i));
     }
@@ -122,7 +127,7 @@ fn pick(editor: &Editor, at: Vec2) -> Option<Selection> {
     }
     for (i, f) in m.features.iter().enumerate() {
         let hit = match f {
-            Feature::Plateau { x, z, radius, .. } => near(*x, *z, *radius),
+            Feature::Plateau { x, z, radius, .. } | Feature::Lake { x, z, radius, .. } => near(*x, *z, *radius),
             f => {
                 let path = feature_path(f).unwrap();
                 shared::terrain::path_distance(path, at.x, at.y).0 < 5.0
@@ -142,8 +147,9 @@ fn position(editor: &Editor, sel: Selection) -> Option<Vec2> {
         Selection::Point(i) => Vec2::new(m.points[i].x, m.points[i].z),
         Selection::Vehicle(i) => Vec2::new(m.vehicles[i].x, m.vehicles[i].z),
         Selection::Structure(i) => Vec2::new(m.structures[i].x, m.structures[i].z),
+        Selection::Supply(i) => Vec2::new(m.supplies[i].x, m.supplies[i].z),
         Selection::Feature(i) => match &m.features[i] {
-            Feature::Plateau { x, z, .. } => Vec2::new(*x, *z),
+            Feature::Plateau { x, z, .. } | Feature::Lake { x, z, .. } => Vec2::new(*x, *z),
             f => Vec2::from(feature_path(f)?[0]),
         },
         Selection::FeatureVertex(i, v) => Vec2::from(feature_path(&m.features[i])?[v]),
@@ -159,8 +165,9 @@ fn set_position(editor: &mut Editor, sel: Selection, to: Vec2) {
         Selection::Point(i) => (m.points[i].x, m.points[i].z) = (x, z),
         Selection::Vehicle(i) => (m.vehicles[i].x, m.vehicles[i].z) = (x, z),
         Selection::Structure(i) => (m.structures[i].x, m.structures[i].z) = (x, z),
+        Selection::Supply(i) => (m.supplies[i].x, m.supplies[i].z) = (x, z),
         Selection::Feature(i) => match &mut m.features[i] {
-            Feature::Plateau { x: px, z: pz, .. } => (*px, *pz) = (x, z),
+            Feature::Plateau { x: px, z: pz, .. } | Feature::Lake { x: px, z: pz, .. } => (*px, *pz) = (x, z),
             f => {
                 let path = feature_path_mut(f).unwrap();
                 let d = Vec2::new(x, z) - Vec2::from(path[0]);

@@ -179,6 +179,7 @@ fn buffer_input(
         reload: keys.pressed(KeyCode::KeyR),
         interact: keys.pressed(KeyCode::KeyE),
         gadget: keys.pressed(KeyCode::KeyG),
+        detonate: keys.pressed(KeyCode::KeyF),
         spawn_at,
         class_choice,
         look: look.0,
@@ -212,9 +213,11 @@ fn predict_local_player(
     mut query: Query<LocalSim, With<Predicted>>,
     vehicles: Query<VehicleState>,
     matches: Query<&shared::conquest::MatchState>,
+    rubble: Query<&shared::level::Rubble>,
     rollback: Option<Res<Rollback>>,
     mut shots: ResMut<PendingLocalShots>,
 ) {
+    let rubble = rubble.iter().next().unwrap_or(&shared::level::NO_RUBBLE);
     let obstacles = vehicle_obstacles(vehicles.iter().map(|(k, p, r, v, w, _)| (k, p, r, v, w)));
     // Frozen between rounds, like on the server.
     let live = matches.iter().next().is_none_or(|m| m.live());
@@ -223,7 +226,7 @@ fn predict_local_player(
         match seated {
             None => {
                 let jetpack = (*class == shared::classes::Class::Recon).then_some(&mut *gadget);
-                step_player(&mut pos, &mut vel, &mut look, &input.0, alive, &obstacles, jetpack)
+                step_player(&mut pos, &mut vel, &mut look, &input.0, alive, &obstacles, jetpack, rubble)
             }
             Some(seated) => {
                 // Seated: the vehicle carries us. If we're driving it, it's predicted, so pose
@@ -237,7 +240,8 @@ fn predict_local_player(
                 look.pitch = input.0.look.pitch;
             }
         }
-        let can_shoot = alive && seated.is_none_or(|s| s.seat.can_shoot());
+        // (Same rule as the server: not while swimming.)
+        let can_shoot = alive && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0);
         let fired = weapon::step_weapon(&mut weapon, &input.0, can_shoot);
         // During a rollback we're replaying ticks whose shots were already drawn.
         if fired && rollback.is_none() {

@@ -9,7 +9,7 @@ use shared::classes::{Class, Gadget, JET_FUEL};
 use shared::conquest::{CAPTURE_SECS, Team, points};
 use shared::protocol::*;
 use shared::vehicle::{BUGGY_MAX_HEALTH, Seat, Vehicle};
-use shared::weapon::{BODY_DAMAGE, MAX_HEALTH, RESPAWN_TICKS};
+use shared::weapon::{BODY_DAMAGE, MAX_HEALTH, RESPAWN_TICKS, ShotKind};
 
 /// A spot in the open, away from blocks and vehicles: the map's flat test range.
 #[allow(non_snake_case)]
@@ -134,7 +134,7 @@ fn firing_spot(target: Vec3, dist: f32) -> Vec3 {
         })
         .find(|p| {
             let eye = *p + Vec3::Y * shared::movement::EYE_HEIGHT;
-            !shared::movement::collides_with_level(*p) && shared::weapon::level_hit(eye, target).is_none()
+            !shared::movement::collides_with_level(*p, &shared::level::NO_RUBBLE) && shared::weapon::level_hit(eye, target, &shared::level::NO_RUBBLE).is_none()
         })
         .expect("no clear firing spot")
 }
@@ -144,7 +144,8 @@ fn player_by_buggy(sim: &mut Sim) -> (Entity, Entity) {
     sim.step_secs(1.0); // Let the buggies settle.
     let v = sim.vehicle_near(Vehicle::Buggy, points()[0].pos);
     let (vpos, ..) = sim.vehicle_pose(v);
-    let p = sim.spawn_player_on(Team::Cobalt, vpos.with_y(0.0) + Vec3::new(-2.0, 0.0, 0.0));
+    let at = vpos + Vec3::new(-2.0, 0.0, 0.0);
+    let p = sim.spawn_player_on(Team::Cobalt, at.with_y(shared::terrain::height(at.x, at.z)));
     (p, v)
 }
 
@@ -460,7 +461,7 @@ fn a_grenade_hurts_everyone_nearby_including_the_thrower() {
 }
 
 #[test]
-fn mines_blow_up_enemy_vehicles_but_ignore_infantry() {
+fn charges_on_the_ground_blow_up_enemy_vehicles_but_ignore_infantry() {
     let mut sim = Sim::new();
     let (driver, v) = player_by_buggy(&mut sim);
     sim.place_vehicle(v, OPEN_() + Vec3::new(0.0, 1.2, 15.0), 0.0);
@@ -468,7 +469,7 @@ fn mines_blow_up_enemy_vehicles_but_ignore_infantry() {
     sim.set_class(engineer, Class::Engineer);
     sim.hold(engineer, PlayerInput { gadget: true, ..default() }, 2);
     sim.step(2);
-    // Walk off the mine, and have an enemy soldier walk over it: nothing happens.
+    // Walk off the charge, and have an enemy soldier walk over it: nothing happens.
     sim.teleport(engineer, OPEN_() + Vec3::new(8.0, 0.0, 0.0));
     let walker = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(0.0, 0.0, 2.0));
     sim.hold(walker, PlayerInput { forward: 1, look: Look::default(), ..default() }, 40);
@@ -479,7 +480,7 @@ fn mines_blow_up_enemy_vehicles_but_ignore_infantry() {
     sim.seat_in(driver, v, Seat::Driver);
     sim.hold(driver, PlayerInput { forward: 1, look: Look::default(), ..default() }, 96);
     let lost = shared::vehicle::BUGGY_MAX_HEALTH - sim.try_get::<shared::vehicle::VehicleHealth>(v).map_or(0, |h| h.0);
-    assert!(lost >= 250, "the mine should have done most of its 300: lost {lost}");
+    assert!(lost >= 250, "the charge should have done most of its 300: lost {lost}");
 }
 
 #[test]
@@ -490,7 +491,7 @@ fn engineers_repair_vehicles() {
     sim.set_hull(v, 100);
     sim.hold(eng, PlayerInput { gadget: true, ..default() }, 64);
     assert!(sim.hull(v) >= 160, "repaired to {}", sim.hull(v));
-    assert_eq!(sim.get::<Gadget>(eng).charges, shared::classes::MINES, "repairing doesn't plant mines");
+    assert_eq!(sim.get::<Gadget>(eng).charges, shared::classes::CHARGES, "repairing doesn't plant charges");
 }
 
 #[test]
@@ -737,10 +738,459 @@ fn bots_drive_vehicles_to_the_objective() {
 #[test]
 fn bots_spread_over_several_objectives() {
     let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 12, ..default() });
-    // The objectives are a good 20 s run from the bases.
-    sim.step_secs(75.0);
+    // The objectives are a good 20 s run from the bases, across a river.
+    sim.step_secs(90.0);
     // Without shooting, bots capture: more than just the nearest point each way should have
     // changed hands (flankers go for the second one).
     let captured = sim.events_where(|e| matches!(e, GameEvent::PointCaptured { .. })).len();
     assert!(captured >= 3, "only {captured} captures");
+}
+
+/// Mid-river (the west river, between two of its bridges): deep water.
+fn river() -> Vec3 {
+    let (x, z) = (-118.5, -25.0);
+    Vec3::new(x, shared::terrain::height(x, z), z)
+}
+
+#[test]
+fn staying_in_deep_water_drowns_you() {
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Cobalt, river() + Vec3::Y * 3.0);
+    let tickets = sim.match_state().tickets;
+    sim.step_secs(5.0);
+    assert!(sim.health(p).is_alive(), "not yet");
+    assert!(sim.get::<Breath>(p).0 < BREATH_TICKS / 4, "breath should be running out");
+    sim.step_secs(1.5);
+    assert!(!sim.health(p).is_alive(), "should have drowned");
+    assert_eq!(kills(&sim, KillCause::Drowned), 1);
+    assert_eq!(sim.match_state().tickets[Team::Cobalt.index()], tickets[Team::Cobalt.index()] - 1);
+}
+
+#[test]
+fn getting_out_in_time_saves_you() {
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Cobalt, river() + Vec3::Y * 3.0);
+    sim.step_secs(1.0);
+    // Swim east to the bank (about 7 m at swimming pace).
+    let east = Look { yaw: -std::f32::consts::FRAC_PI_2, pitch: 0.0 };
+    sim.hold(p, PlayerInput { forward: 1, look: east, ..default() }, 64 * 4);
+    assert!(sim.health(p).is_alive(), "should have made it out");
+    sim.step_secs(3.0);
+    assert_eq!(sim.get::<Breath>(p).0, BREATH_TICKS, "breath back");
+}
+
+#[test]
+fn hover_vehicles_skim_over_water() {
+    let mut sim = Sim::new();
+    let (_, buggy) = crewed(&mut sim, Vehicle::Buggy, Team::Cobalt, river() + Vec3::Y * 2.0, 0.0);
+    sim.step_secs(3.0);
+    let pos = sim.vehicle_pose(buggy).0;
+    let surface = shared::terrain::water_level(pos.x, pos.z).expect("over the river");
+    assert!(pos.y > surface, "should hover above the water: {pos} vs surface {surface}");
+}
+
+#[test]
+fn bots_dont_drown() {
+    let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 12, ..default() });
+    sim.step_secs(120.0);
+    assert_eq!(kills(&sim, KillCause::Drowned), 0, "bots should keep out of deep water");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Blasts, charges and destruction
+// ---------------------------------------------------------------------------------------------
+
+fn rubble(sim: &mut Sim) -> shared::level::Rubble {
+    let world = sim.world();
+    world.query::<&shared::level::Rubble>().single(world).unwrap().clone()
+}
+
+/// Set off a blast like a tank shell's (or with the given push and wreck) at `at`, caused by
+/// `by`.
+fn blast(sim: &mut Sim, by: Entity, at: Vec3, damage: u16, push: f32, wreck: u16) {
+    sim.world().resource_mut::<game_server::combat::Explosions>().0.push(game_server::combat::Explosion {
+        at,
+        radius: 6.0,
+        player_damage: damage,
+        vehicle_damage: damage,
+        attacker: by,
+        cause: KillCause::Shell,
+        exclude: None,
+        push,
+        wreck,
+    });
+    sim.step(1);
+}
+
+/// The house at point C: its west wall is at x = c - 7 (14 x 10).
+fn c() -> Vec3 {
+    points()[2].pos
+}
+
+#[test]
+fn blasts_throw_people_up_and_away() {
+    let mut sim = Sim::new();
+    let bystander = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    let other = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, 20.0));
+    sim.step(2);
+    blast(&mut sim, other, OPEN_() + Vec3::new(-2.0, 0.5, 0.0), 0, 14.0, 0);
+    let vel = sim.get::<Velocity>(bystander).0;
+    assert!(vel.x > 4.0 && vel.y > 2.0, "should be thrown east and up: {vel}");
+    sim.step(40);
+    assert!(sim.pos(bystander).x > OPEN_().x + 1.5, "landed at {}", sim.pos(bystander));
+}
+
+#[test]
+fn blasts_shove_vehicles() {
+    let mut sim = Sim::new();
+    let (p, v) = player_by_buggy(&mut sim);
+    sim.place_vehicle(v, OPEN_() + Vec3::new(0.0, 1.2, 0.0), 0.0);
+    sim.step(64);
+    let before = sim.vehicle_pose(v).0;
+    // Under its west side: it's shoved east, and tips.
+    blast(&mut sim, p, before + Vec3::new(-1.6, -0.8, 0.0), 0, 14.0, 0);
+    let vel = sim.vehicle_pose(v).2;
+    assert!(vel.x > 3.0 && vel.y > 3.0, "should be thrown east and up: {vel}");
+    sim.step(20);
+    let after = sim.vehicle_pose(v).0;
+    assert!(after.x > before.x + 0.5 && after.y > before.y + 0.5, "{before} -> {after}");
+}
+
+#[test]
+fn a_shell_knocks_a_hole_in_a_wall_and_grenades_chip_at_it() {
+    let mut sim = Sim::new();
+    let by = sim.spawn_player_on(Team::Ember, OPEN_());
+    // On the face of C's house's west wall, below a window.
+    let at = c() + Vec3::new(-7.2, 0.6, 3.0);
+    blast(&mut sim, by, at, 0, 0.0, shared::classes::GRENADE_WRECK);
+    assert_eq!(rubble(&mut sim).count(), 0, "one grenade shouldn't break anything");
+    blast(&mut sim, by, at, 0, 0.0, shared::classes::GRENADE_WRECK);
+    let two_grenades = rubble(&mut sim).count();
+    assert!(two_grenades >= 1, "two grenades in the same spot should");
+    let shell = ShotKind::Shell.spec().wreck;
+    blast(&mut sim, by, c() + Vec3::new(-7.2, 1.0, -3.0), 0, 0.0, shell);
+    let after = rubble(&mut sim);
+    assert!(after.count() > two_grenades, "a shell should knock a hole");
+    // A hole, not the whole wall: everything that came down was near the blast (or above it).
+    for (i, b) in shared::movement::level_blocks().iter().enumerate() {
+        if after.is_destroyed(i) {
+            let near = |p: Vec3| (b.center - p).with_y(0.0).length() < b.half_size.x.max(b.half_size.z) + 3.0;
+            assert!(near(at) || near(c() + Vec3::new(-7.2, 1.0, -3.0)), "{b:?} came down too");
+        }
+    }
+    let wrecked = sim.events_where(|e| matches!(e, GameEvent::StructureDamaged { .. }));
+    assert_eq!(wrecked.len(), 2, "{wrecked:?}");
+}
+
+#[test]
+fn charges_stick_to_walls_and_blow_holes_you_can_walk_through() {
+    let mut sim = Sim::new();
+    // Walking east at z = c + 3 stops at the house's west wall.
+    let walker = sim.spawn_player_on(Team::Cobalt, c() + Vec3::new(-11.0, 0.0, 3.0));
+    let east = Look { yaw: -std::f32::consts::FRAC_PI_2, pitch: 0.0 };
+    sim.hold(walker, PlayerInput { forward: 1, look: east, ..default() }, 120);
+    assert!(sim.pos(walker).x < c().x - 7.0, "the wall should stop you: {}", sim.pos(walker));
+
+    // An engineer sticks a charge low on the wall, backs off and sets it off.
+    let eng = sim.spawn_player_on(Team::Ember, c() + Vec3::new(-9.0, 0.0, 3.0));
+    sim.set_class(eng, Class::Engineer);
+    let look = Look { yaw: east.yaw, pitch: -0.45 };
+    sim.hold(eng, PlayerInput { gadget: true, look, ..default() }, 2);
+    assert_eq!(sim.get::<Gadget>(eng).charges, shared::classes::CHARGES - 1);
+    sim.teleport(eng, c() + Vec3::new(-20.0, 0.0, 3.0));
+    sim.teleport(walker, c() + Vec3::new(-20.0, 0.0, 6.0));
+    sim.step(30);
+    assert_eq!(rubble(&mut sim).count(), 0, "nothing's happened yet");
+    sim.hold(eng, PlayerInput { detonate: true, look, ..default() }, 2);
+    assert!(rubble(&mut sim).count() >= 2, "should have blown a hole: {}", rubble(&mut sim).count());
+
+    // Now you can walk in through the hole.
+    sim.teleport(walker, c() + Vec3::new(-11.0, 0.0, 3.0));
+    sim.hold(walker, PlayerInput { forward: 1, look: east, ..default() }, 120);
+    assert!(sim.pos(walker).x > c().x - 6.0, "should be inside: {}", sim.pos(walker));
+}
+
+#[test]
+fn charges_stuck_on_a_vehicle_ride_along_until_set_off() {
+    let mut sim = Sim::new();
+    let (eng, v) = player_by_buggy(&mut sim);
+    sim.set_class(eng, Class::Engineer);
+    let look = sim.aim_at(eng, sim.vehicle_pose(v).0);
+    sim.hold(eng, PlayerInput { gadget: true, look, ..default() }, 2);
+    sim.place_vehicle(v, OPEN_() + Vec3::new(0.0, 1.2, 0.0), 0.0);
+    sim.step(30);
+    let charge = {
+        let world = sim.world();
+        world.query::<(&shared::classes::ChargeMarker, &Position)>().iter(world).next().unwrap().1.0
+    };
+    assert!(charge.distance(sim.vehicle_pose(v).0) < 3.0, "the charge should have come along: {charge}");
+    // The engineer's well away (and nowhere near the buggy's new spot) when it goes off.
+    sim.hold(eng, PlayerInput { detonate: true, look, ..default() }, 2);
+    assert!(sim.hull(v) <= BUGGY_MAX_HEALTH - 250, "hull {}", sim.hull(v));
+}
+
+#[test]
+fn a_charge_can_drop_a_bridge_into_the_river() {
+    let mut sim = Sim::new();
+    let by = sim.spawn_player_on(Team::Ember, OPEN_());
+    // The centre-lane bridge over the west river: deck along X at (-117, 0), 20 x 8.
+    let deck = shared::movement::level_blocks()
+        .iter()
+        .filter(|b| b.palette == shared::level::PALETTE_FLOOR && (b.center.x + 117.0).abs() < 3.0 && b.center.z.abs() < 3.0)
+        .map(|b| b.center.y + b.half_size.y)
+        .fold(f32::MIN, f32::max);
+    let walker = sim.spawn_player_on(Team::Cobalt, Vec3::new(-117.0, deck + 0.01, 2.5));
+    sim.step(30);
+    assert!(sim.pos(walker).y > deck - 0.1, "should stand on the deck: {}", sim.pos(walker));
+    sim.teleport(walker, Vec3::new(-100.0, 0.0, 30.0));
+    blast(&mut sim, by, Vec3::new(-117.0, deck + 0.1, 0.0), 0, 0.0, shared::classes::CHARGE_WRECK);
+    // There's a gap right across it now: step onto it anywhere along there and you fall in.
+    for z in [-3.0, 0.0, 3.0] {
+        sim.teleport(walker, Vec3::new(-117.0, deck + 0.01, z));
+        sim.step(64);
+        assert!(shared::terrain::is_swimming(sim.pos(walker)), "should be in the river at z = {z}: {}", sim.pos(walker));
+    }
+}
+
+#[test]
+fn a_new_round_puts_everything_back() {
+    let mut sim = Sim::new();
+    let by = sim.spawn_player_on(Team::Ember, OPEN_());
+    blast(&mut sim, by, c() + Vec3::new(-7.2, 1.0, 3.0), 0, 0.0, 250);
+    assert!(rubble(&mut sim).count() > 0);
+    sim.match_state_mut().lose_tickets(Team::Cobalt, u16::MAX);
+    sim.step_secs(shared::conquest::ROUND_RESTART_SECS + 2.0);
+    assert_eq!(rubble(&mut sim).count(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ammo and resupplying
+// ---------------------------------------------------------------------------------------------
+
+/// The map's first supply of `kind` serving point `name` (or anywhere if `None`).
+fn supply(kind: shared::map::SupplyKind, point: Option<char>) -> shared::supply::Supply {
+    *shared::supply::supplies()
+        .iter()
+        .find(|s| s.kind == kind && point.is_none_or(|p| points()[s.point].name == p))
+        .expect("no such supply on the map")
+}
+
+fn empty_out(sim: &mut Sim, player: Entity) {
+    let mut w = sim.world().get_mut::<Weapon>(player).unwrap();
+    w.reserve = 0;
+    w.ammo = 0;
+}
+
+#[test]
+fn you_run_dry_after_your_spare_magazines() {
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.hold(p, PlayerInput { fire: true, ..default() }, 64 * 30);
+    let w = sim.get::<Weapon>(p);
+    assert!(w.is_dry(), "{w:?}");
+    let shots = sim.events_where(|e| matches!(e, GameEvent::PlayerHit { .. })).len();
+    assert_eq!(shots, 0);
+}
+
+#[test]
+fn ammo_crates_refill_the_team_holding_the_point() {
+    use shared::map::SupplyKind;
+    let crate_at = supply(SupplyKind::Ammo, Some('C'));
+    let mut sim = Sim::new();
+    sim.set_point('C', Some(Team::Cobalt));
+    let mine = sim.spawn_player_on(Team::Cobalt, crate_at.pos);
+    let theirs = sim.spawn_player_on(Team::Ember, crate_at.pos + Vec3::X * 0.5);
+    for p in [mine, theirs] {
+        empty_out(&mut sim, p);
+        sim.world().get_mut::<Gadget>(p).unwrap().charges = 0;
+    }
+    sim.step_secs(3.0);
+    let w = sim.get::<Weapon>(mine);
+    assert!(w.reserve >= 3 * 30, "refilled to {w:?}");
+    assert!(sim.get::<Gadget>(mine).charges >= 1, "and a grenade");
+    assert_eq!(sim.get::<Weapon>(theirs).reserve, 0, "not for the enemy");
+    assert!(!sim.events_where(|e| matches!(e, GameEvent::Resupplied { .. })).is_empty());
+
+    // Nobody's point, nobody's crate.
+    sim.set_point('C', None);
+    empty_out(&mut sim, mine);
+    sim.step_secs(2.0);
+    assert_eq!(sim.get::<Weapon>(mine).reserve, 0);
+}
+
+#[test]
+fn health_packs_heal_once_then_come_back() {
+    use shared::map::SupplyKind;
+    use shared::supply::*;
+    let pack = *supplies().iter().find(|s| s.kind == SupplyKind::Medkit && s.pos.y < shared::terrain::height(s.pos.x, s.pos.z) + 0.5).unwrap();
+    let mut sim = Sim::new();
+    let a = sim.spawn_player_on(Team::Cobalt, pack.pos + Vec3::X * 5.0);
+    let b = sim.spawn_player_on(Team::Ember, pack.pos + Vec3::X * 5.0);
+    for p in [a, b] {
+        sim.world().get_mut::<Health>(p).unwrap().hp = 30;
+    }
+    sim.teleport(a, pack.pos);
+    sim.step(2);
+    assert_eq!(sim.health(a).hp, 30 + medkit_heal(SupplyKind::Medkit));
+    // Gone for now...
+    sim.teleport(a, pack.pos + Vec3::X * 5.0);
+    sim.teleport(b, pack.pos);
+    sim.step(64);
+    assert_eq!(sim.health(b).hp, 30);
+    // ...and back later.
+    sim.step(medkit_respawn_ticks(SupplyKind::Medkit) as u32);
+    assert_eq!(sim.health(b).hp, 30 + medkit_heal(SupplyKind::Medkit));
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::PickedUp { .. })).len(), 2);
+}
+
+#[test]
+fn health_packs_ignore_people_at_full_health_and_upstairs_ones_need_climbing_to() {
+    use shared::map::SupplyKind;
+    let upstairs = *shared::supply::supplies()
+        .iter()
+        .find(|s| s.kind == SupplyKind::Medkit && s.pos.y > shared::terrain::height(s.pos.x, s.pos.z) + 3.0)
+        .unwrap();
+    let mut sim = Sim::new();
+    // Standing on the ground floor right under it doesn't count.
+    let below = Vec3::new(upstairs.pos.x, shared::terrain::height(upstairs.pos.x, upstairs.pos.z), upstairs.pos.z);
+    let p = sim.spawn_player_on(Team::Cobalt, below);
+    sim.world().get_mut::<Health>(p).unwrap().hp = 30;
+    sim.step(10);
+    assert_eq!(sim.health(p).hp, 30);
+    // A healthy player walks over it and leaves it there; a hurt one takes it.
+    sim.world().get_mut::<Health>(p).unwrap().hp = MAX_HEALTH;
+    sim.teleport(p, upstairs.pos);
+    sim.step(10);
+    assert!(sim.events_where(|e| matches!(e, GameEvent::PickedUp { .. })).is_empty());
+    sim.world().get_mut::<Health>(p).unwrap().hp = 30;
+    sim.step(2);
+    assert_eq!(sim.health(p).hp, 70);
+}
+
+#[test]
+fn the_dead_drop_an_ammo_pouch_anyone_can_pick_up() {
+    let mut sim = Sim::new();
+    let shooter = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    let victim = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -15.0));
+    shoot_at(&mut sim, shooter, |s| s.pos(victim) + Vec3::Y * 0.8, 70);
+    assert!(!sim.health(victim).is_alive());
+    let dropped_at = sim.pos(victim);
+    let mut pouches = sim.world().query_filtered::<&Position, With<shared::supply::AmmoPouch>>();
+    assert_eq!(pouches.iter(sim.world()).count(), 1);
+
+    // Walking over it with full spares leaves it there...
+    sim.teleport(shooter, dropped_at);
+    sim.step(2);
+    assert_eq!(pouches.iter(sim.world()).count(), 1);
+    // ...but someone short takes it.
+    sim.world().get_mut::<Weapon>(shooter).unwrap().reserve = 30;
+    sim.step(2);
+    assert_eq!(sim.get::<Weapon>(shooter).reserve, 90);
+    assert_eq!(pouches.iter(sim.world()).count(), 0);
+}
+
+#[test]
+fn unclaimed_pouches_vanish() {
+    let mut sim = Sim::new();
+    let shooter = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    let victim = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -15.0));
+    shoot_at(&mut sim, shooter, |s| s.pos(victim) + Vec3::Y * 0.8, 70);
+    sim.step(shared::supply::POUCH_TICKS as u32 + 2);
+    let mut pouches = sim.world().query_filtered::<Entity, With<shared::supply::AmmoPouch>>();
+    assert_eq!(pouches.iter(sim.world()).count(), 0);
+}
+
+#[test]
+fn medics_hand_out_ammo() {
+    let mut sim = Sim::new();
+    let medic = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.set_class(medic, Class::Medic);
+    let mate = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(2.0, 0.0, 0.0));
+    let enemy = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(-2.0, 0.0, 0.0));
+    empty_out(&mut sim, mate);
+    empty_out(&mut sim, enemy);
+    sim.hold(medic, PlayerInput { gadget: true, ..default() }, 64 * 3);
+    let r = sim.get::<Weapon>(mate).reserve;
+    assert!((60..=120).contains(&r), "handed {r} rounds");
+    assert_eq!(sim.get::<Weapon>(enemy).reserve, 0);
+}
+
+#[test]
+fn tanks_run_out_of_shells_and_rearm_on_a_pad() {
+    use shared::map::SupplyKind;
+    use shared::vehicle::VehicleWeapon;
+    let pad = supply(SupplyKind::Pad, Some('A'));
+    let mut sim = Sim::new();
+    sim.step_secs(1.0);
+    let tank = sim.vehicle_near(Vehicle::Tank, pad.pos);
+    // Its spawn is on the base's pad.
+    assert!(shared::supply::on_pad(pad.pos, Vehicle::Tank, sim.vehicle_pose(tank).0));
+    let driver = sim.spawn_player_on(Team::Cobalt, pad.pos + Vec3::X * 8.0);
+    sim.seat_in(driver, tank, Seat::Driver);
+    sim.world().get_mut::<VehicleWeapon>(tank).unwrap().ammo = 0;
+    sim.set_hull(tank, 1000);
+    sim.step_secs(4.0);
+    let gun = sim.get::<VehicleWeapon>(tank);
+    assert!((5..=7).contains(&gun.ammo), "rearmed to {}", gun.ammo);
+    assert!(sim.hull(tank) > 1100, "and repaired to {}", sim.hull(tank));
+
+    // Not for the enemy, even on a pad.
+    sim.world().entity_mut(driver).insert(Team::Ember);
+    sim.world().get_mut::<VehicleWeapon>(tank).unwrap().ammo = 0;
+    sim.step_secs(2.0);
+    assert_eq!(sim.get::<VehicleWeapon>(tank).ammo, 0);
+}
+
+#[test]
+fn engineers_rearm_vehicles_and_an_empty_tank_cant_fire() {
+    use shared::vehicle::VehicleWeapon;
+    let mut sim = Sim::new();
+    let (driver, tank) = crewed(&mut sim, Vehicle::Tank, Team::Cobalt, OPEN_(), 0.0);
+    sim.world().get_mut::<VehicleWeapon>(tank).unwrap().ammo = 0;
+    sim.hold(driver, PlayerInput { fire: true, ..default() }, 64);
+    // Nothing fired (firing starts the reload cooldown).
+    assert_eq!(sim.get::<VehicleWeapon>(tank).cooldown, 0);
+
+    let eng = sim.spawn_player_on(Team::Cobalt, sim.vehicle_pose(tank).0 + Vec3::new(3.5, 0.0, 0.0));
+    let ground = shared::terrain::height_at(sim.pos(eng));
+    sim.teleport(eng, sim.pos(eng).with_y(ground));
+    sim.set_class(eng, Class::Engineer);
+    sim.hold(eng, PlayerInput { gadget: true, ..default() }, 64 * 3);
+    let ammo = sim.get::<VehicleWeapon>(tank).ammo;
+    assert!((2..=4).contains(&ammo), "loaded {ammo} shells");
+}
+
+#[test]
+fn bots_low_on_ammo_go_and_resupply() {
+    let mut sim = Sim::new();
+    let bot = game_server::bots::spawn_bot(sim.world(), None);
+    sim.step(2);
+    {
+        let mut w = sim.world().get_mut::<Weapon>(bot).unwrap();
+        w.reserve = 0;
+        w.ammo = 5;
+    }
+    sim.step_secs(20.0);
+    let w = sim.get::<Weapon>(bot);
+    assert!(w.reserve >= 60, "the bot should have restocked at its base's crate: {w:?}");
+    assert!(!sim.events_where(|e| matches!(e, GameEvent::Resupplied { .. })).is_empty());
+}
+
+#[test]
+fn bot_tankers_go_back_to_a_pad_for_shells() {
+    use shared::vehicle::VehicleWeapon;
+    let mut sim = Sim::new();
+    sim.step(2);
+    let pad = supply(shared::map::SupplyKind::Pad, Some('A'));
+    let bot = game_server::bots::spawn_bot(sim.world(), Some(pad.pos + Vec3::new(30.0, 0.0, 0.0)));
+    let tank = sim.vehicle_near(Vehicle::Tank, pad.pos);
+    // Out in the field, out of shells.
+    let out = Vec3::new(-110.0, 0.0, -30.0);
+    let out = out.with_y(shared::terrain::height(out.x, out.z));
+    sim.place_vehicle(tank, out + Vec3::Y * 1.5, 0.0);
+    sim.world().get_mut::<VehicleWeapon>(tank).unwrap().ammo = 0;
+    sim.seat_in(bot, tank, Seat::Driver);
+    sim.step_secs(40.0);
+    let gun = sim.get::<VehicleWeapon>(tank);
+    assert!(gun.ammo >= 6, "should have rearmed: {} shells, at {}", gun.ammo, sim.vehicle_pose(tank).0);
 }

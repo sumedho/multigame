@@ -58,7 +58,13 @@ fn spawn_conquest(mut commands: Commands, settings: Res<ConquestSettings>) {
             Replicate::to_clients(NetworkTarget::All),
         ));
     }
-    commands.spawn((Name::new("Match"), MatchState::new(settings.tickets), Replicate::to_clients(NetworkTarget::All)));
+    commands.spawn((
+        Name::new("Match"),
+        MatchState::new(settings.tickets),
+        shared::level::Rubble::default(),
+        shared::supply::SupplyState::default(),
+        Replicate::to_clients(NetworkTarget::All),
+    ));
     commands.init_resource::<BleedTimer>();
 }
 
@@ -184,7 +190,10 @@ fn bleed_tickets(
 
 /// Announce the end of a round, count down, then reset everything for the next one.
 fn round_flow(
-    mut matches: Query<&mut MatchState>,
+    mut matches: Query<(&mut MatchState, &mut shared::level::Rubble, &mut shared::supply::SupplyState)>,
+    mut block_health: ResMut<crate::combat::BlockHealth>,
+    mut medkits: ResMut<crate::supplies::MedkitTimers>,
+    pouches: Query<Entity, With<crate::supplies::Pouch>>,
     mut announced: Local<bool>,
     mut points: Query<(&ControlPoint, &mut PointState)>,
     mut players: Query<(Entity, &mut Health, &mut Score)>,
@@ -196,7 +205,7 @@ fn round_flow(
     mut commands: Commands,
 ) {
     restarted.0 = false;
-    let Ok(mut m) = matches.single_mut() else {
+    let Ok((mut m, mut rubble, mut supplies)) = matches.single_mut() else {
         return;
     };
     let Some(winner) = m.winner else {
@@ -215,6 +224,14 @@ fn round_flow(
 
     // New round: fresh tickets and points, scores cleared, everyone respawns at home.
     *m = MatchState::new(settings.tickets);
+    // Everything that was blown up is standing again.
+    rubble.clear();
+    *block_health = crate::combat::BlockHealth::default();
+    // Every health pack back; dropped pouches gone.
+    crate::supplies::reset(&mut supplies, &mut medkits);
+    for e in &pouches {
+        commands.entity(e).despawn();
+    }
     for (cp, mut state) in &mut points {
         *state = PointState::initial(&cp.def());
     }

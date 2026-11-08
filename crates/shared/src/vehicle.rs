@@ -40,7 +40,40 @@ pub struct VehicleHealth(pub u16);
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct VehicleWeapon {
     pub cooldown: u16,
+    /// Rounds left, for guns with a limited supply (the tank's shells).
+    pub ammo: u16,
+    /// How hot the gun is, for guns that overheat (the autocannon), up to [`HEAT_MAX`].
+    pub heat: u16,
+    /// Overheated: locked until it has cooled right down.
+    pub overheated: bool,
 }
+
+impl VehicleWeapon {
+    /// A fully loaded, cool gun for this vehicle.
+    pub fn full(kind: Vehicle) -> Self {
+        Self { ammo: kind.spec().gun.map_or(0, |g| g.magazine), ..default() }
+    }
+
+    /// Whether it's short of rounds (guns without a limit never are).
+    pub fn needs_ammo(&self, kind: Vehicle) -> bool {
+        kind.spec().gun.is_some_and(|g| self.ammo < g.magazine)
+    }
+
+    /// Load `n` more rounds (up to a full load). Returns whether anything was added.
+    pub fn rearm(&mut self, kind: Vehicle, n: u16) -> bool {
+        let Some(gun) = kind.spec().gun else {
+            return false;
+        };
+        let add = n.min(gun.magazine.saturating_sub(self.ammo));
+        self.ammo += add;
+        add > 0
+    }
+}
+
+/// An overheating gun locks at this much heat...
+pub const HEAT_MAX: u16 = 1000;
+/// ...and loses this much a tick (so a lock lasts about 2.6s).
+pub const HEAT_COOL: u16 = 6;
 
 /// On a player who is in a vehicle. Server-authoritative.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -83,6 +116,10 @@ pub struct GunSpec {
     /// Allowed aim pitch in world space (radians).
     pub min_pitch: f32,
     pub max_pitch: f32,
+    /// Rounds it carries (0 = unlimited): rearm on a pad or from an engineer.
+    pub magazine: u16,
+    /// Heat each shot adds (0 = never overheats); see [`HEAT_MAX`].
+    pub heat_per_shot: u16,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -182,6 +219,9 @@ impl Vehicle {
                     barrel: 3.8,
                     min_pitch: -0.25,
                     max_pitch: 0.45,
+                    // Then back to a pad, or an engineer, for more.
+                    magazine: 12,
+                    heat_per_shot: 0,
                 }),
                 roadkill_speed: 4.0,
             },
@@ -213,6 +253,9 @@ impl Vehicle {
                     barrel: 0.6,
                     min_pitch: -1.2,
                     max_pitch: 0.4,
+                    magazine: 0,
+                    // Bursts: about 4s of steady fire (28 rounds) overheats it.
+                    heat_per_shot: 90,
                 }),
                 roadkill_speed: 12.0,
             },
@@ -278,7 +321,7 @@ pub fn vehicle_physics(kind: Vehicle) -> impl Bundle {
         AngularDamping(1.5),
         Friction::new(0.3),
         Restitution::new(0.1),
-        VehicleWeapon::default(),
+        VehicleWeapon::full(kind),
     )
 }
 
@@ -286,10 +329,11 @@ pub fn vehicle_physics(kind: Vehicle) -> impl Bundle {
 /// around the arena so vehicles (including aircraft) can't leave it. Spawned identically on
 /// server and client.
 pub fn spawn_level_colliders(mut commands: Commands) {
-    for block in level_blocks() {
+    for (i, block) in level_blocks().iter().enumerate() {
         let size = block.half_size * 2.0;
         commands.spawn((
             Name::new("LevelBlock"),
+            LevelBlock(i),
             RigidBody::Static,
             Collider::cuboid(size.x, size.y, size.z),
             Position(block.center),
@@ -307,6 +351,32 @@ pub fn spawn_level_colliders(mut commands: Commands) {
         (Vec3::new(0.0, h / 2.0, -ARENA_HALF - 1.0), Vec3::new(ARENA_HALF * 2.0 + 4.0, h, 2.0)),
     ] {
         commands.spawn((Name::new("ArenaWall"), RigidBody::Static, Collider::cuboid(size.x, size.y, size.z), Position(center)));
+    }
+}
+
+/// A level block's collider: its index into `level_blocks()`.
+#[derive(Component)]
+pub struct LevelBlock(pub usize);
+
+/// Switch off the colliders of blocks that have been blown up (and back on for a new round).
+pub fn sync_level_colliders(
+    rubble: Query<&crate::level::Rubble, Changed<crate::level::Rubble>>,
+    blocks: Query<(Entity, &LevelBlock, Has<ColliderDisabled>)>,
+    mut commands: Commands,
+) {
+    let Some(rubble) = rubble.iter().next() else {
+        return;
+    };
+    for (e, block, disabled) in &blocks {
+        match (rubble.is_destroyed(block.0), disabled) {
+            (true, false) => {
+                commands.entity(e).insert(ColliderDisabled);
+            }
+            (false, true) => {
+                commands.entity(e).remove::<ColliderDisabled>();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -371,11 +441,14 @@ fn drive(entity: Entity, s: &VehicleSpec, forces: &mut ForcesItem, input: Option
     let mut contacts = 0;
     for pad in s.pads {
         let p = pos + rot * *pad;
-        let Some(hit) = spatial.cast_ray(p, Dir3::NEG_Y, HOVER_RAY, true, &filter) else {
+        // Hover pads push off the ground, or off water (so hover vehicles skim across it).
+        let ground = spatial.cast_ray(p, Dir3::NEG_Y, HOVER_RAY, true, &filter).map(|hit| hit.distance);
+        let water = crate::terrain::water_level(p.x, p.z).map(|w| p.y - w).filter(|d| (-3.0..=HOVER_RAY).contains(d));
+        let Some(distance) = [ground, water].into_iter().flatten().min_by(f32::total_cmp) else {
             continue;
         };
         contacts += 1;
-        let compression = s.hover_rest - hit.distance;
+        let compression = s.hover_rest - distance;
         if compression <= 0.0 {
             continue;
         }
@@ -460,13 +533,26 @@ fn fly(s: &VehicleSpec, forces: &mut ForcesItem, input: Option<&PlayerInput>) {
 /// Advance a vehicle gun by one tick. Returns `true` if it fires.
 pub fn step_vehicle_gun(kind: Vehicle, weapon: &mut VehicleWeapon, fire: bool) -> bool {
     weapon.cooldown = weapon.cooldown.saturating_sub(1);
-    match kind.spec().gun {
-        Some(gun) if fire && weapon.cooldown == 0 => {
-            weapon.cooldown = gun.interval;
-            true
-        }
-        _ => false,
+    weapon.heat = weapon.heat.saturating_sub(HEAT_COOL);
+    if weapon.heat == 0 {
+        weapon.overheated = false;
     }
+    let Some(gun) = kind.spec().gun else {
+        return false;
+    };
+    let loaded = gun.magazine == 0 || weapon.ammo > 0;
+    if !fire || weapon.cooldown > 0 || weapon.overheated || !loaded {
+        return false;
+    }
+    weapon.cooldown = gun.interval;
+    if gun.magazine > 0 {
+        weapon.ammo -= 1;
+    }
+    if gun.heat_per_shot > 0 {
+        weapon.heat = (weapon.heat + gun.heat_per_shot).min(HEAT_MAX);
+        weapon.overheated = weapon.heat == HEAT_MAX;
+    }
+    true
 }
 
 /// Where a vehicle gun is aiming: the driver's view, with the pitch clamped to the gun's range.
@@ -540,4 +626,50 @@ pub fn vehicle_obstacles<'a>(
     vehicles: impl Iterator<Item = (&'a Vehicle, &'a Position, &'a Rotation, &'a LinearVelocity, &'a AngularVelocity)>,
 ) -> Vec<Obstacle> {
     vehicles.map(|(k, p, r, v, w)| Obstacle::new(k.half(), p.0, r.0, v.0, w.0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fire_for(kind: Vehicle, w: &mut VehicleWeapon, ticks: u32) -> u32 {
+        (0..ticks).map(|_| step_vehicle_gun(kind, w, true) as u32).sum()
+    }
+
+    #[test]
+    fn the_tank_runs_out_of_shells_until_rearmed() {
+        let mut w = VehicleWeapon::full(Vehicle::Tank);
+        assert_eq!(fire_for(Vehicle::Tank, &mut w, 160 * 20), 12);
+        assert!(w.needs_ammo(Vehicle::Tank));
+        assert!(w.rearm(Vehicle::Tank, 2));
+        assert_eq!(fire_for(Vehicle::Tank, &mut w, 160 * 5), 2);
+        assert!(w.rearm(Vehicle::Tank, 99));
+        assert_eq!(w.ammo, 12);
+        assert!(!w.rearm(Vehicle::Tank, 1));
+    }
+
+    #[test]
+    fn the_autocannon_overheats_and_cools_down() {
+        let mut w = VehicleWeapon::full(Vehicle::Gunship);
+        // Holding the trigger: a few seconds of fire, then a lockout.
+        let mut first = 0;
+        while !w.overheated {
+            first += step_vehicle_gun(Vehicle::Gunship, &mut w, true) as u32;
+        }
+        assert!((24..=34).contains(&first), "{first} rounds before overheating");
+        let mut locked = 0;
+        while !step_vehicle_gun(Vehicle::Gunship, &mut w, true) {
+            locked += 1;
+        }
+        assert!((64 * 2..64 * 4).contains(&locked), "locked for {locked} ticks");
+        // Short bursts with pauses never overheat.
+        let mut w = VehicleWeapon::full(Vehicle::Gunship);
+        for _ in 0..20 {
+            fire_for(Vehicle::Gunship, &mut w, 64);
+            for _ in 0..64 {
+                step_vehicle_gun(Vehicle::Gunship, &mut w, false);
+            }
+        }
+        assert!(!w.overheated);
+    }
 }

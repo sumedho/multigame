@@ -8,7 +8,8 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
 
 - `crates/shared`: everything both sides simulate: protocol (`protocol.rs`), character movement
   (`movement.rs`), weapon/ballistics/hitboxes (`weapon.rs`), vehicles (`vehicle.rs`), level
-  (`level.rs`), conquest rules (`conquest.rs`), classes and gadgets (`classes.rs`), the map file
+  (`level.rs`), conquest rules (`conquest.rs`), classes and gadgets (`classes.rs`), resupply
+  rules and the map's crates / health packs / pads (`supply.rs`), the map file
   loader (`map.rs`, data in `crates/shared/maps/highlands.json`) and the terrain heightfield
   (`terrain.rs`). Weapons and vehicles are data: `WeaponKind::spec`, `ShotKind::spec`,
   `Vehicle::spec`. Client prediction only works if this code is identical on both sides, so gameplay
@@ -18,7 +19,7 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   take a `MapDef` (the game uses the cached globals: `terrain::grid()`, `level::blocks()`,
   `conquest::points()`). `shared::analysis` has the sightline-exposure calculation.
 - `crates/server`: library `game_server` (gameplay: `combat.rs` (shots, explosions, damage),
-  `vehicles.rs`, `conquest.rs`, `gadgets.rs`, `bots.rs`, `events.rs`,
+  `vehicles.rs`, `conquest.rs`, `gadgets.rs`, `supplies.rs`, `bots.rs`, `events.rs`,
   plus `sim.rs` test harness and `devapi.rs`) and the `server` binary (`main.rs`: networking, flags).
 - `crates/client`: simulation plugins (`net.rs`, `player::PlayerPlugin`, `vehicles::VehiclesPlugin`,
   `testing.rs`) and presentation plugins (`world.rs`, `hud.rs`, `combat.rs`, `sound.rs`, `menu.rs`,
@@ -34,6 +35,12 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   (`models.rs`). Vehicle models are built from the Rust specs (dumped by `shared`'s `dump_specs`
   example), so rebuild the art after changing a vehicle's size, seats or gun pivot. Remote players
   are animated in `soldier.rs` from their movement, look, seat and health.
+- **HUD** (`client/src/hud/`): `style.rs` has the look (Rajdhani font embedded from `fonts/`,
+  colours, `plate`/`bar`/`keycap` helpers, `UiScale` from window height); one module per panel
+  (`vitals`, `weapon`, `vehicle`, `reticle` arcs drawn with conic `BorderGradient`s, `conquest`,
+  `screens`, `markers`). Several systems mutate `Node`/`BackgroundColor`: overlapping queries
+  panic at startup (B0001), so use `Without<>` filters or a `ParamSet`, and screenshot after
+  changes (a panicking client makes `shot-lib.sh`'s `ready` give up after 30 s).
 - **Sound**: write a `sound::PlaySfx` message (`PlaySfx::at(Sfx::X, pos)` for spatial,
   `PlaySfx::local` for "about you"). All sounds are synthesised in `sound.rs` (tests check they're
   audible, don't clip, decode, and that loops are seamless). Screenshot mode is muted. Spatial
@@ -74,8 +81,8 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Dev API** (debug builds, 127.0.0.1:5899): `curl localhost:5899/state` (players, vehicles,
   clients), `curl 'localhost:5899/events?since=N'`, and `curl -XPOST localhost:5899/cmd -d '{"cmd":...}'`
   with `teleport`, `set_health`, `kill`, `set_hull`, `seat`, `unseat`, `spawn_bot`, `spawn_vehicle`,
-  `despawn`, `input` (drive a bot), `clear_input`, `set_team`, `set_class`, `set_tickets`,
-  `set_point`. `/state` also has `map.test_range`. Ids are the `id` fields from `/state`. See the
+  `despawn`, `input` (drive a bot), `clear_input`, `set_team`, `set_class`, `set_tickets`, `explode`,
+  `set_point`, `set_ammo`. `/state` also has `map.test_range`. Ids are the `id` fields from `/state`. See the
   doc comment on `run_command` in `devapi.rs`.
 - **Events**: `--events <file>` writes JSON lines (`{"seq","tick","type",...}`; types in
   `events.rs`). Prefer asserting on these (with `jq`) over grepping logs. Logs have no colour codes
@@ -126,8 +133,14 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   direction `d` is `(-d.x).atan2(-d.z)`. `level::yaw_towards_center` has a test for it.
 - **Stairs**: movement steps you up onto anything at most `movement::STEP_UP` (0.55 m) high, so
   houses' 0.4 m stairs are walked, not jumped. Higher ledges (1.1 m sandbags) need a jump.
+- **Water**: `river` / `lake` features and the terrain's `sea_level` give the grid a water surface
+  (`Grid::water_level`, `terrain::is_swimming`). Deeper than `SWIM_DEPTH` you swim (movement.rs:
+  float, slow, no shooting) and the server's `Breath` runs down (6 s) until you drown
+  (`KillCause::Drowned`). Shots and sight stop at the surface (`level_hit`, `can_see`). Hover pads
+  push off water. Bots path round deep water with a flow field (`bots.rs`, `nav()`), lining up
+  with bridges before stepping on.
 - **Maps** (`crates/shared/maps/*.json`): terrain settings (with `symmetry` so both teams get the
-  same hills), `features` (ridge / trench / plateau / road), points, vehicles, structures
+  same hills), `features` (ridge / trench / plateau / road / river / lake), points, vehicles, structures
   (house / compound / tower / bunker / wall / sandbags / ruin / rocks), crates, test range. Edit with the editor, or
   by hand (one entry per line); `map::parse` validates. After changing the map, run the sim tests
   (they use the test range, and the house and sandbags at point C) and `scripts/playtest.sh`.
@@ -148,6 +161,29 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Teams everywhere.** Every player has a `Team`. Damage, roadkills and vehicle boarding check
   it (no friendly fire, no boarding enemy-occupied vehicles). In sim tests use
   `spawn_player_on(team, pos)` when it matters who's on which side.
+- **Destruction**: destructible blocks (walls, house walls, compounds, crates, sandbags, ruins,
+  bridges; not towers, bunkers, rocks or house floors) are chopped into pieces of at most 3 m with
+  a `toughness`. What's been destroyed is `level::Rubble` (a bitset on the match entity,
+  replicated): pass it to `step_player`, `level_hit` and `collides_with_level` (`NO_RUBBLE` where
+  it doesn't matter, e.g. spawn spots or the editor). The server wears blocks down in
+  `combat::wreck` (with `BlockHealth`); pieces resting only on a destroyed one come down too.
+  Colliders follow it (`vehicle::sync_level_colliders`), and the client hides pieces and throws
+  debris (`world.rs`). Bots' water nav is rebuilt when a bridge deck goes. A new round clears it.
+  Dev API: `explode {at, wreck?, push?, damage?, by?}`; `/state` has `rubble` (pieces down).
+- **Blasts push**: `Explosion::push` shoves players (velocity, with some lift) and vehicles (an
+  impulse at the nearest point, so they tip). In the air with no keys held you keep your momentum.
+- **Charges** (engineer, `gadgets.rs`): G sticks one on what you look at within reach (ground,
+  block or vehicle; it rides along on a vehicle and is lost with its block), F (`detonate`) sets
+  off your armed ones, and ones not on a vehicle also go off under enemy-crewed vehicles.
+- **Ammo is limited.** `Weapon` has `ammo` (magazine) and `reserve` (spares, `spec.spare`
+  magazines at most); a reload only draws on `reserve`. Tank shells are `VehicleWeapon::ammo`
+  (`GunSpec::magazine`, 0 = unlimited); the autocannon overheats instead (`heat_per_shot`,
+  `HEAT_MAX`). Resupply (`shared::supply` rules, server `supplies.rs`): ammo crates and pads from
+  the map's `supplies` serve the team holding the nearest point; health packs are for anyone
+  (taken ones are bits in the replicated `SupplyState` on the match entity); dropped `AmmoPouch`es;
+  medics hand out magazines and engineers load shells (`gadgets.rs`). In sim tests that fire a
+  lot, top the shooter up (`Weapon::reserve`) or use the dev API's `set_ammo` in e2e scripts.
+  Events: `resupplied` (crate / medic magazines), `picked_up` (health packs, pouches).
 - **Lag compensation** rewinds players (`PositionHistory`) and vehicles (`PoseHistory`) in
   `combat.rs`, capped at 20 ticks. Explosions aren't rewound.
 - Bevy 0.20 specifics that differ from older docs: `On<Add<T>>` observers, `Message`/`MessageWriter`

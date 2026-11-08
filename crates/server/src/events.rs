@@ -37,6 +37,12 @@ pub enum GameEvent {
     VehicleHit { attacker: String, vehicle: u64, damage: u16, hull_left: u16 },
     VehicleDestroyed { vehicle: u64, by: String },
     VehicleSpawned { vehicle: u64, pos: [f32; 3] },
+    /// A blast destroyed `blocks` pieces of walls, bridges, crates or sandbags.
+    StructureDamaged { by: String, blocks: u32, at: [f32; 3] },
+    /// Took a health pack or someone's dropped ammo pouch.
+    PickedUp { peer: String, item: String },
+    /// Got a magazine from an ammo crate (`from: "crate"`) or a medic (`"medic"`).
+    Resupplied { peer: String, from: String },
     PointCaptured { point: char, team: Team },
     PointNeutralized { point: char, lost_by: Team },
     RoundEnded { winner: Team, tickets: [u16; 2] },
