@@ -45,6 +45,7 @@ impl Plugin for PlayerViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_camera)
             .init_resource::<Aim>()
+            .init_resource::<GunSight>()
             .add_systems(
                 Update,
                 (grab_cursor, aim_down_sights, mouse_look, pick_weapon).chain().run_if(in_state(crate::GameState::Playing)),
@@ -317,6 +318,8 @@ fn follow_local_player(
     vehicles: Query<(&Vehicle, &av::Position, &av::Rotation)>,
     mut camera: Single<&mut Transform, With<FpsCamera>>,
     look: Res<LocalLook>,
+    aim: Res<Aim>,
+    sight: Res<GunSight>,
 ) {
     let (pos, health, seated) = *player;
     let seat = seated.and_then(|s| vehicles.get(s.vehicle).ok().map(|(k, p, r)| (*k, s.seat, p.0, r.0)));
@@ -324,13 +327,22 @@ fn follow_local_player(
         // Driving: third-person chase camera orbiting the vehicle with the mouse. The camera
         // looks along your aim, so the crosshair in the middle of the screen is roughly where
         // the vehicle's gun points.
-        Some((kind, Seat::Driver, vpos, _)) => {
+        Some((kind, Seat::Driver, vpos, vrot)) => {
             let max_pitch = if kind.is_aircraft() { 0.6 } else { 0.3 };
             let orbit = Quat::from_euler(EulerRot::YXZ, look.0.yaw, look.0.pitch.clamp(-0.9, max_pitch), 0.0);
             let target = vpos + Vec3::Y * (kind.half().y + 1.0);
             let eye = target + orbit * Vec3::new(0.0, 0.0, chase_distance(kind)) + Vec3::Y * 1.0;
             let floor = shared::terrain::height_at(eye) + 0.5;
-            **camera = Transform::from_translation(eye.with_y(eye.y.max(floor))).looking_to(orbit * Vec3::NEG_Z, Vec3::Y);
+            let mut eye = eye.with_y(eye.y.max(floor));
+            // The gunship's sight: slide forward to the sensor just above the chin gun.
+            if sight.0
+                && aim.0 > 0.0
+                && let Some((_, muzzle, _)) = shared::vehicle::vehicle_shot(kind, vpos, vrot, &look.0)
+            {
+                let sensor = muzzle + Vec3::Y * 0.35 + orbit * Vec3::NEG_Z * 0.3;
+                eye = eye.lerp(sensor, aim.eased());
+            }
+            **camera = Transform::from_translation(eye).looking_to(orbit * Vec3::NEG_Z, Vec3::Y);
         }
         // Gunner: first person from the seat on the (smoothly drawn) vehicle.
         Some((kind, seat, vpos, vrot)) => {
@@ -409,6 +421,19 @@ impl Aim {
     }
 }
 
+/// Flying the gunship, right mouse looks through its nose sensor instead: the camera moves from
+/// the chase view to the chin gun, zoomed in, with a gunsight drawn over it (`hud::gunsight`).
+/// True while you're flying one (whether or not you're zoomed: that's [`Aim`]).
+#[derive(Resource, Default, PartialEq)]
+pub struct GunSight(pub bool);
+
+/// Test scripts hold "right mouse" with this (they can't press buttons).
+#[derive(Resource, Default)]
+pub struct ScriptAim(pub bool);
+
+/// The gunship sight's field of view: twice the magnification of the normal view (80 degrees).
+const GUNSIGHT_FOV: f32 = 45.6;
+
 const HIP_FOV: f32 = 80.0;
 /// Seconds to raise the gun (or lower it).
 const AIM_SECS: f32 = 0.13;
@@ -417,25 +442,35 @@ fn aim_down_sights(
     mouse: Res<ButtonInput<MouseButton>>,
     cursor: Single<&CursorOptions, With<PrimaryWindow>>,
     local: Query<(&Weapon, &Health, Option<&Seated>), With<LocalPlayer>>,
+    vehicles: Query<&Vehicle>,
     mut aim: ResMut<Aim>,
+    mut sight: ResMut<GunSight>,
+    script: Option<Res<ScriptAim>>,
     mut projection: Single<&mut Projection, With<FpsCamera>>,
     time: Res<Time>,
 ) {
+    let flying_gunship = local.single().ok().and_then(|(_, _, s)| s).is_some_and(|s| {
+        s.seat == Seat::Driver && vehicles.get(s.vehicle).is_ok_and(|k| *k == Vehicle::Gunship)
+    });
+    sight.set_if_neq(GunSight(flying_gunship));
     let (kind, can_aim) = match local.single() {
         Ok((w, h, seated)) => (
             w.kind,
-            // (The launcher reloads while you're still steering its rocket, so it stays aimed.)
             h.is_alive()
-                && (!w.is_reloading() || w.kind == shared::weapon::WeaponKind::Launcher)
-                && seated.is_none_or(|s| s.seat.can_shoot()),
+                && (flying_gunship
+                    // (The launcher reloads while you're still steering its rocket, so it stays aimed.)
+                    || ((!w.is_reloading() || w.kind == shared::weapon::WeaponKind::Launcher)
+                        && seated.is_none_or(|s| s.seat.can_shoot()))),
         ),
         Err(_) => (shared::weapon::WeaponKind::Rifle, false),
     };
-    let wanted = can_aim && is_mouse_captured(&cursor) && mouse.pressed(MouseButton::Right);
+    let held = (is_mouse_captured(&cursor) && mouse.pressed(MouseButton::Right)) || script.is_some_and(|s| s.0);
+    let wanted = can_aim && held;
     let step = time.delta_secs() / AIM_SECS;
     aim.0 = (aim.0 + if wanted { step } else { -step }).clamp(0.0, 1.0);
     if let Projection::Perspective(p) = &mut **projection {
-        let fov = HIP_FOV + (crate::models::aim_fov(kind) - HIP_FOV) * aim.eased();
+        let zoomed = if flying_gunship { GUNSIGHT_FOV } else { crate::models::aim_fov(kind) };
+        let fov = HIP_FOV + (zoomed - HIP_FOV) * aim.eased();
         p.fov = fov.to_radians();
     }
 }

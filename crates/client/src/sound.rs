@@ -34,7 +34,7 @@ impl Plugin for SoundPlugin {
             .add_systems(
                 Update,
                 (
-                    (reload_and_gadget_sounds, capture_sounds, round_sounds, engines, jetpack),
+                    (reload_and_gadget_sounds, capture_sounds, round_sounds, own_engine, engines, jetpack),
                     play_sounds,
                 )
                     .chain(),
@@ -317,16 +317,26 @@ fn round_sounds(
 #[derive(Component)]
 struct Engine;
 
-fn add_engine(trigger: On<Add<Vehicle>>, kinds: Query<&Vehicle>, sounds: Option<Res<Sounds>>, mut commands: Commands) {
-    let (Ok(kind), Some(sounds)) = (kinds.get(trigger.entity), sounds) else {
-        return;
-    };
-    let sfx = match kind {
+fn engine_sound(kind: Vehicle) -> Sfx {
+    match kind {
         Vehicle::Buggy => Sfx::HoverEngine,
         Vehicle::Tank => Sfx::TankEngine,
         Vehicle::Gunship => Sfx::GunshipEngine,
         Vehicle::Bike => Sfx::BikeEngine,
+    }
+}
+
+/// The engine of the vehicle you're in, played plainly (not placed in the world): you're on it,
+/// so it's centred. Placed at the vehicle, the chase camera swinging round behind it would throw
+/// it from ear to ear. That vehicle's own (placed) engine is silent meanwhile.
+#[derive(Component)]
+struct OwnEngine(Entity);
+
+fn add_engine(trigger: On<Add<Vehicle>>, kinds: Query<&Vehicle>, sounds: Option<Res<Sounds>>, mut commands: Commands) {
+    let (Ok(kind), Some(sounds)) = (kinds.get(trigger.entity), sounds) else {
+        return;
     };
+    let sfx = engine_sound(*kind);
     commands.spawn((
         Engine,
         ChildOf(trigger.entity),
@@ -339,20 +349,57 @@ fn add_engine(trigger: On<Add<Vehicle>>, kinds: Query<&Vehicle>, sounds: Option<
     ));
 }
 
+/// Start (or stop) your own vehicle's engine sound as you get in and out.
+fn own_engine(
+    local: Query<&Seated, With<LocalPlayer>>,
+    kinds: Query<&Vehicle>,
+    playing: Query<(Entity, &OwnEngine)>,
+    sounds: Option<Res<Sounds>>,
+    mut commands: Commands,
+) {
+    let mine = local.single().ok().map(|s| s.vehicle).filter(|v| kinds.contains(*v));
+    for (e, own) in &playing {
+        if Some(own.0) != mine {
+            commands.entity(e).despawn();
+        }
+    }
+    let (Some(vehicle), Some(sounds)) = (mine, sounds) else {
+        return;
+    };
+    if playing.iter().any(|(_, own)| own.0 == vehicle) {
+        return;
+    }
+    let Ok(kind) = kinds.get(vehicle) else {
+        return;
+    };
+    commands.spawn((OwnEngine(vehicle), AudioPlayer(sounds.get(engine_sound(*kind))), PlaybackSettings::LOOP.with_volume(Volume::SILENT)));
+}
+
 /// Engines idle when someone's aboard and rev with speed; silent when empty.
 fn engines(
     vehicles: Query<(Entity, &av::LinearVelocity, &Children), With<Vehicle>>,
     seated: Query<&Seated>,
+    local: Query<&Seated, With<LocalPlayer>>,
     mut sinks: Query<&mut SpatialAudioSink, With<Engine>>,
+    mut own: Query<(&OwnEngine, &mut AudioSink)>,
 ) {
+    let mine = local.single().ok().map(|s| s.vehicle);
     for (vehicle, velocity, children) in &vehicles {
         let crewed = seated.iter().any(|s| s.vehicle == vehicle && s.seat == Seat::Driver);
         let speed = velocity.0.length();
+        let (volume, pitch) =
+            if crewed { (0.35 + (speed / 30.0).min(1.0) * 0.4, 0.8 + (speed / 30.0).min(1.0) * 0.6) } else { (0.0, 0.8) };
         for child in children.iter() {
             if let Ok(mut sink) = sinks.get_mut(child) {
-                let (volume, pitch) =
-                    if crewed { (0.35 + (speed / 30.0).min(1.0) * 0.4, 0.8 + (speed / 30.0).min(1.0) * 0.6) } else { (0.0, 0.8) };
-                sink.set_volume(Volume::Linear(volume));
+                // Yours is heard through `OwnEngine` instead.
+                sink.set_volume(Volume::Linear(if mine == Some(vehicle) { 0.0 } else { volume }));
+                sink.set_speed(pitch);
+            }
+        }
+        for (own, mut sink) in &mut own {
+            if own.0 == vehicle {
+                // A bit quieter than standing next to it: it's right under you all the time.
+                sink.set_volume(Volume::Linear(volume * 0.6));
                 sink.set_speed(pitch);
             }
         }
@@ -401,6 +448,21 @@ struct JetpackSound;
 // ---------------------------------------------------------------------------------------------
 
 const RATE: u32 = 22_050;
+/// Engine loops are this long, so the repeat isn't obvious.
+const ENGINE_LOOP_SECS: f32 = 4.0;
+
+/// An engine's character, for [`Synth::engine`].
+struct EngineVoice {
+    /// Tones `(frequency, level)` (multiples of 0.25 Hz).
+    tones: &'static [(f32, f32)],
+    /// Each tone is doubled this much sharper (Hz, a multiple of 0.25), so it beats slowly.
+    detune: f32,
+    /// How much band-passed noise, and the band (Hz).
+    noise: f32,
+    band: (f32, f32),
+    /// A pulse in the noise: (rate in Hz, a multiple of 0.25; depth 0..1).
+    pulse: (f32, f32),
+}
 
 fn synthesise(mut sources: ResMut<Assets<AudioSource>>, mut commands: Commands) {
     let handles = Sfx::ALL
@@ -450,10 +512,34 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::RoundWon => s.notes(&[(523.0, 0.0, 0.18), (659.0, 0.16, 0.18), (784.0, 0.32, 0.18), (1047.0, 0.48, 0.6)], 0.3),
         Sfx::RoundLost => s.notes(&[(392.0, 0.0, 0.2), (370.0, 0.2, 0.2), (349.0, 0.4, 0.2), (262.0, 0.6, 0.7)], 0.3),
         Sfx::Click => s.notes(&[(1000.0, 0.0, 0.025)], 0.0),
-        Sfx::HoverEngine => s.engine(&[(60.0, 0.6), (120.0, 0.3), (181.0, 0.15)], 0.25, 600.0, 0.0),
-        Sfx::TankEngine => s.engine(&[(38.0, 0.7), (76.0, 0.4), (115.0, 0.2)], 0.35, 400.0, 6.0),
-        Sfx::GunshipEngine => s.engine(&[(90.0, 0.4), (600.0, 0.08)], 0.6, 1200.0, 12.0),
-        Sfx::Jetpack => s.engine(&[], 1.0, 2500.0, 9.0),
+        // Engines are long, soft loops: mostly filtered noise (an airy hum, a rumble, a rotor's
+        // whoosh) over a quiet, slowly beating tonal core, so they don't grate after an hour.
+        // Frequencies are multiples of a quarter hertz, so the four-second loop lines up.
+        // The buggy: a soft turbine hum with a breathy edge.
+        Sfx::HoverEngine => s.engine(EngineVoice {
+            tones: &[(55.0, 0.5), (82.5, 0.25), (110.0, 0.12)],
+            detune: 0.5,
+            noise: 0.5,
+            band: (120.0, 520.0),
+            pulse: (0.0, 0.0),
+        }),
+        // The tank: a deep, slow-throbbing rumble.
+        Sfx::TankEngine => s.engine(EngineVoice {
+            tones: &[(33.0, 0.6), (49.5, 0.35), (66.0, 0.15)],
+            detune: 0.25,
+            noise: 0.8,
+            band: (30.0, 240.0),
+            pulse: (2.25, 0.25),
+        }),
+        // The gunship: a rotor's rhythmic whoosh over a low drone (no whine).
+        Sfx::GunshipEngine => s.engine(EngineVoice {
+            tones: &[(48.0, 0.45), (72.0, 0.2)],
+            detune: 0.5,
+            noise: 1.0,
+            band: (120.0, 650.0),
+            pulse: (8.5, 0.45),
+        }),
+        Sfx::Jetpack => s.engine(EngineVoice { tones: &[], detune: 0.0, noise: 1.0, band: (300.0, 2500.0), pulse: (9.0, 0.4) }),
         // A low rumble with plenty of clatter.
         Sfx::Crumble => s.boom(1.5, 46.0, 24.0, 1600.0, 260.0, 2.5),
         // A quick rising pair: something good happened.
@@ -462,7 +548,15 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::Overheat => s.zap(0.7, 3200.0, 500.0, 1.0),
         // A short, sharp crack (it fires sixteen a second).
         Sfx::Pulse => s.zap(0.07, 2600.0, 900.0, 0.35),
-        Sfx::BikeEngine => s.engine(&[(115.0, 0.5), (230.0, 0.3), (345.0, 0.12)], 0.3, 2000.0, 22.0),
+        // The Wasp: a smooth, sporty turbine: a mid hum and a rushing jet of air, kept below the
+        // whine.
+        Sfx::BikeEngine => s.engine(EngineVoice {
+            tones: &[(92.0, 0.35), (138.0, 0.18), (184.0, 0.08)],
+            detune: 0.75,
+            noise: 0.6,
+            band: (180.0, 700.0),
+            pulse: (0.0, 0.0),
+        }),
         // Two bright, quick notes.
         Sfx::Ping => s.notes(&[(1568.0, 0.0, 0.06), (2093.0, 0.07, 0.1)], 0.0),
         // A thump and a long rushing hiss.
@@ -559,23 +653,38 @@ impl Synth {
         out
     }
 
-    /// A seamless one-second loop: harmonics `(frequency, level)` (integer cycles per loop, so
-    /// they line up), plus low-passed noise, optionally fluttering `flutter` times a second.
-    fn engine(&mut self, partials: &[(f32, f32)], noise: f32, cutoff: f32, flutter: f32) -> Vec<f32> {
-        let n = len(1.0);
-        let a = 1.0 - (-TAU * cutoff / RATE as f32).exp();
-        let mut lp = 0.0;
+    /// A seamless engine loop of [`ENGINE_LOOP_SECS`] (see [`EngineVoice`]): soft tones, each
+    /// doubled a hair sharp so they beat slowly (no static drone), plus band-passed noise, an
+    /// optional pulse (a rotor, a throb), a slow drift in level, and a gentle low-pass over it
+    /// all. Every frequency is a multiple of a quarter hertz, so the loop lines up.
+    fn engine(&mut self, v: EngineVoice) -> Vec<f32> {
+        let n = len(ENGINE_LOOP_SECS);
+        let lp_a = |f: f32| 1.0 - (-TAU * f / RATE as f32).exp();
+        let (lo, hi) = (lp_a(v.band.0), lp_a(v.band.1));
+        let soften = lp_a(1600.0);
+        let (mut l1, mut l2, mut h1, mut h2, mut out_lp) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
         let mut raw: Vec<f32> = (0..n + n / 8)
             .map(|i| {
                 let t = i as f32 / RATE as f32;
-                lp += (self.noise() - lp) * a;
-                let tone: f32 = partials
+                // Band-passed noise: low-passed at the top of the band, minus low-passed at the
+                // bottom (two poles each, for a softer slope).
+                let white = self.noise();
+                h1 += (white - h1) * hi;
+                h2 += (h1 - h2) * hi;
+                l1 += (white - l1) * lo;
+                l2 += (l1 - l2) * lo;
+                let band = (h2 - l2) * 3.0;
+                let tone: f32 = v
+                    .tones
                     .iter()
-                    // A sawtooth-ish shape (sine plus its second harmonic) sounds more like a motor.
-                    .map(|(f, level)| level * ((TAU * f * t).sin() + 0.4 * (TAU * 2.0 * f * t).sin()))
+                    .map(|(f, level)| level * 0.5 * ((TAU * f * t).sin() + (TAU * (f + v.detune) * t).sin()))
                     .sum();
-                let flutter = if flutter > 0.0 { 0.6 + 0.4 * (TAU * flutter * t).sin() } else { 1.0 };
-                tone + lp * noise * 3.0 * flutter
+                let pulse = 1.0 - v.pulse.1 * (0.5 + 0.5 * (TAU * v.pulse.0 * t).sin());
+                // A slow wander in level (a quarter and three quarters of a hertz).
+                let drift = 1.0 + 0.08 * (TAU * 0.25 * t).sin() + 0.05 * (TAU * 0.75 * t + 1.0).sin();
+                let x = (tone + band * v.noise * pulse) * drift;
+                out_lp += (x - out_lp) * soften;
+                out_lp
             })
             .collect();
         // Crossfade the extra tail into the start, so the noise doesn't click at the loop point.
@@ -646,11 +755,24 @@ mod tests {
 
     #[test]
     fn engine_loops_are_seamless() {
-        for sfx in [Sfx::HoverEngine, Sfx::TankEngine, Sfx::GunshipEngine, Sfx::Jetpack] {
+        for sfx in [Sfx::HoverEngine, Sfx::TankEngine, Sfx::GunshipEngine, Sfx::BikeEngine, Sfx::Jetpack] {
             let s = normalise(&make(sfx), 1.0);
             let jump = (s[s.len() - 1] - s[0]).abs();
             let typical = s.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / s.len() as f32;
             assert!(jump < typical * 8.0 + 0.05, "{sfx:?} clicks at the loop point ({jump} vs {typical})");
+        }
+    }
+
+    /// Engines play all the time, so they mustn't be shrill: their energy should sit low (a rough
+    /// "centre of brightness" from how fast the signal changes).
+    #[test]
+    fn engines_are_not_shrill() {
+        for sfx in [Sfx::HoverEngine, Sfx::TankEngine, Sfx::GunshipEngine, Sfx::BikeEngine] {
+            let s = normalise(&make(sfx), 1.0);
+            let power = s.iter().map(|x| x * x).sum::<f32>();
+            let slope = s.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>();
+            let brightness = (slope / power).sqrt() * RATE as f32 / TAU;
+            assert!(brightness < 450.0, "{sfx:?} is too bright ({brightness:.0} Hz)");
         }
     }
 

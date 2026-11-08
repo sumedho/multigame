@@ -59,6 +59,8 @@ struct CombatAssets {
     enemy_bolt: Handle<StandardMaterial>,
     marksman_bolt: Handle<StandardMaterial>,
     heavy_bolt: Handle<StandardMaterial>,
+    wasp_bolt: Handle<StandardMaterial>,
+    shell_bolt: Handle<StandardMaterial>,
     grenade: Handle<Mesh>,
     grenade_material: Handle<StandardMaterial>,
     charge: Handle<Mesh>,
@@ -86,6 +88,8 @@ struct Tracer {
     /// Bolts don't stop on the player who fired them.
     shooter: Option<PeerId>,
     kind: ShotKind,
+    /// Seconds until the next puff of smoke (tank shells trail smoke).
+    smoke_in: f32,
 }
 
 /// How each shot looks: (width, length) of the bolt.
@@ -94,17 +98,21 @@ fn bolt_size(kind: ShotKind) -> (f32, f32) {
         ShotKind::Rifle => (1.0, 1.0),
         ShotKind::Carbine => (0.75, 0.7),
         ShotKind::Marksman => (0.8, 2.5),
-        ShotKind::Shell => (4.0, 0.6),
+        // A big glowing slug you can follow across the map (with a smoke trail).
+        ShotKind::Shell => (7.0, 1.6),
         ShotKind::Autocannon => (1.8, 1.0),
         // Rockets are drawn as models (see `rocket_model`), never as bolts.
         ShotKind::Rocket => (3.0, 0.5),
-        ShotKind::Pulse => (0.7, 0.8),
+        // Fat and long, so the Wasp's stream reads at a distance and at speed.
+        ShotKind::Pulse => (2.6, 3.5),
     }
 }
 
 #[derive(Component)]
 struct Impact {
     age: f32,
+    /// How big the flash gets.
+    size: f32,
 }
 
 #[derive(Component)]
@@ -131,6 +139,11 @@ fn init_assets(
         enemy_bolt: materials.add(glow(LinearRgba::rgb(1.0, 0.45, 0.1))),
         marksman_bolt: materials.add(glow(LinearRgba::rgb(0.9, 0.95, 1.0))),
         heavy_bolt: materials.add(glow(LinearRgba::rgb(1.0, 0.75, 0.2))),
+        // Vivid hot orange (it stands out against the blue sky), brighter than any other bolt, so
+        // it blooms.
+        wasp_bolt: materials.add(glow(LinearRgba::rgb(2.4, 0.75, 0.08))),
+        // White-hot with a red-orange edge to the glow: the tank's shell.
+        shell_bolt: materials.add(glow(LinearRgba::rgb(3.0, 1.2, 0.35))),
         grenade: meshes.add(Sphere::new(0.12).mesh().ico(1).unwrap()),
         grenade_material: materials.add(StandardMaterial {
             base_color: Color::srgb(0.15, 0.15, 0.15),
@@ -169,12 +182,14 @@ fn spawn_tracer(
 ) {
     let material = match kind {
         ShotKind::Marksman => &assets.marksman_bolt,
-        ShotKind::Shell | ShotKind::Autocannon => &assets.heavy_bolt,
+        ShotKind::Shell => &assets.shell_bolt,
+        ShotKind::Autocannon => &assets.heavy_bolt,
+        ShotKind::Pulse => &assets.wasp_bolt,
         _ if friendly => &assets.friendly_bolt,
         _ => &assets.enemy_bolt,
     };
     commands.spawn((
-        Tracer { pos: origin, vel: velocity, age: 0.0, offset, shooter, kind },
+        Tracer { pos: origin, vel: velocity, age: 0.0, offset, shooter, kind, smoke_in: 0.0 },
         Mesh3d(assets.bolt.clone()),
         MeshMaterial3d(material.clone()),
         bolt_transform(origin + offset, velocity, 0.0, kind),
@@ -266,6 +281,21 @@ fn fly_tracers(
         let spec = t.kind.spec();
         let (a, b) = weapon::step_projectile(&mut t.pos, &mut t.vel, spec.gravity, dt);
         t.age += dt;
+        // Tank shells leave a trail of smoke, so you can follow the arc.
+        if t.kind == ShotKind::Shell {
+            t.smoke_in -= dt;
+            if t.smoke_in <= 0.0 && t.age > 0.03 {
+                // Close together, so it reads as one streak (the shell covers ~1 m between puffs).
+                t.smoke_in = 0.011;
+                commands.spawn((
+                    Smoke { age: 0.0, size: 2.0 },
+                    Mesh3d(assets.smoke.clone()),
+                    MeshMaterial3d(assets.smoke_material.clone()),
+                    bevy::light::NotShadowCaster,
+                    Transform::from_translation(b - t.vel.normalize_or_zero() * 0.8).with_scale(Vec3::splat(0.3)),
+                ));
+            }
+        }
 
         // Stop at walls, and at any player body other than the shooter's.
         let mut hit = weapon::level_hit(a, b, rubble);
@@ -289,11 +319,15 @@ fn fly_tracers(
 
         if let Some(frac) = hit {
             commands.entity(entity).despawn();
+            // The Wasp's explosive rounds pop with a bigger, orange flash (they get no explosion
+            // effect of their own), so the rider can see where the stream is landing.
+            let (size, material) = if t.kind == ShotKind::Pulse { (3.5, &assets.wasp_bolt) } else { (1.0, &assets.impact_material) };
             commands.spawn((
-                Impact { age: 0.0 },
+                Impact { age: 0.0, size },
                 Mesh3d(assets.impact.clone()),
-                MeshMaterial3d(assets.impact_material.clone()),
+                MeshMaterial3d(material.clone()),
                 Transform::from_translation(a.lerp(b, frac)),
+                bevy::light::NotShadowCaster,
             ));
             continue;
         }
@@ -314,7 +348,7 @@ fn fade_impacts(time: Res<Time>, mut impacts: Query<(Entity, &mut Impact, &mut T
             commands.entity(entity).despawn();
         } else {
             // Pop out quickly, then shrink away.
-            transform.scale = Vec3::splat((k * 8.0).min(1.0) * (1.0 - k) * 1.6);
+            transform.scale = Vec3::splat((k * 8.0).min(1.0) * (1.0 - k) * 1.6 * impact.size);
         }
     }
 }

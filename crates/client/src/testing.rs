@@ -9,7 +9,8 @@
 //! `--script attacker`: walk to within 15m of a buggy with a driver and shoot it.
 //! `--script tank`: get in your base's tank, drive forward firing the cannon every 3s, get out.
 //! `--script pilot`: get in your base's gunship, climb, fly forward, hover, come down, get out.
-//! `--script biker`: get on your base's Wasp, fly off low, pull up to climb, level off and weave.
+//! `--script biker`: get on your base's Wasp, fly off low, pull up to climb, level off and weave,
+//! firing in bursts.
 //! `--script pinger`: ping ("here", where it stands) every two seconds.
 //! `--script launcher` (with `--class engineer`): bring out the launcher and keep firing, holding
 //! the trigger and sweeping the aim from side to side, so the rockets weave.
@@ -67,7 +68,7 @@ impl Plugin for TestingPlugin {
             "driver" => Some(Vehicle::Buggy),
             _ => None,
         };
-        app.insert_resource(Script {
+        app.init_resource::<crate::player::ScriptAim>().insert_resource(Script {
             gunner: role == "gunner",
             kind,
             attacker: role == "attacker",
@@ -117,6 +118,7 @@ fn drive_script(
     vehicles: Query<(Entity, &av::Position, &av::Rotation, Has<Predicted>, &Vehicle)>,
     seats: Query<&Seated>,
     mut look: ResMut<LocalLook>,
+    mut sight: ResMut<crate::player::ScriptAim>,
 ) {
     let Ok((mut action, pos, seated)) = me.single_mut() else {
         return;
@@ -241,9 +243,13 @@ fn drive_script(
                 input.look = look.0;
                 input.forward = 1;
                 input.jump = (t / 64) % 5 == 4;
+                // Firing in bursts.
+                input.fire = t > 64 && (t / 48) % 3 != 2;
             } else if script.kind == Some(Vehicle::Gunship) {
-                // Climb, fly forward, hover, come down, get out.
+                // Climb, fly forward, hover, come down, get out; looking through the sight from
+                // the climb until the descent.
                 input.look = look.0;
+                sight.0 = (4 * 64..15 * 64).contains(&t);
                 match t / 64 {
                     0..3 => input.jump = true,
                     3..9 => input.forward = 1,

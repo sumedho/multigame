@@ -3,6 +3,7 @@
 //! the bigger panels have their own modules.
 
 mod conquest;
+mod gunsight;
 mod markers;
 mod minimap;
 pub(crate) mod pings;
@@ -34,6 +35,7 @@ impl Plugin for HudPlugin {
                 weapon::WeaponPlugin,
                 vehicle::VehicleHudPlugin,
                 reticle::ReticlePlugin,
+                gunsight::GunsightPlugin,
                 conquest::ConquestHudPlugin,
                 screens::ScreensPlugin,
                 markers::MarkersPlugin,
@@ -101,6 +103,7 @@ fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     weapon::spawn(&mut commands);
     vehicle::spawn(&mut commands);
     reticle::spawn(&mut commands);
+    gunsight::spawn(&mut commands);
     conquest::spawn(&mut commands);
     screens::spawn(&mut commands);
 
@@ -323,15 +326,18 @@ struct ScopeOverlay;
 /// scope view.
 fn update_sights(
     aim: Res<crate::player::Aim>,
+    sight: Res<crate::player::GunSight>,
     local: Query<&Weapon, With<LocalPlayer>>,
     mut dot: Single<(&mut BackgroundColor, &mut Node, &mut Visibility), With<CrosshairDot>>,
     mut scope: Single<&mut Visibility, (With<ScopeOverlay>, Without<CrosshairDot>)>,
 ) {
     let kind = local.single().map_or(shared::weapon::WeaponKind::Rifle, |w| w.kind);
-    let scoped = crate::models::has_scope(kind) && aim.0 > 0.85;
+    // (Flying the gunship, right mouse is its sight, which has its own cross: see `gunsight`.)
+    let gunsight = sight.0 && aim.0 > 0.6;
+    let scoped = !sight.0 && crate::models::has_scope(kind) && aim.0 > 0.85;
     scope.set_if_neq(if scoped { Visibility::Inherited } else { Visibility::Hidden });
     let (color, node, visibility) = &mut *dot;
-    visibility.set_if_neq(if scoped { Visibility::Hidden } else { Visibility::Inherited });
+    visibility.set_if_neq(if scoped || gunsight { Visibility::Hidden } else { Visibility::Inherited });
     let a = aim.eased();
     color.0 = Color::WHITE.mix(&Color::srgb(0.3, 1.0, 1.0), a);
     let size = 4.0 + 1.0 * a;

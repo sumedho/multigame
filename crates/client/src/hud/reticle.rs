@@ -131,15 +131,19 @@ fn update_arcs(
     local: Query<(&Weapon, &Health, Option<&Seated>), With<LocalPlayer>>,
     vehicles: Query<(&Vehicle, &VehicleHealth, &VehicleWeapon)>,
     time: Res<Time>,
+    aim: Res<crate::player::Aim>,
+    sight: Res<crate::player::GunSight>,
     mut arcs: Query<(&Arc, &mut BorderGradient, &mut Visibility)>,
 ) {
+    // The gunship's sight shows the gun's state itself.
+    let gunsight = sight.0 && aim.0 > 0.6;
     let Ok((weapon, health, seated)) = local.single() else {
         return;
     };
     let vehicle = seated.and_then(|s| vehicles.get(s.vehicle).ok().map(|v| (s.seat, v)));
     let flash = (time.elapsed_secs() * 10.0).sin() > 0.0;
     for (arc, mut gradient, mut vis) in &mut arcs {
-        let shown: Option<(f32, Color)> = if !health.is_alive() {
+        let shown: Option<(f32, Color)> = if !health.is_alive() || gunsight {
             None
         } else {
             match (*arc, vehicle) {
