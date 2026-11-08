@@ -823,6 +823,7 @@ fn blast(sim: &mut Sim, by: Entity, at: Vec3, damage: u16, push: f32, wreck: u16
         exclude: None,
         push,
         wreck,
+        shot: None,
     });
     sim.step(1);
 }
@@ -1583,6 +1584,7 @@ fn the_wasps_rider_takes_half_damage_but_dies_with_it() {
             amount,
             cause: KillCause::Plasma,
             from: OPEN_(),
+            shot: None,
         });
         sim.step(1);
     };
@@ -1610,6 +1612,7 @@ fn a_vehicle_hit_twice_as_it_dies_is_destroyed_once() {
             amount: 10,
             cause: KillCause::Plasma,
             from: OPEN_(),
+            shot: None,
         });
     }
     sim.step(1);

@@ -55,9 +55,15 @@ the game's own code (`shared::terrain::Grid::build`, `shared::level::build_block
   standing there. Red is open killing ground, blue is cover. Aim for covered routes between
   objectives and a mix of ranges, not one big red field. Takes a fraction of a second.
 - **Save and playtest**: saves, builds the game with the map and plays a 3-minute bot match
-  (`scripts/playtest.sh`), then shows the report and the **deaths** and **traffic** heatmaps.
-  Useful numbers: captures over time (does the front move?), lives ending within 5 s of spawning
-  (spawn safety), time to contact (aim for 15-20 s), kill distances.
+  (`scripts/playtest.sh`), then shows the report and the match heatmaps. Useful numbers:
+  captures over time (does the front move?), lives ending within 5 s of spawning (spawn
+  safety), time to contact (aim for 15-20 s), kill distances.
+- **Save and simulate**: the same, but 12 simulated matches (the server's `balance` tool; about a
+  minute), so far more data for the heatmaps, plus a balance report compared with the last run.
+- **Match heatmaps** (from the last playtest or balance run): **deaths** (where people died),
+  **kills** (where the killers stood), **advantage** (kills made from a spot minus deaths there:
+  green spots are strong positions, red ones death traps; look for red lanes with green either
+  side) and **traffic** (where people spent their time).
 - **Checks** (right panel): vehicles spawning inside blocks or on the edge slope, points too close
   together.
 
@@ -66,5 +72,6 @@ chokepoint decides the game), sightline control, separate infantry and vehicle s
 spawns and 15-20 s time to contact. See the git history of `highlands.json` for a worked example.
 
 For agents: `--screenshot out.png` saves the window after a few seconds and exits (input is
-ignored and the window doesn't take focus); `--overlay exposure|deaths|traffic` and `--top` set
+ignored and the window doesn't take focus); `--overlay exposure|deaths|kills|advantage|traffic`
+(with `--balance` to load the last balance run rather than the last playtest) and `--top` set
 the view.

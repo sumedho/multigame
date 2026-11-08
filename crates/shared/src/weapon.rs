@@ -50,7 +50,7 @@ pub struct WeaponSpec {
 
 impl WeaponKind {
     pub fn spec(self) -> WeaponSpec {
-        match self {
+        let mut spec = match self {
             // ~9.1 shots/s, 1.75s reload. 9 body hits (~0.9s) to kill.
             WeaponKind::Rifle => WeaponSpec { name: "Plasma rifle", fire_interval: 7, magazine: 30, spare: 4, reload_ticks: 112, shot: ShotKind::Rifle },
             // ~10.7 shots/s, 1.5s reload. 10 body hits (~0.85s) to kill, but less reach.
@@ -62,7 +62,9 @@ impl WeaponKind {
             WeaponKind::Launcher => WeaponSpec { name: "Guided launcher", fire_interval: 64, magazine: 1, spare: 3, reload_ticks: 172, shot: ShotKind::Rocket },
             // 16 shots/s, 1.5s reload; a magazine lasts 2 s. See `ShotKind::Smg` for its range.
             WeaponKind::Smg => WeaponSpec { name: "SMG", fire_interval: 4, magazine: 32, spare: 4, reload_ticks: 96, shot: ShotKind::Smg },
-        }
+        };
+        crate::tuning::weapon(self, &mut spec);
+        spec
     }
 }
 
@@ -139,7 +141,7 @@ impl ShotKind {
             wreck: 0,
             falloff: (0.0, 0.0, 1.0),
         };
-        match self {
+        let mut spec = match self {
             ShotKind::Rifle => bullet(PROJECTILE_SPEED, BODY_DAMAGE, HEAD_DAMAGE, BODY_DAMAGE),
             ShotKind::Carbine => bullet(140.0, 10, 24, 10),
             // Three body shots, or one to the head.
@@ -204,7 +206,9 @@ impl ShotKind {
                 wreck: 120,
                 falloff: (0.0, 0.0, 1.0),
             },
-        }
+        };
+        crate::tuning::shot(self, &mut spec);
+        spec
     }
 }
 

@@ -240,6 +240,7 @@ fn fly_grenades(
                 exclude: None,
                 push: GRENADE_PUSH,
                 wreck: GRENADE_WRECK,
+                shot: None,
             });
             commands.entity(e).despawn();
             continue;
@@ -339,6 +340,7 @@ fn charge_blast(charge: &Charge, at: Vec3, exclude: Option<Entity>) -> Explosion
         exclude,
         push: CHARGE_PUSH,
         wreck: CHARGE_WRECK,
+        shot: None,
     }
 }
 
@@ -394,6 +396,7 @@ fn trigger_charges(
                 amount: CHARGE_VEHICLE_DAMAGE,
                 cause: KillCause::Charge,
                 from: pos.0,
+                shot: None,
             });
             explosions.0.push(charge_blast(charge, pos.0 + Vec3::Y * 0.2, Some(vehicle)));
             commands.entity(e).despawn();

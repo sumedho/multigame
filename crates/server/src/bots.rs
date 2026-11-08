@@ -63,6 +63,9 @@ pub struct BotSettings {
     pub shoot: bool,
     /// Shooting-range mode: strafe side to side instead of wandering.
     pub strafe_only: bool,
+    /// Bots are deterministic, so two matches with the same settings play out the same. A
+    /// different seed changes their timing (see [`Bot::new`]), and so how the match goes.
+    pub seed: u32,
 }
 
 /// Next bot number, so every bot gets a unique `PeerId::Local`.
@@ -145,12 +148,14 @@ pub struct Bot {
 }
 
 impl Bot {
-    fn new(index: u32, spawn: Vec3) -> Self {
+    /// `seed` offsets the bot's clock (the same for every bot in a match, so teammates still share
+    /// a role period): its timing-based choices, aim wobble and bursts then all differ.
+    fn new(index: u32, spawn: Vec3, seed: u32) -> Self {
         let yaw = yaw_towards_center(spawn);
         Self {
             engaged: false,
             index,
-            ticks: 0,
+            ticks: if seed == 0 { 0 } else { hash(seed) % (ROLE_TICKS * ROLES.len() as u32) },
             lives: 0,
             // So the first tick counts as the start of a life (picking a role and maybe a vehicle).
             was_alive: false,
@@ -218,7 +223,7 @@ pub fn spawn_bot(world: &mut World, spawn: Option<Vec3>) -> Entity {
     let entity = world
         .spawn((
             crate::player_bundle(peer, spawn, team),
-            Bot::new(index, spawn),
+            Bot::new(index, spawn, world.get_resource::<BotSettings>().map_or(0, |s| s.seed)),
             ActionState::<PlayerInput>::default(),
             Replicate::to_clients(NetworkTarget::All),
             InterpolationTarget::to_clients(NetworkTarget::All),

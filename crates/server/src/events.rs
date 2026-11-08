@@ -10,7 +10,9 @@ use lightyear::prelude::*;
 use serde::Serialize;
 use shared::conquest::Team;
 use shared::protocol::{KillCause, PlayerId};
-use shared::vehicle::Seat;
+use shared::classes::Class;
+use shared::vehicle::{Seat, Vehicle};
+use shared::weapon::ShotKind;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -27,15 +29,28 @@ pub enum GameEvent {
     BotSpawned { peer: String, entity: u64, team: Team },
     TeamChanged { peer: String, team: Team },
     NameSet { peer: String, name: String },
-    EnteredVehicle { peer: String, vehicle: u64, seat: Seat },
+    EnteredVehicle { peer: String, vehicle: u64, kind: Vehicle, seat: Seat },
     ExitedVehicle { peer: String, vehicle: u64 },
     PlayerHit { attacker: String, victim: String, damage: u16, cause: KillCause, hp_left: u16 },
     /// `distance`: metres between the two (0 if there's no attacker). `at`: where the victim died;
-    /// `from`: where the killer was. For heatmaps.
-    PlayerKilled { killer: String, victim: String, cause: KillCause, distance: f32, at: [f32; 3], from: Option<[f32; 3]> },
+    /// `from`: where the killer was. For heatmaps. `weapon`: the shot that did it (if it was one);
+    /// the classes and the victim's team are for balance reports.
+    PlayerKilled {
+        killer: String,
+        victim: String,
+        cause: KillCause,
+        distance: f32,
+        at: [f32; 3],
+        from: Option<[f32; 3]>,
+        weapon: Option<ShotKind>,
+        killer_class: Option<Class>,
+        victim_class: Class,
+        victim_team: Team,
+    },
     PlayerRespawned { peer: String, pos: [f32; 3] },
     VehicleHit { attacker: String, vehicle: u64, damage: u16, hull_left: u16 },
-    VehicleDestroyed { vehicle: u64, by: String },
+    /// `cause`: `Crash` when it flew into something (`by` is then its own pilot).
+    VehicleDestroyed { vehicle: u64, kind: Vehicle, by: String, cause: KillCause },
     VehicleSpawned { vehicle: u64, pos: [f32; 3] },
     /// A blast destroyed `blocks` pieces of walls, bridges, crates or sandbags.
     StructureDamaged { by: String, blocks: u32, at: [f32; 3] },

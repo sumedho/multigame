@@ -29,9 +29,13 @@ struct Args {
     /// Save a screenshot of the window here after a few seconds, then exit (for checking the UI).
     #[arg(long)]
     screenshot: Option<PathBuf>,
-    /// Start with an overlay showing: exposure, deaths or traffic.
+    /// Start with an overlay showing: exposure, deaths, kills, advantage or traffic.
     #[arg(long)]
     overlay: Option<String>,
+    /// Load the match overlays from the last balance run (target/balance) instead of the last
+    /// playtest.
+    #[arg(long)]
+    balance: bool,
     /// Start looking straight down.
     #[arg(long)]
     top: bool,
@@ -67,12 +71,19 @@ fn main() {
     .add_plugins((scene::ScenePlugin, overlay::OverlayPlugin, camera::CameraPlugin, pick::PickPlugin, ui::UiPlugin));
     let overlay = args.overlay.clone();
     let top = args.top;
+    let balance = args.balance;
     app.add_systems(PostStartup, move |mut o: ResMut<overlay::Overlay>, built: Res<state::Built>, editor: Res<state::Editor>, mut cam: Single<&mut camera::Orbit>| {
         match overlay.as_deref() {
             Some("exposure") => o.compute_exposure(&built, editor.map.half_size),
-            Some(mode @ ("deaths" | "traffic")) => {
-                let _ = o.load_playtest(editor.map.half_size);
-                o.set_mode(if mode == "deaths" { overlay::OverlayMode::Deaths } else { overlay::OverlayMode::Traffic });
+            Some(mode @ ("deaths" | "traffic" | "kills" | "advantage")) => {
+                let source = if balance { overlay::Source::Balance } else { overlay::Source::Playtest };
+                let _ = o.load_matches(source, editor.map.half_size);
+                o.set_mode(match mode {
+                    "deaths" => overlay::OverlayMode::Deaths,
+                    "kills" => overlay::OverlayMode::Kills,
+                    "advantage" => overlay::OverlayMode::Advantage,
+                    _ => overlay::OverlayMode::Traffic,
+                });
             }
             _ => {}
         }

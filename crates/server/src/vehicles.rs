@@ -228,7 +228,7 @@ fn handle_interact(
         taken.push((vehicle, seat, *team));
         commands.entity(player).insert(Seated { vehicle, seat });
         info!("{:?} got into {vehicle:?} as {seat:?}", id.0);
-        log.push(timeline.tick(), GameEvent::EnteredVehicle { peer: peer_name(id.0), vehicle: vehicle.to_bits(), seat });
+        log.push(timeline.tick(), GameEvent::EnteredVehicle { peer: peer_name(id.0), vehicle: vehicle.to_bits(), kind: *kind, seat });
     }
 }
 
@@ -300,6 +300,7 @@ fn roadkill(
                     amount: u16::MAX,
                     cause: KillCause::Roadkill,
                     from: vpos.0,
+                    shot: None,
                 });
             }
         }
@@ -377,6 +378,7 @@ fn self_destruct_abandoned(
                 amount: hull.0,
                 cause: KillCause::Explosion,
                 from: pos.0,
+                shot: None,
             });
         }
     }
@@ -411,6 +413,7 @@ fn crash_damage(
             amount: ((lost - CRASH_THRESHOLD) * CRASH_DAMAGE_PER_MS) as u16,
             cause: KillCause::Crash,
             from: pos.0,
+            shot: None,
         });
     }
 }

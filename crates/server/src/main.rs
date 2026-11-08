@@ -96,6 +96,7 @@ fn main() {
             count: args.bots,
             shoot: args.bots_shoot,
             strafe_only: args.bots_move == "strafe",
+            seed: 0,
         },
         conquest: ConquestSettings { tickets: args.tickets },
     });

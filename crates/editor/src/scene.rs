@@ -155,6 +155,8 @@ fn terrain_mesh(g: &shared::terrain::Grid, overlay: &Overlay) -> Mesh {
     let p = |ix: usize, iz: usize| Vec3::new(g.origin + ix as f32 * g.cell, g.at(ix, iz), g.origin + iz as f32 * g.cell);
     let cells = g.n - 1;
     let heat = overlay.current();
+    // The advantage map is signed: green for strong positions, red for death traps.
+    let signed = overlay.mode == crate::overlay::OverlayMode::Advantage;
     let mut positions = Vec::with_capacity(cells * cells * 6);
     let mut normals = Vec::with_capacity(cells * cells * 6);
     let mut colors = Vec::with_capacity(cells * cells * 6);
@@ -167,7 +169,13 @@ fn terrain_mesh(g: &shared::terrain::Grid, overlay: &Overlay) -> Mesh {
                 let mut color = ground_color(centre.y, n.y);
                 if let Some(map) = heat {
                     let v = map.at(centre.x, centre.z);
-                    color = color.lerp(heat_color(v), 0.75 * v.sqrt().max(0.15));
+                    color = if signed {
+                        // Untinted where it's even (or nothing happened).
+                        let tint = if v > 0.0 { Vec3::new(0.15, 0.95, 0.35) } else { Vec3::new(0.95, 0.15, 0.12) };
+                        color.lerp(tint, 0.85 * v.abs().sqrt())
+                    } else {
+                        color.lerp(heat_color(v), 0.75 * v.sqrt().max(0.15))
+                    };
                 }
                 let lin = Color::srgb(color.x, color.y, color.z).to_linear();
                 for v in tri {

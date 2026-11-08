@@ -69,6 +69,7 @@ fn drown(
                     amount: u16::MAX,
                     cause: KillCause::Drowned,
                     from: pos.0,
+                    shot: None,
                 });
             }
         } else if breath.0 < BREATH_TICKS {
@@ -110,6 +111,9 @@ pub struct Damage {
     pub cause: KillCause,
     /// Where it came from, for the victim's damage-direction indicator.
     pub from: Vec3,
+    /// The shot that did it (a direct hit or its blast), if it was one: which weapon, for the
+    /// event log.
+    pub shot: Option<ShotKind>,
 }
 
 #[derive(Resource, Default)]
@@ -203,6 +207,8 @@ pub struct Explosion {
     pub push: f32,
     /// Damage to destructible blocks at the centre (with the same falloff).
     pub wreck: u16,
+    /// The shot that went off, if it was one (for the event log).
+    pub shot: Option<ShotKind>,
 }
 
 /// What's left of each destructible block's toughness this round.
@@ -448,7 +454,7 @@ fn step_projectiles(
                     let flown = (spec.lifetime_ticks - p.ticks_left) as f32 + t;
                     let amount = spec.damage_at(amount, spec.speed * shared::movement::DT * flown);
                     let cause = shot_cause(p.kind, cause == KillCause::Headshot);
-                    damage.0.push(Damage { attacker: p.shooter, target, amount, cause, from: a });
+                    damage.0.push(Damage { attacker: p.shooter, target, amount, cause, from: a, shot: Some(p.kind) });
                     direct = Some(match target {
                         DamageTarget::Player(e) | DamageTarget::Vehicle(e) => e,
                     });
@@ -465,6 +471,7 @@ fn step_projectiles(
                         exclude: direct,
                         push: spec.push,
                         wreck: spec.wreck,
+                        shot: Some(p.kind),
                     });
                 }
                 commands.entity(entity).despawn();
@@ -509,7 +516,7 @@ fn resolve_explosions(
             if Some(e) != x.exclude {
                 let amount = weapon::splash_at(x.radius, x.player_damage, d);
                 if amount > 0 {
-                    damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Player(e), amount, cause: x.cause, from: x.at });
+                    damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Player(e), amount, cause: x.cause, from: x.at, shot: x.shot });
                 }
             }
             let away = (chest - x.at).normalize_or(Vec3::Y);
@@ -527,7 +534,7 @@ fn resolve_explosions(
             if Some(v) != x.exclude {
                 let amount = weapon::splash_at(x.radius, x.vehicle_damage, d);
                 if amount > 0 {
-                    damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Vehicle(v), amount, cause: x.cause, from: x.at });
+                    damage.0.push(Damage { attacker: x.attacker, target: DamageTarget::Vehicle(v), amount, cause: x.cause, from: x.at, shot: x.shot });
                 }
             }
             // Shove it at the point nearest the blast, so a blast under one side flips it.
@@ -615,6 +622,7 @@ type Victim<'a> = (
     Option<&'a Seated>,
     &'a Position,
     Has<SpawnShield>,
+    &'a Class,
 );
 
 /// Apply all queued damage: hurt and kill players, damage and destroy vehicles (killing whoever
@@ -643,6 +651,7 @@ fn resolve_damage(
         let attacker_peer = players.get(d.attacker).ok().map(|q| q.1.0);
         let attacker_team = players.get(d.attacker).ok().map(|q| *q.4);
         let attacker_pos = players.get(d.attacker).ok().map(|q| q.6.0);
+        let attacker_class = players.get(d.attacker).ok().map(|q| *q.8);
         // "world" for damage with no player behind it (dev API commands, or a disconnected attacker).
         let attacker_name = attacker_peer.map_or_else(|| "world".to_string(), peer_name);
         match d.target {
@@ -658,7 +667,7 @@ fn resolve_damage(
                 if friendly_aboard && !attacker_aboard {
                     continue;
                 }
-                let Ok((mut hp, pos, _)) = vehicles.get_mut(vehicle) else {
+                let Ok((mut hp, pos, &kind)) = vehicles.get_mut(vehicle) else {
                     continue;
                 };
                 // Already destroyed (this tick: it's only despawned once the tick's commands run).
@@ -681,7 +690,7 @@ fn resolve_damage(
                 if destroyed {
                     let at = pos.0;
                     info!("Vehicle {vehicle:?} destroyed");
-                    log.push(tick, GameEvent::VehicleDestroyed { vehicle: vehicle.to_bits(), by: attacker_name.clone() });
+                    log.push(tick, GameEvent::VehicleDestroyed { vehicle: vehicle.to_bits(), kind, by: attacker_name.clone(), cause: d.cause });
                     commands.entity(vehicle).despawn();
                     send_reliable(&mut sender, &server, &Exploded { at, radius: 6.0 }, NetworkTarget::All);
                     // Everyone inside goes with it.
@@ -691,15 +700,17 @@ fn resolve_damage(
                                 attacker: d.attacker,
                                 target: DamageTarget::Player(occupant),
                                 amount: u16::MAX,
-                                cause: KillCause::Explosion,
+                                // (A crash kills its crew as a crash, not as an explosion.)
+                                cause: if d.cause == KillCause::Crash { KillCause::Crash } else { KillCause::Explosion },
                                 from: at,
+                                shot: d.shot,
                             });
                         }
                     }
                 }
             }
             DamageTarget::Player(victim) => {
-                let Ok((_, victim_id, mut health, mut score, victim_team, seated, victim_pos, shielded)) =
+                let Ok((_, victim_id, mut health, mut score, victim_team, seated, victim_pos, shielded, victim_class)) =
                     players.get_mut(victim)
                 else {
                     continue;
@@ -714,6 +725,7 @@ fn resolve_damage(
                     continue;
                 }
                 let victim_team = *victim_team;
+                let victim_class = *victim_class;
                 // Several hits can land on the same tick; only the ones before death count.
                 if !health.is_alive() {
                     continue;
@@ -757,6 +769,10 @@ fn resolve_damage(
                         distance: attacker_pos.map_or(0.0, |a| (a.distance(victim_at) * 10.0).round() / 10.0),
                         at: v3(victim_at),
                         from: attacker_pos.map(v3),
+                        weapon: d.shot,
+                        killer_class: attacker_class.filter(|_| d.attacker != victim),
+                        victim_class,
+                        victim_team,
                     });
                 }
                 send_reliable(&mut sender, &server, &Damaged { from: d.from }, NetworkTarget::Single(victim_peer));

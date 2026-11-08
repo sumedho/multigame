@@ -1,7 +1,7 @@
 //! The editor's panels (egui): file and history at the top; the map's settings and contents on
 //! the left; the selection's properties, overlays and playtesting on the right.
 
-use crate::overlay::{Overlay, OverlayMode, Playtest};
+use crate::overlay::{Overlay, OverlayMode, Playtest, Source};
 use crate::state::{Built, Editor, Selection, feature_path, feature_path_mut, warnings};
 use bevy::prelude::*;
 use bevy_egui::egui::{self, LayerId, Ui, UiBuilder};
@@ -399,6 +399,8 @@ fn overlay_panel(ui: &mut Ui, editor: &mut Editor, built: &Built, overlay: &mut 
         ui.radio_value(&mut mode, OverlayMode::None, "none");
         ui.radio_value(&mut mode, OverlayMode::Exposure, "exposure");
         ui.radio_value(&mut mode, OverlayMode::Deaths, "deaths");
+        ui.radio_value(&mut mode, OverlayMode::Kills, "kills");
+        ui.radio_value(&mut mode, OverlayMode::Advantage, "advantage");
         ui.radio_value(&mut mode, OverlayMode::Traffic, "traffic");
     });
     overlay.set_mode(mode);
@@ -418,35 +420,63 @@ fn overlay_panel(ui: &mut Ui, editor: &mut Editor, built: &Built, overlay: &mut 
                 }
             }
         }
-        OverlayMode::Deaths | OverlayMode::Traffic => {
-            ui.small("From the last playtest (target/playtest). Playtests use the saved map.");
-            if overlay.deaths.is_none() && ui.button("Load last playtest").clicked() {
+        m if m.is_from_matches() => {
+            ui.small(match m {
+                OverlayMode::Deaths => "Where people died.",
+                OverlayMode::Kills => "Where the killers stood.",
+                OverlayMode::Advantage => {
+                    "Kills made from each spot minus deaths there. Green: strong positions. Red: death traps."
+                }
+                _ => "Where people spent their time (alive).",
+            });
+            let mut source = overlay.source;
+            ui.horizontal(|ui| {
+                ui.label("From:");
+                ui.radio_value(&mut source, Source::Playtest, "last playtest");
+                ui.radio_value(&mut source, Source::Balance, "last balance run");
+            });
+            // Switching source loads it; the button reloads (after a new run outside the editor).
+            let switched = source != overlay.source;
+            let label = if overlay.deaths.is_some() { "Reload" } else { "Load" };
+            if switched || ui.button(label).clicked() {
                 let half = editor.map.half_size;
-                if let Err(e) = overlay.load_playtest(half) {
+                if let Err(e) = overlay.load_matches(source, half) {
                     editor.status = e;
                 }
+                overlay.source = source;
             }
+            ui.small("Both use the saved map, as it was when they ran.");
         }
-        OverlayMode::None => {}
+        _ => {}
     }
 
     ui.separator();
-    ui.heading("Playtest");
+    ui.heading("Bot matches");
     match &overlay.playtest {
         Some(p) => {
             let t = p.started.elapsed().as_secs_f32();
-            ui.add(egui::ProgressBar::new((t / (p.secs as f32 + 60.0)).min(1.0)).text(format!("bots playing... {t:.0} s")));
+            let what = if p.source == Source::Balance { "simulating matches" } else { "bots playing" };
+            ui.add(egui::ProgressBar::new((t / p.secs as f32).min(1.0)).text(format!("{what}... {t:.0} s")));
             ui.ctx().request_repaint();
         }
         None => {
-            ui.small("Saves the map, builds the game with it, and runs a 3-minute match with 16 bots.");
-            if ui.button("Save and playtest").clicked() {
-                editor.save();
-                match Playtest::start(180, 16) {
-                    Ok(p) => overlay.playtest = Some(p),
-                    Err(e) => editor.status = e,
+            ui.small("Save the map, build the game with it, then either play one real 3-minute match with 16 bots (over the network), or simulate 12 matches (about a minute; much more data, for heatmaps and balance).");
+            ui.horizontal(|ui| {
+                if ui.button("Save and playtest").clicked() {
+                    editor.save();
+                    match Playtest::start(180, 16) {
+                        Ok(p) => overlay.playtest = Some(p),
+                        Err(e) => editor.status = e,
+                    }
                 }
-            }
+                if ui.button("Save and simulate").clicked() {
+                    editor.save();
+                    match Playtest::balance(12) {
+                        Ok(p) => overlay.playtest = Some(p),
+                        Err(e) => editor.status = e,
+                    }
+                }
+            });
         }
     }
     if !overlay.report.is_empty() {

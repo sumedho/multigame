@@ -373,6 +373,7 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
                 amount: u16::MAX,
                 cause: KillCause::Plasma,
                 from: Vec3::ZERO,
+                shot: None,
             });
         }
         "set_ammo" => {
@@ -408,6 +409,7 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
                     amount: current,
                     cause: KillCause::Explosion,
                     from: Vec3::ZERO,
+                    shot: None,
                 });
             } else {
                 world.get_mut::<VehicleHealth>(e).unwrap().0 = hull;
@@ -522,6 +524,7 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
                 exclude: None,
                 push: f32_arg(cmd, "push").unwrap_or(shell.push),
                 wreck: cmd.get("wreck").and_then(Value::as_u64).map_or(shell.wreck, |w| w as u16),
+                shot: None,
             });
         }
         "clear_input" => {

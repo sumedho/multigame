@@ -15,6 +15,7 @@ pub mod movement;
 pub mod protocol;
 pub mod supply;
 pub mod terrain;
+pub mod tuning;
 pub mod vehicle;
 pub mod weapon;
 

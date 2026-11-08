@@ -70,11 +70,20 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
    lag compensation, timeline switching. Exits non-zero on failure; logs and `events.jsonl` in
    `target/e2e/<mode>/`.
 
-4. `scripts/playtest.sh [secs] [bots]`: a real bot match (default 5 min, 16 bots) with a report:
-   kills by cause and distance, captures over time, life lengths and spawn deaths, vehicle use,
-   tick rate. Use it for balance and bot-behaviour changes, and compare before/after numbers.
+4. `cargo run -p server --bin balance [-- --matches N --tune key=value ...]`: balance runs. Many
+   bot matches simulated in-process (the real server logic, no network, ~200x real time: 24
+   matches in about a minute), reported as averages with error bars and compared with the
+   previous run (`*` marks changes bigger than the noise). Per class K/D, per weapon kill share
+   and range, vehicle use and losses, win rates. Matches are seeded (`--seed`), so a run with a
+   `--tune` override (e.g. `shot.smg.body_damage=10`, `weapon.marksman.fire_interval=28`; see
+   `shared::tuning`) plays the same matches as the baseline until the change matters. Use it for
+   balance changes. Output and logs (for the editor's heatmaps) in `target/balance/`.
 
-5. `scripts/bench.sh [secs] [bots]` (`PROFILE=release` for an optimised build): rendering
+5. `scripts/playtest.sh [secs] [bots]`: a real bot match over the network (default 5 min, 16
+   bots) with a report: kills by cause and distance, captures over time, life lengths and spawn
+   deaths, vehicle use, tick rate. Slower and one sample, but it includes the clients.
+
+6. `scripts/bench.sh [secs] [bots]` (`PROFILE=release` for an optimised build): rendering
    benchmark. The client (`--bench`) flies a fixed loop round the middle of the map, offscreen
    and uncapped, against a server full of bots, and reports frame times (avg, p50/p95/p99, max),
    compared with the previous run. Use it before and after rendering changes. It also lists
