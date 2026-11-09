@@ -14,6 +14,8 @@
 //! `--script pinger`: ping ("here", where it stands) every two seconds.
 //! `--script launcher` (with `--class engineer`): bring out the launcher and keep firing, holding
 //! the trigger and sweeping the aim from side to side, so the rockets weave.
+//! `--script lobber` (with `--class assault`): bring out the grenade launcher, aim down its sight
+//! (its range marks showing), and lob a grenade every three seconds, a little higher each time.
 
 use crate::player::{LocalLook, LocalPlayer};
 use avian3d::prelude as av;
@@ -44,6 +46,13 @@ impl Plugin for TestingPlugin {
             app.add_systems(Update, test_pinger);
             return;
         }
+        if role == "lobber" {
+            app.insert_resource(crate::player::ScriptAim(true)).add_systems(
+                FixedPreUpdate,
+                test_lobber.in_set(InputSystems::WriteClientInputs).after(crate::player::InputSet),
+            );
+            return;
+        }
         if role == "launcher" {
             app.add_systems(
                 FixedPreUpdate,
@@ -59,7 +68,7 @@ impl Plugin for TestingPlugin {
             return;
         }
         if !["driver", "gunner", "attacker", "tank", "pilot", "biker"].contains(&role.as_str()) {
-            panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot, autofire, launcher, pinger or menu)");
+            panic!("unknown --script {role} (expected driver, gunner, attacker, tank, pilot, autofire, launcher, lobber, pinger or menu)");
         }
         let kind = match role.as_str() {
             "tank" => Some(Vehicle::Tank),
@@ -364,6 +373,24 @@ fn test_launcher(
     };
     local_look.0 = look;
     action.0 = PlayerInput { slot: 2, fire, look, class_choice, spawn_at, ..default() };
+}
+
+/// `--script lobber`: grenade launcher out and aimed, a grenade every three seconds (pitched up a
+/// little more each time, so they land further and further out).
+fn test_lobber(
+    mut me: Query<&mut ActionState<PlayerInput>, With<LocalPlayer>>,
+    mut local_look: ResMut<LocalLook>,
+    mut ticks: Local<u32>,
+) {
+    let Ok(mut action) = me.single_mut() else {
+        return;
+    };
+    *ticks += 1;
+    let PlayerInput { class_choice, spawn_at, .. } = action.0;
+    let shot = *ticks / 192;
+    let look = Look { yaw: local_look.0.yaw, pitch: (0.06 + 0.05 * (shot % 5) as f32).min(0.4) };
+    local_look.0 = look;
+    action.0 = PlayerInput { slot: 2, fire: *ticks % 192 == 150, look, class_choice, spawn_at, ..default() };
 }
 
 /// `--script pinger`: a "here" ping every two seconds, for testing that pings get through.

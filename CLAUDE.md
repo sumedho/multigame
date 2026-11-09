@@ -50,9 +50,9 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   three rings of low-poly mountains beyond the map edge; the fog is the sky's `HORIZON` colour),
   `block.rs` (the blocks' material: `block.wesl` adds worn edges, grime and panels / bands / rock
   per palette entry, worked out from the cube's UVs per pixel so all blocks share one mesh),
-  `dressing.rs` (boulder meshes for rock blocks; caps, rebar, masts and rubble on structures) and
-  `scatter.rs` (pebbles and shrubs merged per 50 m tile; always drawn: toggling tiles'
-  visibility by distance hitched). Anything drawn
+  `dressing.rs` (boulder meshes for rock blocks; caps, rebar, masts and rubble on structures; door
+  and window frames from `level::openings()`). (Ground cover, grass then pebbles and shrubs, was
+  tried and taken out: it didn't look good.) Anything drawn
   over a block must stay inside its box (or a few cm proud): collision and shots use the boxes.
   Don't use Bevy's `VisibilityRange` on these: with it the meshes only reached the depth prepass.
 - **Pipeline warm-up** (`warmup.rs`): on macOS and in the browser Bevy compiles GPU pipelines
@@ -123,7 +123,7 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Events**: `--events <file>` writes JSON lines (`{"seq","tick","type",...}`; types in
   `events.rs`). Prefer asserting on these (with `jq`) over grepping logs. Logs have no colour codes
   when not on a terminal.
-- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|biker|autofire|launcher|pinger|menu`
+- **Client test scripts** (debug builds): `--script driver|gunner|attacker|tank|pilot|biker|autofire|launcher|lobber|pinger|menu`
   and `--class <name>`, with or
   without `--headless`. `--team cobalt|ember` asks for a team (otherwise auto-balanced). The
   scripts' navigation is naive (straight lines, sidestep when stuck); the compounds round the objectives
@@ -179,7 +179,13 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   facets, colour and foam from the depth prepass, which the game camera has for this).
 - **Maps** (`crates/shared/maps/*.json`): terrain settings (with `symmetry` so both teams get the
   same hills), `features` (ridge / trench / plateau / road / river / lake), points, vehicles, structures
-  (house / compound / tower / bunker / wall / sandbags / ruin / rocks), crates, test range. Edit with the editor, or
+  (the building set: house / compound / hab / depot / hangar / containers / gatehouse / mast /
+  pillbox / tower / bunker / wall / sandbags; and ruin / rocks / bridge), crates, test range.
+  Buildings are built about the origin with the `Kit` in `level.rs` (walls with openings, steps,
+  slabs), then turned (`rot`, quarter turns: a mirror image is `rot + 2`) and put in place;
+  `ruined` wrecks them (`wreck`). Default sizes are `StructureJson::size`; `extent()` is the
+  turned size. `level::tests` walks a player up the mast, catwalks and roofs: keep those passing
+  when changing a building's stairs. Edit with the editor, or
   by hand (one entry per line); `map::parse` validates. After changing the map, run the sim tests
   (they use the test range, and the house and sandbags at point C) and `scripts/playtest.sh` or the
   balance tool. Keep Highlands point-symmetric ((x, z) -> (-x, -z) swaps the teams): every
@@ -210,7 +216,9 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   player twice, step past `SPAWN_SHIELD_TICKS` in between.
 - **Bots** (`bots.rs`): roles rotate every 45 s (assault / flank / defend), field of view and a
   reaction delay, turn-rate-limited aim, per-weapon lead, gadgets, and driving/flying vehicles.
-  `/state` shows each bot's `brain` (role, goal, engaged, ride) for debugging. Bots alternate
+  `/state` shows each bot's `brain` (role, goal, engaged, ride) for debugging. On foot they head
+  straight for the goal and detour at an angle when not getting closer; after a few detours
+  without progress (boxed in a building) they back out and go round. Bots alternate
   teams by index, so anything about how one plays (which way it dodges or goes round, where it
   starts) comes from `Bot::mate` (`index / 2`), never the index's parity: that once made Cobalt
   win twice as often.
@@ -240,9 +248,14 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   medics hand out magazines and engineers load shells (`gadgets.rs`). In sim tests that fire a
   lot, top the shooter up (`Weapon::reserve`) or use the dev API's `set_ammo` in e2e scripts.
   Events: `resupplied` (crate / medic magazines), `picked_up` (health packs, pouches).
-- **Two weapons** (the engineer): `Weapon` is always the one in your hands; `Loadout` holds the
+- **Two weapons** (assault: grenade launcher; engineer: guided launcher; recon: SMG):
+  `Weapon` is always the one in your hands; `Loadout` holds the
   other. `PlayerInput::slot` asks for one, `weapon::step_loadout` swaps them (predicted, takes
   `SWITCH_TICKS`). Resupply goes through `Loadout::give_magazines` so both get refilled.
+- **Launched grenades** (`ShotKind::Grenade`): an ordinary projectile with drop, plus
+  `ShotSpec::arm_distance` (no explosion and `DUD_DAMAGE` before it). The sight's range marks
+  (`hud/reticle.rs`) use `weapon::lob_angle`, which is exact for the tick-by-tick flight (a
+  smooth-arc formula lands short); `weapon::tests` checks the marks against a flown grenade.
 - **Guided rockets**: a `Projectile` with `guided` set turns towards where its shooter is aiming
   (`combat::guide_rockets`, `weapon::steer_rocket`) while they hold the trigger with the launcher
   out. Being steered, they can't be extrapolated like other shots, so they're replicated

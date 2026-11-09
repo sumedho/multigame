@@ -50,6 +50,8 @@ pub enum Style {
     Rock,
     /// Rows of bags this many metres high.
     Bags(f32),
+    /// Vertical ribs (corrugated metal) this many metres apart, on the sides.
+    Ribs(f32),
 }
 
 /// A material for blocks of `color`, drawn in `style`, with `wear` on the edges and `grime` at the
@@ -61,6 +63,7 @@ pub fn block_material(color: Color, style: Style, wear: f32, grime: f32, accent:
         Style::Bands(s) => (2.0, s),
         Style::Rock => (3.0, 0.0),
         Style::Bags(s) => (4.0, s),
+        Style::Ribs(s) => (5.0, s),
     };
     ExtendedMaterial {
         base: StandardMaterial { base_color: color, perceptual_roughness: 0.9, ..default() },

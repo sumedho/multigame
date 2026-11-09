@@ -6,6 +6,11 @@
 //!
 //! Each gauge is a round node whose border is drawn with a conic gradient: a hard-edged fill over a
 //! dim track, over part of the circle.
+//!
+//! Aiming the grenade launcher also shows its sight's range ladder: a mark below the crosshair for
+//! each of `GRENADE_SIGHT_RANGES`. Put the mark for the target's range on the target and the
+//! grenade lands there (on the level; aim a little higher for a target above you). No arc is
+//! drawn: judging the range is the skill.
 
 use super::style::*;
 use crate::player::LocalPlayer;
@@ -25,6 +30,10 @@ const SPAN: f32 = 0.36 * TAU;
 #[derive(Component)]
 struct GunPip;
 
+/// One mark of the grenade launcher's range ladder (an index into `GRENADE_SIGHT_RANGES`).
+#[derive(Component)]
+struct RangeMark(usize);
+
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Arc {
     Left,
@@ -32,6 +41,32 @@ enum Arc {
 }
 
 pub fn spawn(commands: &mut Commands) {
+    for (i, range) in shared::weapon::GRENADE_SIGHT_RANGES.iter().enumerate() {
+        // Longer marks for the round 50s, like a real ladder.
+        let width = if i % 2 == 1 { 30.0 } else { 18.0 };
+        commands
+            .spawn((
+                RangeMark(i),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(50),
+                    top: percent(50),
+                    width: px(width),
+                    height: px(2),
+                    margin: UiRect { left: px(-width / 2.0), ..default() },
+                    ..default()
+                },
+                BackgroundColor(WARN.with_alpha(0.85)),
+                Visibility::Hidden,
+            ))
+            .with_child((
+                Text::new(format!("{range:.0}")),
+                font(12.0),
+                TextColor(WARN.with_alpha(0.85)),
+                shadow(),
+                Node { position_type: PositionType::Absolute, left: px(width + 5.0), top: px(-8), ..default() },
+            ));
+    }
     commands.spawn((
         GunPip,
         Node {
@@ -78,8 +113,43 @@ pub struct ReticlePlugin;
 
 impl Plugin for ReticlePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, update_arcs.run_if(in_state(crate::GameState::Playing)))
+        app.add_systems(Update, (update_arcs, place_range_marks).run_if(in_state(crate::GameState::Playing)))
             .add_systems(PostUpdate, place_gun_pip.after(TransformSystems::Propagate).run_if(in_state(crate::GameState::Playing)));
+    }
+}
+
+/// The grenade launcher's range ladder, while aiming it: each mark the angle below the line of
+/// sight that the barrel has to be raised by to land a grenade at that range, as it falls on the
+/// screen at the current zoom.
+fn place_range_marks(
+    local: Query<(&Weapon, &Health, Option<&Seated>), With<LocalPlayer>>,
+    aim: Res<crate::player::Aim>,
+    camera: Query<&Projection, With<crate::player::FpsCamera>>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
+    mut marks: Query<(&RangeMark, &mut Node, &mut Visibility)>,
+) {
+    use shared::weapon::{GRENADE_GRAVITY, GRENADE_SIGHT_RANGES, GRENADE_SPEED, WeaponKind, lob_angle};
+    let shown = local
+        .single()
+        .is_ok_and(|(w, h, seated)| w.kind == WeaponKind::GrenadeLauncher && h.is_alive() && seated.is_none() && aim.0 > 0.6);
+    let fov = match camera.single() {
+        Ok(Projection::Perspective(p)) => p.fov,
+        _ => return,
+    };
+    let half_height = window.single().map_or(360.0, |w| w.height()) / ui_scale.0 / 2.0;
+    for (mark, mut node, mut vis) in &mut marks {
+        let angle = lob_angle(GRENADE_SIGHT_RANGES[mark.0], GRENADE_SPEED, GRENADE_GRAVITY);
+        match angle.filter(|_| shown) {
+            Some(a) => {
+                let below = a.tan() / (fov / 2.0).tan() * half_height;
+                node.margin.top = px(below - 1.0);
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
     }
 }
 

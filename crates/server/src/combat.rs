@@ -189,6 +189,7 @@ pub fn shot_cause(kind: ShotKind, headshot: bool) -> KillCause {
         ShotKind::Shell => KillCause::Shell,
         ShotKind::Autocannon => KillCause::Autocannon,
         ShotKind::Rocket | ShotKind::Missile => KillCause::Rocket,
+        ShotKind::Grenade => KillCause::Grenade,
         ShotKind::Pulse => KillCause::Pulse,
         _ if headshot => KillCause::Headshot,
         _ => KillCause::Plasma,
@@ -546,22 +547,25 @@ fn step_projectiles(
         match best {
             Some((t, hit)) => {
                 let mut direct = None;
+                let flown = spec.speed * shared::movement::DT * ((spec.lifetime_ticks - p.ticks_left) as f32 + t);
+                // A grenade that hasn't flown far enough to arm doesn't go off.
+                let armed = flown >= spec.arm_distance;
                 if let Some((target, cause)) = hit {
                     let amount = match (target, cause) {
+                        _ if !armed => weapon::DUD_DAMAGE,
                         (DamageTarget::Vehicle(_), _) => spec.vehicle_damage,
                         (_, KillCause::Headshot) => spec.head_damage,
                         _ => spec.body_damage,
                     };
                     // Weaker the further it's flown (the SMG).
-                    let flown = (spec.lifetime_ticks - p.ticks_left) as f32 + t;
-                    let amount = spec.damage_at(amount, spec.speed * shared::movement::DT * flown);
+                    let amount = spec.damage_at(amount, flown);
                     let cause = shot_cause(p.kind, cause == KillCause::Headshot);
                     damage.0.push(Damage { attacker: p.shooter, target, amount, cause, from: a, shot: Some(p.kind) });
                     direct = Some(match target {
                         DamageTarget::Player(e) | DamageTarget::Vehicle(e) => e,
                     });
                 }
-                if spec.splash_radius > 0.0 {
+                if spec.splash_radius > 0.0 && armed {
                     explosions.0.push(Explosion {
                         // Just short of the surface, so the blast isn't inside a wall.
                         at: a.lerp(b, t) - (b - a).normalize_or_zero() * 0.2,

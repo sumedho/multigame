@@ -12,15 +12,16 @@
 use crate::weapon::{ShotKind, ShotSpec, WeaponKind, WeaponSpec};
 use std::sync::OnceLock;
 
-const WEAPONS: [(&str, WeaponKind); 5] = [
+const WEAPONS: [(&str, WeaponKind); 6] = [
     ("rifle", WeaponKind::Rifle),
     ("carbine", WeaponKind::Carbine),
     ("marksman", WeaponKind::Marksman),
     ("launcher", WeaponKind::Launcher),
     ("smg", WeaponKind::Smg),
+    ("grenade_launcher", WeaponKind::GrenadeLauncher),
 ];
 
-const SHOTS: [(&str, ShotKind); 9] = [
+const SHOTS: [(&str, ShotKind); 10] = [
     ("rifle", ShotKind::Rifle),
     ("carbine", ShotKind::Carbine),
     ("marksman", ShotKind::Marksman),
@@ -30,6 +31,7 @@ const SHOTS: [(&str, ShotKind); 9] = [
     ("pulse", ShotKind::Pulse),
     ("smg", ShotKind::Smg),
     ("missile", ShotKind::Missile),
+    ("grenade", ShotKind::Grenade),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,10 +131,11 @@ fn apply_shot(s: &mut ShotSpec, o: &Override) -> Result<(), String> {
         "falloff_start" => s.falloff.0 = o.value,
         "falloff_end" => s.falloff.1 = o.value,
         "falloff_min" => s.falloff.2 = o.value,
+        "arm_distance" => s.arm_distance = o.value,
         f => {
             return Err(format!(
                 "shots have no {f:?} (speed, gravity, lifetime_ticks, body_damage, head_damage, vehicle_damage, \
-                 splash_radius, splash_damage, push, wreck, falloff_start, falloff_end, falloff_min)"
+                 splash_radius, splash_damage, push, wreck, falloff_start, falloff_end, falloff_min, arm_distance)"
             ));
         }
     }
@@ -162,7 +165,7 @@ mod tests {
         assert!(!check("shot.bazooka.speed"));
         assert!(!check("vehicle.tank.speed"));
         // Every kind has a name.
-        for k in [WeaponKind::Rifle, WeaponKind::Carbine, WeaponKind::Marksman, WeaponKind::Launcher, WeaponKind::Smg] {
+        for k in [WeaponKind::Rifle, WeaponKind::Carbine, WeaponKind::Marksman, WeaponKind::Launcher, WeaponKind::Smg, WeaponKind::GrenadeLauncher] {
             assert!(WEAPONS.iter().any(|w| w.1 == k));
         }
     }

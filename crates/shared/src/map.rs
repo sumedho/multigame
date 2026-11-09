@@ -135,13 +135,15 @@ pub struct VehicleJson {
     pub yaw: f32,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct StructureJson {
     /// "bridge" (a deck `w` x `d` over water, spanning the longer side, with railings),
     /// "tower", "bunker", "wall", "sandbags" (a low wall), "ruin" (broken walls round a w x d
-    /// footprint), "rocks" (a cluster of boulders within `w` metres), "house" (a two-storey
-    /// building, w x d, with stairs to the first floor and roof) or "compound" (a wall round a
-    /// w x d yard with gates and firing slots).
+    /// footprint), "rocks" (a cluster of boulders within `w` metres), or one of the building set
+    /// (see `level.rs`): "house" (two storeys and a roof), "compound" (a walled yard), "hab" (a
+    /// one-storey prefab), "depot" (a warehouse with shelving and a mezzanine), "hangar" (drive
+    /// through, with catwalks), "containers" (a yard of shipping containers), "gatehouse" (a
+    /// checkpoint over a road), "mast" (a comms mast with a lookout platform) or "pillbox".
     pub kind: String,
     pub x: f32,
     pub z: f32,
@@ -154,20 +156,69 @@ pub struct StructureJson {
     /// For generated structures (ruins, rocks): varies the layout.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seed: u32,
+    /// Quarter turns (anticlockwise seen from above; 2 = half a turn, which is how a structure's
+    /// mirror image on a point-symmetric map is turned). `w` and `d` are before turning. Not for
+    /// ruins, rocks or bridges.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub rot: u8,
+    /// Built already wrecked: upper floors and roof mostly gone, walls broken down to stubs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ruined: bool,
 }
 
 fn is_zero(v: &u32) -> bool {
     *v == 0
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 impl StructureJson {
+    /// Width and depth (before turning), with each building's defaults filled in.
+    pub fn size(&self) -> (f32, f32) {
+        let (w, d) = match self.kind.as_str() {
+            "house" => (14.0, 10.0),
+            "compound" => (30.0, 26.0),
+            "hab" => (12.0, 5.0),
+            "depot" => (22.0, 16.0),
+            "hangar" => (26.0, 18.0),
+            "containers" => (24.0, 18.0),
+            "gatehouse" => (22.0, 10.0),
+            "mast" => (6.0, 6.0),
+            "pillbox" => (7.0, 6.0),
+            "tower" => (6.0, 18.0),
+            "bunker" => (8.0, 12.0),
+            _ => (0.0, 0.0),
+        };
+        (if self.w > 0.0 { self.w } else { w }, if self.d > 0.0 { self.d } else { d })
+    }
+
+    /// Size along world X and Z, once turned.
+    pub fn extent(&self) -> (f32, f32) {
+        let (w, d) = self.size();
+        if self.rot % 2 == 1 { (d, w) } else { (w, d) }
+    }
+
     /// Radius of ground to flatten under it.
     pub fn footprint(&self) -> f32 {
         match self.kind.as_str() {
             "tower" => 16.0,
             "bunker" => 9.0,
             "rocks" => self.w + 1.0,
-            _ => self.w.max(self.d) * 0.5 + 2.0,
+            // The building set: out to the corners.
+            "hab" | "depot" | "hangar" | "containers" | "gatehouse" | "mast" | "pillbox" => {
+                let (w, d) = self.size();
+                w.hypot(d) * 0.5 + 1.0
+            }
+            _ => {
+                let (w, d) = self.size();
+                w.max(d) * 0.5 + 2.0
+            }
         }
     }
 }

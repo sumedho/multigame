@@ -1717,6 +1717,114 @@ fn the_recon_smg_shreds_up_close_but_fades_with_range() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The assault's grenade launcher
+// ---------------------------------------------------------------------------------------------
+
+fn assault_with_launcher(sim: &mut Sim, at: Vec3) -> Entity {
+    let p = sim.spawn_player_on(Team::Cobalt, at);
+    sim.set_class(p, Class::Assault);
+    sim.hold(p, PlayerInput { slot: 2, ..default() }, shared::weapon::SWITCH_TICKS as u32 + 2);
+    assert_eq!(sim.get::<Weapon>(p).kind, shared::weapon::WeaponKind::GrenadeLauncher);
+    p
+}
+
+/// The pitch to fire a grenade from `shooter`'s eye so it comes down on `point` (searched by
+/// flying it, as the server does, over flat ground).
+fn lob_to(sim: &mut Sim, shooter: Entity, point: Vec3) -> Look {
+    let eye = sim.pos(shooter) + Vec3::Y * shared::movement::EYE_HEIGHT;
+    let flat = sim.aim_at(shooter, point);
+    let range = (point - eye).with_y(0.0).length();
+    let landing = |pitch: f32| {
+        let look = Look { yaw: flat.yaw, pitch };
+        let (mut pos, mut vel) = shared::weapon::shot_from(sim.pos(shooter), &look, ShotKind::Grenade);
+        for _ in 0..640 {
+            shared::weapon::step_projectile_tick(&mut pos, &mut vel, ShotKind::Grenade);
+            if pos.y <= point.y && vel.y < 0.0 {
+                break;
+            }
+        }
+        (pos - eye).with_y(0.0).length()
+    };
+    let (mut lo, mut hi) = (-0.5f32, 0.7f32);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if landing(mid) < range { lo = mid } else { hi = mid }
+    }
+    Look { yaw: flat.yaw, pitch: (lo + hi) / 2.0 }
+}
+
+/// Fire one grenade with `look`, and let it land.
+fn lob(sim: &mut Sim, shooter: Entity, look: Look) {
+    sim.hold(shooter, PlayerInput { slot: 2, fire: true, look, ..default() }, 2);
+    sim.hold(shooter, PlayerInput { slot: 2, look, ..default() }, 64 * 3);
+}
+
+#[test]
+fn a_grenade_aimed_with_the_sight_mark_lands_on_target_and_a_direct_hit_kills() {
+    let mut sim = Sim::new();
+    let target = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -25.0));
+    let gl = assault_with_launcher(&mut sim, OPEN_());
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
+    // The sight's 25 m mark: raise the barrel by the arc's angle over the line to the target
+    // (at eye level, so standing there it's a direct hit).
+    let flat = sim.aim_at(gl, sim.pos(target) + Vec3::Y * shared::movement::EYE_HEIGHT);
+    let up = shared::weapon::lob_angle(25.0, shared::weapon::GRENADE_SPEED, shared::weapon::GRENADE_GRAVITY).unwrap();
+    lob(&mut sim, gl, Look { yaw: flat.yaw, pitch: flat.pitch + up });
+    assert!(!sim.health(target).is_alive(), "a direct hit kills");
+    assert_eq!(kills(&sim, KillCause::Grenade), 1);
+    let launcher = sim.get::<Weapon>(gl);
+    assert_eq!(launcher.ammo + launcher.reserve, 5, "one grenade used: {launcher:?}");
+}
+
+#[test]
+fn a_near_miss_hurts_but_doesnt_kill() {
+    let mut sim = Sim::new();
+    let target = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -25.0));
+    let gl = assault_with_launcher(&mut sim, OPEN_());
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
+    // On the ground 2 m short of them.
+    let short = sim.pos(target) + Vec3::new(0.0, 0.0, 2.0);
+    let look = lob_to(&mut sim, gl, short);
+    lob(&mut sim, gl, look);
+    let hp = sim.health(target).hp;
+    assert!(sim.health(target).is_alive() && hp < MAX_HEALTH - 25, "hurt badly, but alive: {hp}");
+}
+
+#[test]
+fn a_grenade_fired_point_blank_doesnt_go_off() {
+    let mut sim = Sim::new();
+    let target = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -6.0));
+    let gl = assault_with_launcher(&mut sim, OPEN_());
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
+    let look = sim.aim_at(gl, sim.pos(target) + Vec3::Y * 1.2);
+    lob(&mut sim, gl, look);
+    assert_eq!(sim.health(target).hp, MAX_HEALTH - shared::weapon::DUD_DAMAGE, "a dud: just the knock");
+    assert_eq!(sim.health(gl).hp, MAX_HEALTH, "and no blast");
+}
+
+#[test]
+fn assault_bots_lob_grenades_at_mid_range() {
+    let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 0, shoot: true, ..default() });
+    let bot = game_server::bots::spawn_bot(sim.world(), Some(OPEN_()));
+    sim.set_class(bot, Class::Assault);
+    let team = sim.team(bot);
+    // An enemy 30 m away, in front of it (bots face the middle of the map).
+    let ahead = (Vec3::ZERO - OPEN_()).with_y(0.0).normalize() * 30.0;
+    let enemy = sim.spawn_player_on(team.other(), OPEN_() + ahead);
+    let mut lobbed = false;
+    for _ in 0..64 * 12 {
+        sim.set_input(enemy, PlayerInput::default());
+        sim.step(1);
+        let world = sim.world();
+        lobbed |= world.query::<&game_server::combat::Projectile>().iter(world).any(|p| p.kind == ShotKind::Grenade);
+        if lobbed {
+            break;
+        }
+    }
+    assert!(lobbed, "should have fired the grenade launcher");
+}
+
+// ---------------------------------------------------------------------------------------------
 // Anti-aircraft: lock-on and flares
 // ---------------------------------------------------------------------------------------------
 

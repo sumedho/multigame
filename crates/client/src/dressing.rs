@@ -145,6 +145,8 @@ pub enum DressingKind {
     Lamp,
     /// A chunk of rubble at the foot of a ruin (a small boulder).
     Rubble,
+    /// One side of a door or window frame.
+    Frame,
 }
 
 /// The dressing for the level: caps on wall tops, rebar on ruins, masts on house roofs, rubble
@@ -218,11 +220,12 @@ pub fn dressing(blocks: &[shared::level::Block]) -> Vec<Dressing> {
         }
     }
     // Masts on the house roofs: two, at opposite corners, inside the parapet.
-    for st in shared::map::map().structures.iter().filter(|st| st.kind == "house") {
+    for st in shared::map::map().structures.iter().filter(|st| st.kind == "house" && !st.ruined) {
         let roof = shared::terrain::height(st.x, st.z) + 6.4;
+        let (w, d) = st.extent();
         for (k, (sx, sz)) in [(-1.0, -1.0), (1.0, 1.0)].into_iter().enumerate() {
             let tall = 2.6 + k as f32 * 0.9;
-            let at = Vec3::new(st.x + sx * (st.w / 2.0 - 0.9), roof, st.z + sz * (st.d / 2.0 - 0.9));
+            let at = Vec3::new(st.x + sx * (w / 2.0 - 0.9), roof, st.z + sz * (d / 2.0 - 0.9));
             out.push(Dressing {
                 block: None,
                 transform: Transform::from_translation(at + Vec3::Y * tall / 2.0).with_scale(Vec3::new(0.08, tall, 0.08)),
@@ -233,6 +236,54 @@ pub fn dressing(blocks: &[shared::level::Block]) -> Vec<Dressing> {
                 transform: Transform::from_translation(at + Vec3::Y * (tall + 0.06)).with_scale(Vec3::splat(0.16)),
                 kind: DressingKind::Lamp,
             });
+        }
+    }
+    // A warning lamp on top of each comms mast's antenna.
+    for st in shared::map::map().structures.iter().filter(|st| st.kind == "mast" && !st.ruined) {
+        let top = shared::terrain::height(st.x, st.z) + 18.15;
+        out.push(Dressing {
+            block: None,
+            transform: Transform::from_translation(Vec3::new(st.x, top, st.z)).with_scale(Vec3::splat(0.3)),
+            kind: DressingKind::Lamp,
+        });
+    }
+    out.extend(frames(blocks, &shared::level::openings()));
+    out
+}
+
+/// Frames round doorways and windows: a lintel, two jambs and (for windows) a sill, each lying in
+/// the wall piece beside the gap and standing a few centimetres proud of both faces. Each goes
+/// with the piece it lies in.
+fn frames(blocks: &[shared::level::Block], holes: &[shared::level::Aabb]) -> Vec<Dressing> {
+    const PROUD: f32 = 0.04;
+    let mut out = Vec::new();
+    for hole in holes {
+        let size = hole.max - hole.min;
+        let along_x = size.x > size.z;
+        let (width, thick) = if along_x { (size.x, size.z) } else { (size.z, size.x) };
+        let bar = (0.08 + 0.02 * width).min(0.3);
+        let mid = (hole.min + hole.max) / 2.0;
+        // A bar centred `along` from the middle of the gap, at height `y`, `len` long along the
+        // wall and `tall` high.
+        let mut add = |along: f32, y: f32, len: f32, tall: f32| {
+            let centre = if along_x { Vec3::new(mid.x + along, y, mid.z) } else { Vec3::new(mid.x, y, mid.z + along) };
+            let scale = if along_x {
+                Vec3::new(len, tall, thick + 2.0 * PROUD)
+            } else {
+                Vec3::new(thick + 2.0 * PROUD, tall, len)
+            };
+            let block = blocks.iter().position(|b| {
+                let a = b.aabb();
+                centre.cmpge(a.min - 0.01).all() && centre.cmple(a.max + 0.01).all()
+            });
+            out.push(Dressing { block, transform: Transform::from_translation(centre).with_scale(scale), kind: DressingKind::Frame });
+        };
+        add(0.0, hole.max.y + bar / 2.0, width + 2.0 * bar, bar);
+        for side in [-1.0, 1.0] {
+            add(side * (width + bar) / 2.0, mid.y, bar, size.y);
+        }
+        if hole.min.y > shared::terrain::height(mid.x, mid.z) + 0.2 {
+            add(0.0, hole.min.y - bar / 2.0, width + 2.0 * bar, bar);
         }
     }
     out

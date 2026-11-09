@@ -35,6 +35,9 @@ pub enum WeaponKind {
     /// Recon's second weapon: a submachine gun for close quarters. Very fast, but its rounds lose
     /// their punch with distance and fizzle out at about 40 m.
     Smg,
+    /// Assault's second weapon: lobs a grenade in an arc that bursts on impact (see
+    /// `ShotKind::Grenade`).
+    GrenadeLauncher,
 }
 
 pub struct WeaponSpec {
@@ -62,6 +65,15 @@ impl WeaponKind {
             WeaponKind::Launcher => WeaponSpec { name: "Guided launcher", fire_interval: 64, magazine: 1, spare: 3, reload_ticks: 172, shot: ShotKind::Rocket },
             // 16 shots/s, 1.5s reload; a magazine lasts 2 s. See `ShotKind::Smg` for its range.
             WeaponKind::Smg => WeaponSpec { name: "SMG", fire_interval: 4, magazine: 32, spare: 4, reload_ticks: 96, shot: ShotKind::Smg },
+            // Single shot, 1.5 s to reload: six grenades, one every couple of seconds at best.
+            WeaponKind::GrenadeLauncher => WeaponSpec {
+                name: "Grenade launcher",
+                fire_interval: 48,
+                magazine: 1,
+                spare: 5,
+                reload_ticks: 96,
+                shot: ShotKind::Grenade,
+            },
         };
         crate::tuning::weapon(self, &mut spec);
         spec
@@ -88,6 +100,8 @@ pub enum ShotKind {
     /// The engineer's launcher fired with a lock on an aircraft: a homing missile (see
     /// `crate::lockon`).
     Missile,
+    /// The assault's launched grenade.
+    Grenade,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -110,7 +124,13 @@ pub struct ShotSpec {
     /// Damage falloff with distance flown: full damage up to `.0` metres, falling evenly to
     /// `.2` of it at `.1` metres and beyond. `(0, 0, 1)` for none. See [`ShotSpec::damage_at`].
     pub falloff: (f32, f32, f32),
+    /// It only goes off once it's flown this far (0: always). Before that it's a dud: a direct
+    /// hit does [`DUD_DAMAGE`], and there's no explosion.
+    pub arm_distance: f32,
 }
+
+/// What an unarmed grenade does if it hits someone (it's a lump of metal moving fast).
+pub const DUD_DAMAGE: u16 = 35;
 
 impl ShotSpec {
     /// `damage` (one of this shot's damages) after flying `distance` metres.
@@ -143,6 +163,7 @@ impl ShotKind {
             push: 0.0,
             wreck: 0,
             falloff: (0.0, 0.0, 1.0),
+            arm_distance: 0.0,
         };
         let mut spec = match self {
             ShotKind::Rifle => bullet(PROJECTILE_SPEED, BODY_DAMAGE, HEAD_DAMAGE, BODY_DAMAGE),
@@ -162,6 +183,7 @@ impl ShotKind {
                 // Knocks a hole a piece or two wide in a wall.
                 wreck: 130,
                 falloff: (0.0, 0.0, 1.0),
+                arm_distance: 0.0,
             },
             ShotKind::Autocannon => ShotSpec {
                 speed: 220.0,
@@ -178,6 +200,7 @@ impl ShotKind {
                 // Chews through cover, slowly.
                 wreck: 6,
                 falloff: (0.0, 0.0, 1.0),
+                arm_distance: 0.0,
             },
             // Fast and hard-hitting at close range: eight body hits kill, and it chews up light
             // vehicles (a buggy in about 18 hits). Explosive rounds: a small splash, so near
@@ -208,6 +231,7 @@ impl ShotKind {
                 push: 4.0,
                 wreck: 20,
                 falloff: (0.0, 0.0, 1.0),
+                arm_distance: 0.0,
             },
             // Slow enough to steer (and to dodge); a buggy in one, the gunship in two, the tank
             // in four.
@@ -223,6 +247,28 @@ impl ShotKind {
                 push: 10.0,
                 wreck: 120,
                 falloff: (0.0, 0.0, 1.0),
+                arm_distance: 0.0,
+            },
+            // A fixed, fairly slow muzzle velocity and real drop, and nothing random: the arc is
+            // always the same, so it can be learned (the sight's range marks help: see
+            // `GRENADE_SIGHT_RANGES`). It reaches ~160 m at most. A direct hit kills; one at
+            // their feet nearly does (~80), a couple of metres off hurts (~35), and nothing past
+            // 4.5 m. It arms after 12 m,
+            // like a real 40 mm round, so it's no use point blank (and can't kill you with it).
+            ShotKind::Grenade => ShotSpec {
+                speed: GRENADE_SPEED,
+                gravity: GRENADE_GRAVITY,
+                lifetime_ticks: 5 * 64,
+                body_damage: 100,
+                head_damage: 100,
+                vehicle_damage: 110,
+                splash_radius: 4.5,
+                splash_damage: 100,
+                push: 7.0,
+                // Two make a hole in a wall.
+                wreck: 55,
+                falloff: (0.0, 0.0, 1.0),
+                arm_distance: 12.0,
             },
         };
         crate::tuning::shot(self, &mut spec);
@@ -341,6 +387,28 @@ pub fn step_projectile_tick(pos: &mut Vec3, vel: &mut Vec3, shot: ShotKind) -> (
 }
 
 pub const ROCKET_SPEED: f32 = 66.0;
+/// The launched grenade's muzzle velocity (m/s) and drop (m/s²).
+pub const GRENADE_SPEED: f32 = 48.0;
+pub const GRENADE_GRAVITY: f32 = 14.0;
+/// The ranges marked on the grenade launcher's sight (metres).
+pub const GRENADE_SIGHT_RANGES: [f32; 4] = [25.0, 50.0, 75.0, 100.0];
+
+/// How far above the line to a target `range` metres away (on the level) to aim a shot of `speed`
+/// and `gravity` to land on it: the elevation (radians) of the flatter of the two arcs, or `None`
+/// if it can't reach. Exact for the tick-by-tick flight (`step_projectile`), which drops half a
+/// tick's worth of gravity more than a smooth arc: as if it started `gravity * DT / 2` slower
+/// upwards. So solve `speed * sin(a) = gravity / 2 * (range / (speed * cos(a)) + DT)`.
+pub fn lob_angle(range: f32, speed: f32, gravity: f32) -> Option<f32> {
+    let mut a = 0.0f32;
+    for _ in 0..6 {
+        let s = gravity * range / (speed * speed) + gravity * DT * a.cos() / speed;
+        if s > 1.0 {
+            return None;
+        }
+        a = 0.5 * s.asin();
+    }
+    Some(a)
+}
 /// How fast a guided rocket can turn towards where its shooter is aiming (radians per second).
 pub const ROCKET_TURN_RATE: f32 = 2.4;
 /// How far ahead the shooter's aim is projected to find what they're pointing at.
@@ -511,10 +579,10 @@ mod tests {
         // Asking again does nothing; classes without a second weapon can't switch.
         step_loadout(&mut w, &mut l, &to(1), true);
         assert_eq!(w.kind, WeaponKind::Carbine);
-        let mut rifle = Weapon::new(WeaponKind::Rifle);
-        let mut none = Loadout::for_class(crate::classes::Class::Assault);
-        step_loadout(&mut rifle, &mut none, &to(2), true);
-        assert_eq!(rifle.kind, WeaponKind::Rifle);
+        let mut carbine = Weapon::new(WeaponKind::Carbine);
+        let mut none = Loadout::for_class(crate::classes::Class::Medic);
+        step_loadout(&mut carbine, &mut none, &to(2), true);
+        assert_eq!(carbine.kind, WeaponKind::Carbine);
     }
 
     #[test]
@@ -547,6 +615,24 @@ mod tests {
         assert!(b.segment_hit(Vec3::new(2.0, 0.0, 5.0), Vec3::new(2.0, 0.0, -5.0)).is_none());
         // Stops short of the box.
         assert!(b.segment_hit(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 2.0)).is_none());
+    }
+
+    #[test]
+    fn the_grenade_sight_marks_are_where_grenades_land() {
+        for range in GRENADE_SIGHT_RANGES {
+            let angle = lob_angle(range, GRENADE_SPEED, GRENADE_GRAVITY).unwrap();
+            let mut pos = Vec3::ZERO;
+            let mut vel = Vec3::new(0.0, angle.sin(), -angle.cos()) * ShotKind::Grenade.spec().speed;
+            loop {
+                let (a, b) = step_projectile_tick(&mut pos, &mut vel, ShotKind::Grenade);
+                if b.y < 0.0 {
+                    let landed = -a.lerp(b, a.y / (a.y - b.y)).z;
+                    assert!((landed - range).abs() < 0.5, "{range} m mark lands at {landed}");
+                    break;
+                }
+            }
+        }
+        assert!(lob_angle(500.0, GRENADE_SPEED, GRENADE_GRAVITY).is_none(), "out of reach");
     }
 
     #[test]

@@ -107,6 +107,8 @@ fn bolt_size(kind: ShotKind) -> (f32, f32) {
         ShotKind::Rocket | ShotKind::Missile => (3.0, 0.5),
         // Fat and long, so the Wasp's stream reads at a distance and at speed.
         ShotKind::Pulse => (2.6, 3.5),
+        // Drawn as a grenade (see `spawn_tracer`), not a bolt.
+        ShotKind::Grenade => (1.0, 0.0),
     }
 }
 
@@ -190,8 +192,19 @@ fn spawn_tracer(
         _ if friendly => &assets.friendly_bolt,
         _ => &assets.enemy_bolt,
     };
+    let tracer = Tracer { pos: origin, vel: velocity, age: 0.0, offset, shooter, kind, smoke_in: 0.0 };
+    if kind == ShotKind::Grenade {
+        // A glowing grenade you can follow round its arc (with a thin smoke trail).
+        commands.spawn((
+            tracer,
+            Mesh3d(assets.grenade.clone()),
+            MeshMaterial3d(assets.grenade_material.clone()),
+            Transform::from_translation(origin + offset).with_scale(Vec3::splat(0.6)),
+        ));
+        return;
+    }
     commands.spawn((
-        Tracer { pos: origin, vel: velocity, age: 0.0, offset, shooter, kind, smoke_in: 0.0 },
+        tracer,
         Mesh3d(assets.bolt.clone()),
         MeshMaterial3d(material.clone()),
         bolt_transform(origin + offset, velocity, 0.0, kind),
@@ -237,6 +250,7 @@ fn spawn_local_tracers(
             ShotKind::Carbine => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Carbine)),
             ShotKind::Marksman => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Marksman)),
             ShotKind::Smg => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Smg)),
+            ShotKind::Grenade => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::GrenadeLauncher)),
             ShotKind::Rocket | ShotKind::Missile | ShotKind::Pulse => Vec3::ZERO,
         };
         spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, me, true, shot.kind);
@@ -284,14 +298,17 @@ fn fly_tracers(
         let spec = t.kind.spec();
         let (a, b) = weapon::step_projectile(&mut t.pos, &mut t.vel, spec.gravity, dt);
         t.age += dt;
-        // Tank shells leave a trail of smoke, so you can follow the arc.
-        if t.kind == ShotKind::Shell {
+        // Tank shells leave a trail of smoke, so you can follow the arc; launched grenades a thin
+        // one.
+        if matches!(t.kind, ShotKind::Shell | ShotKind::Grenade) {
+            let grenade = t.kind == ShotKind::Grenade;
             t.smoke_in -= dt;
-            if t.smoke_in <= 0.0 && t.age > 0.03 {
+            // (A grenade's starts once it's clear of the shooter's face.)
+            if t.smoke_in <= 0.0 && t.age > if grenade { 0.15 } else { 0.03 } {
                 // Close together, so it reads as one streak (the shell covers ~1 m between puffs).
-                t.smoke_in = 0.011;
+                t.smoke_in = if grenade { 0.03 } else { 0.011 };
                 commands.spawn((
-                    Smoke { age: 0.0, size: 2.0 },
+                    Smoke { age: 0.0, size: if grenade { 0.8 } else { 2.0 } },
                     Mesh3d(assets.smoke.clone()),
                     MeshMaterial3d(assets.smoke_material.clone()),
                     bevy::light::NotShadowCaster,
@@ -339,6 +356,10 @@ fn fly_tracers(
             continue;
         }
         let converge = (1.0 - t.age / CONVERGE_SECS).max(0.0);
+        if t.kind == ShotKind::Grenade {
+            transform.translation = t.pos + t.offset * converge;
+            continue;
+        }
         *transform = bolt_transform(t.pos + t.offset * converge, t.vel, t.age * t.vel.length(), t.kind);
     }
 }
@@ -447,7 +468,11 @@ fn animate_viewmodel(
     let kick = 1.0 - 0.6 * a;
     // The launcher's long tube would swing into your face if tilted like a rifle, so it's mostly
     // lowered instead.
-    let (drop, tilt, roll) = if weapon.kind == WeaponKind::Launcher { (0.4, 0.15, 0.15) } else { (0.18, 0.7, 0.4) };
+    let (drop, tilt, roll) = match weapon.kind {
+        WeaponKind::Launcher => (0.4, 0.15, 0.15),
+        WeaponKind::GrenadeLauncher => (0.22, 0.5, 0.3),
+        _ => (0.18, 0.7, 0.4),
+    };
     transform.translation = rest + Vec3::new(0.0, -drop * dip, 0.06 * r * kick);
     transform.rotation = Quat::from_euler(EulerRot::XYZ, 0.1 * r * kick - tilt * dip, 0.0, roll * dip);
 }

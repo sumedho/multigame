@@ -141,6 +141,10 @@ pub struct Bot {
     last_goal_dist: f32,
     detour: u32,
     detours: u32,
+    /// The closest it's got to where it's heading, and how many detours since (boxed in: in a
+    /// building with the way out behind it, say).
+    best_goal_dist: f32,
+    blocked: u32,
     /// Driving: ticks without getting anywhere, ticks of reversing left, and how often it's stalled.
     stalled: u32,
     reversing: u32,
@@ -180,6 +184,8 @@ impl Bot {
             last_goal_dist: f32::MAX,
             detour: 0,
             detours: 0,
+            best_goal_dist: f32::MAX,
+            blocked: 0,
             stalled: 0,
             reversing: 0,
             stalls: 0,
@@ -841,9 +847,11 @@ fn bridge_entry(pos: Vec3, x: f32, z: f32) -> Option<Vec3> {
 /// we're lined up with it.
 fn compound_gate(pos: Vec3, goal: Vec3) -> Option<Vec3> {
     let c = shared::map::map().structures.iter().find(|s| {
-        s.kind == "compound" && (goal.x - s.x).abs() < s.w / 2.0 && (goal.z - s.z).abs() < s.d / 2.0
+        let (w, d) = s.extent();
+        s.kind == "compound" && (goal.x - s.x).abs() < w / 2.0 && (goal.z - s.z).abs() < d / 2.0
     })?;
-    let (hw, hd) = (c.w / 2.0, c.d / 2.0);
+    let (w, d) = c.extent();
+    let (hw, hd) = (w / 2.0, d / 2.0);
     if (pos.x - c.x).abs() < hw && (pos.z - c.z).abs() < hd {
         return None; // Inside already.
     }
@@ -1051,6 +1059,24 @@ fn lead(from: Vec3, target: Vec3, vel: Vec3, shot: ShotKind) -> Vec3 {
     target + vel * t + Vec3::Y * 0.5 * spec.gravity * t * t
 }
 
+/// Where to aim the grenade launcher to land on `target` (moving at `vel`): at where it'll be when
+/// the grenade gets there, raised by the arc's angle (the flatter arc; the highest if it's out of
+/// reach).
+fn lob(from: Vec3, target: Vec3, vel: Vec3) -> Look {
+    use shared::weapon::{GRENADE_GRAVITY, GRENADE_SPEED, lob_angle};
+    let mut at = target;
+    for _ in 0..3 {
+        let range = (at - from).with_y(0.0).length();
+        let angle = lob_angle(range, GRENADE_SPEED, GRENADE_GRAVITY).unwrap_or(core::f32::consts::FRAC_PI_4);
+        let t = range / (GRENADE_SPEED * angle.cos()).max(1.0);
+        at = target + vel.with_y(0.0) * t;
+    }
+    let range = (at - from).with_y(0.0).length();
+    let angle = lob_angle(range, GRENADE_SPEED, GRENADE_GRAVITY).unwrap_or(core::f32::consts::FRAC_PI_4);
+    let flat = look_at(from, at);
+    Look { yaw: flat.yaw, pitch: flat.pitch + angle }
+}
+
 fn wrap(a: f32) -> f32 {
     (a + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU) - core::f32::consts::PI
 }
@@ -1166,7 +1192,13 @@ fn on_foot(
     let smg = class == Class::Recon && loadout.secondary(weapon).is_some_and(|l| !l.is_dry());
     let close = enemy.as_ref().map(|e| e.dist);
     let smg_range = close.is_some_and(|d| d < 20.0 || (d < 26.0 && loadout.secondary_active));
-    input.slot = if rocket_at.is_some() || (smg && smg_range) { 2 } else { 1 };
+    // Assault: the grenade launcher at mid range, now and then (it has grenades). Not too often:
+    // the rifle's the better bet for a bot.
+    let lobbing = class == Class::Assault
+        && loadout.secondary(weapon).is_some_and(|l| !l.is_dry())
+        && close.is_some_and(|d| (20.0..70.0).contains(&d))
+        && (bot.ticks / 192 + bot.mate()).is_multiple_of(3);
+    input.slot = if rocket_at.is_some() || (smg && smg_range) || lobbing { 2 } else { 1 };
     if enemy.is_none() {
         bot.target_rocket = false;
     }
@@ -1180,7 +1212,11 @@ fn on_foot(
             Some(at) if weapon.kind == shared::weapon::WeaponKind::Launcher => at,
             _ => lead(eye, enemy.at, enemy.vel, shot),
         };
-        let wanted = look_at(eye, aim_point);
+        let wanted = if weapon.kind == shared::weapon::WeaponKind::GrenadeLauncher {
+            lob(eye, enemy.at, enemy.vel)
+        } else {
+            look_at(eye, aim_point)
+        };
         let wanted = Look { yaw: wanted.yaw + w.yaw, pitch: wanted.pitch + w.pitch };
         bot.aim = turn_towards(bot.aim, wanted, TURN_FIGHT);
         input.look = bot.aim;
@@ -1225,6 +1261,9 @@ fn on_foot(
                 bot.target_rocket = input.fire;
             }
             input.reload = weapon.ammo == 0;
+        } else if weapon.kind == shared::weapon::WeaponKind::GrenadeLauncher {
+            input.fire = ready;
+            input.reload = weapon.ammo == 0;
         } else {
             // Fire in bursts.
             input.fire = ready && !(bot.ticks / 24).is_multiple_of(4);
@@ -1241,15 +1280,25 @@ fn on_foot(
     let to_goal = (goal.pos - pos).with_y(0.0).length();
     let to_next = (next - pos).with_y(0.0).length();
     if bot.ticks.is_multiple_of(64) {
+        // (A big jump further away is a new place to head for.)
+        if in_goal || to_next < bot.best_goal_dist - 2.0 || to_next > bot.best_goal_dist + 40.0 {
+            bot.best_goal_dist = to_next;
+            bot.blocked = 0;
+        }
         if !in_goal && bot.detour == 0 && to_next > bot.last_goal_dist - 2.0 {
             bot.detour = 80;
             bot.detours += 1;
+            bot.blocked += 1;
         }
         bot.last_goal_dist = to_next;
     }
     let detour = if bot.detour > 0 && !careful {
         bot.detour -= 1;
-        if bot.detours.is_multiple_of(2) { 1.3 } else { -1.3 }
+        let side = if bot.detours.is_multiple_of(2) { 1.0 } else { -1.0 };
+        // Boxed in (detours aren't getting it any closer): back out the way it came, then off to
+        // the side, to get round whatever it's in.
+        let angle = if bot.blocked >= 3 { if bot.detour > 40 { 2.9 } else { 1.5 } } else { 1.3 };
+        side * angle
     } else {
         0.0
     };

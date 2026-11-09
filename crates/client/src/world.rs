@@ -18,7 +18,7 @@ pub const SUN: Vec3 = Vec3::new(30.0, 60.0, 20.0);
 
 /// Sci-fi-ish palette, indexed by `Block::palette`: colour, surface style (see `block.rs`), edge
 /// wear, grime at the bottom, and the seams' / alternate bands' colour multiplier.
-fn palette() -> [BlockMaterial; 13] {
+fn palette() -> [BlockMaterial; level::PALETTE_COUNT] {
     let m = |r, g, b, style, wear, grime, accent: [f32; 3]| block_material(Color::srgb(r, g, b), style, wear, grime, Vec3::from(accent));
     [
         m(0.32, 0.36, 0.42, Style::Panels(2.4), 0.8, 0.6, [0.6, 0.6, 0.65]), // bunker: gunmetal
@@ -34,6 +34,13 @@ fn palette() -> [BlockMaterial; 13] {
         m(0.72, 0.70, 0.64, Style::Plain, 0.3, 0.8, [1.0; 3]),                 // house walls: pale render
         m(0.36, 0.34, 0.32, Style::Panels(1.0), 0.5, 0.0, [0.75; 3]),          // floors and stairs
         m(0.58, 0.52, 0.42, Style::Bands(0.45), 0.6, 0.7, [0.86, 0.8, 0.72]),  // compound walls: rammed earth
+        m(0.44, 0.50, 0.48, Style::Ribs(0.3), 0.7, 0.7, [0.8; 3]),             // cladding (hangars, depots)
+        m(0.78, 0.78, 0.74, Style::Panels(1.2), 0.5, 0.8, [0.72; 3]),          // prefab panels (habs)
+        m(0.26, 0.27, 0.29, Style::Plain, 0.9, 0.2, [1.0; 3]),                 // steelwork
+        m(0.58, 0.24, 0.18, Style::Ribs(0.25), 0.8, 0.5, [0.8; 3]),            // containers: rust red…
+        m(0.20, 0.36, 0.52, Style::Ribs(0.25), 0.8, 0.5, [0.8; 3]),            // …blue
+        m(0.30, 0.44, 0.30, Style::Ribs(0.25), 0.8, 0.5, [0.8; 3]),            // …green
+        m(0.72, 0.55, 0.22, Style::Ribs(0.25), 0.8, 0.5, [0.8; 3]),            // …ochre
     ]
 }
 
@@ -82,20 +89,30 @@ fn spawn_world(
         emissive: LinearRgba::rgb(0.3, 2.2, 2.6),
         ..default()
     });
-    // Lights inside the houses (their walls and floors shut out the sun): one per floor, soft
-    // and cool, no shadows (cheap).
-    for st in shared::map::map().structures.iter().filter(|st| st.kind == "house") {
+    // Lights inside roofed buildings (their walls and roofs shut out the sun): soft and cool, no
+    // shadows (cheap). Houses one per floor; big sheds two, along their length, up high.
+    for st in shared::map::map().structures.iter().filter(|st| !st.ruined) {
         let ground = shared::terrain::height(st.x, st.z);
-        for floor in 0..2 {
+        let (w, d) = st.extent();
+        let long = if w >= d { Vec3::X * w / 4.0 } else { Vec3::Z * d / 4.0 };
+        let centre = Vec3::new(st.x, ground, st.z);
+        let lights: Vec<(Vec3, f32)> = match st.kind.as_str() {
+            "house" => (0..2).map(|floor| (centre + Vec3::Y * (2.6 + floor as f32 * 3.2), 14.0)).collect(),
+            "hab" => vec![(centre + Vec3::Y * 2.5, 10.0)],
+            "depot" => vec![(centre + long + Vec3::Y * 5.0, 16.0), (centre - long + Vec3::Y * 5.0, 16.0)],
+            "hangar" => vec![(centre + long + Vec3::Y * 6.5, 18.0), (centre - long + Vec3::Y * 6.5, 18.0)],
+            _ => vec![],
+        };
+        for (at, range) in lights {
             commands.spawn((
                 PointLight {
                     color: Color::srgb(0.85, 0.95, 1.0),
-                    intensity: 120_000.0,
-                    range: 14.0,
+                    intensity: 120_000.0 * (range / 14.0) * (range / 14.0),
+                    range,
                     shadow_maps_enabled: false,
                     ..default()
                 },
-                Transform::from_xyz(st.x, ground + 2.6 + floor as f32 * 3.2, st.z),
+                Transform::from_translation(at),
             ));
         }
     }
@@ -108,6 +125,7 @@ fn spawn_world(
         let rebar = materials.add(plain(Color::srgb(0.42, 0.24, 0.14)));
         let mast = materials.add(StandardMaterial { base_color: Color::srgb(0.25, 0.27, 0.3), metallic: 0.6, perceptual_roughness: 0.5, ..default() });
         let lamp = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.2, 0.15), emissive: LinearRgba::rgb(6.0, 0.6, 0.4), ..default() });
+        let frame = materials.add(StandardMaterial { base_color: Color::srgb(0.30, 0.32, 0.35), metallic: 0.4, perceptual_roughness: 0.6, ..default() });
         let rubble = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
         let chunk = meshes.add(crate::dressing::rock_mesh(Vec3::splat(0.5), 7));
         for d in crate::dressing::dressing(shared::movement::level_blocks()) {
@@ -118,12 +136,13 @@ fn spawn_world(
                 K::Mast => (cube.clone(), mast.clone()),
                 K::Lamp => (cube.clone(), lamp.clone()),
                 K::Rubble => (chunk.clone(), rubble.clone()),
+                K::Frame => (cube.clone(), frame.clone()),
             };
             let mut e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), d.transform));
             if let Some(i) = d.block {
                 e.insert(BlockView(i));
             }
-            if matches!(d.kind, K::Rebar | K::Mast | K::Lamp) {
+            if matches!(d.kind, K::Rebar | K::Mast | K::Lamp | K::Frame) {
                 e.insert(bevy::light::NotShadowCaster);
             }
         }

@@ -26,6 +26,7 @@ impl Plugin for ModelsPlugin {
         embedded_asset!(app, "models/marksman.glb");
         embedded_asset!(app, "models/launcher.glb");
         embedded_asset!(app, "models/smg.glb");
+        embedded_asset!(app, "models/grenade_launcher.glb");
         embedded_asset!(app, "models/soldier.glb");
         app.init_resource::<TintMaterials>()
             .add_systems(PreStartup, load_models)
@@ -45,6 +46,7 @@ pub struct Models {
     marksman: Handle<WorldAsset>,
     launcher: Handle<WorldAsset>,
     smg: Handle<WorldAsset>,
+    grenade_launcher: Handle<WorldAsset>,
     pub soldier: Handle<WorldAsset>,
     /// The soldier's file as a whole, for its animations.
     pub soldier_gltf: Handle<Gltf>,
@@ -71,6 +73,7 @@ impl Models {
                 WeaponKind::Marksman => &self.marksman,
                 WeaponKind::Launcher => &self.launcher,
                 WeaponKind::Smg => &self.smg,
+                WeaponKind::GrenadeLauncher => &self.grenade_launcher,
             }
             .clone(),
         )
@@ -85,6 +88,7 @@ pub fn muzzle(kind: WeaponKind) -> Vec3 {
         WeaponKind::Marksman => Vec3::new(0.0, 0.01, -0.84),
         WeaponKind::Launcher => Vec3::new(0.0, 0.06, -0.645),
         WeaponKind::Smg => Vec3::new(0.0, 0.0, -0.36),
+        WeaponKind::GrenadeLauncher => Vec3::new(0.0, -0.07, -0.513),
     }
 }
 
@@ -97,17 +101,21 @@ pub fn sight_eye(kind: WeaponKind) -> Vec3 {
         WeaponKind::Marksman => Vec3::new(0.0, 0.105, 0.17),
         WeaponKind::Launcher => Vec3::new(0.0, 0.175, 0.12),
         WeaponKind::Smg => Vec3::new(0.0, 0.08, 0.2),
+        WeaponKind::GrenadeLauncher => Vec3::new(0.0, 0.13, 0.3),
     }
 }
 
 /// Field of view (degrees) when fully aimed: a slight zoom, or a real one through a scope.
 pub fn aim_fov(kind: WeaponKind) -> f32 {
     match kind {
-        WeaponKind::Rifle => 55.0,
+        // About 2x: enough to pick people out at range, well short of the marksman's scope.
+        WeaponKind::Rifle => 45.0,
         WeaponKind::Carbine => 60.0,
         WeaponKind::Marksman => 25.0,
         WeaponKind::Launcher => 40.0,
         WeaponKind::Smg => 64.0,
+        // A slight zoom, keeping the 100 m mark on the sight's ladder in view.
+        WeaponKind::GrenadeLauncher => 58.0,
     }
 }
 
@@ -133,6 +141,7 @@ fn load_models(assets: Res<AssetServer>, mut commands: Commands) {
         marksman: scene("marksman"),
         launcher: scene("launcher"),
         smg: scene("smg"),
+        grenade_launcher: scene("grenade_launcher"),
         soldier: scene("soldier"),
         soldier_gltf: assets.load(path("soldier")),
     });

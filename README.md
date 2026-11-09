@@ -37,8 +37,9 @@ cd crates/client && trunk serve     # then open the URL the server printed:
 ```
 
 Click the window to capture the mouse. Hold Tab for the scoreboard. Controls: WASD to move, Space to jump, Shift to sprint,
-left mouse to fire, right mouse to aim down the sights (a slight zoom; the marksman rifle's scope
-zooms further), R to reload, 1 / 2 or the mouse wheel to switch weapons (engineer), G to use
+left mouse to fire, right mouse to aim down the sights (a slight zoom; about 2x with the plasma
+rifle; the marksman rifle's scope zooms further), R to reload, 1 / 2 or the mouse wheel to switch
+weapons (assault, engineer, recon), G to use
 your gadget, F to set off your charges (engineer), E to
 get in or out of a vehicle, Z (or the middle mouse button) to ping what you're aiming at for your
 team, M to switch the minimap between close-up and the whole map, T to switch team, Q to pick your next class, 1-5 to choose where to
@@ -48,10 +49,19 @@ respawn, Esc to release the mouse.
 
 | Class    | Weapon         | Gadget (G)                                                       |
 |----------|----------------|------------------------------------------------------------------|
-| Assault  | Plasma rifle   | Grenades (2)                                                     |
+| Assault  | Plasma rifle + grenade launcher (2) | Grenades (2)                                |
 | Engineer | Carbine + guided launcher (2) | Hold by a vehicle to repair it and load shells; otherwise stick a demolition charge (3) on what you're looking at (a wall, a bridge, a vehicle, the ground). F sets them off; on the ground or a wall they also go off under enemy vehicles |
 | Medic    | Carbine        | Hold to heal and hand ammo to the nearest teammate who needs it (or heal yourself, slowly) |
 | Recon    | Marksman rifle + SMG (2) | Jetpack (hold G); right mouse zooms; one-shot headshots; the SMG is for close quarters only |
+
+**Grenade launcher** (assault, press 2): lobs a grenade in an arc (48 m/s, real drop, no
+spread, so the same shot always lands in the same place). It bursts on impact, but only once it's
+flown 12 m: closer than that it's a dud that just knocks the target (35). A direct hit kills; one
+at someone's feet nearly does, a couple of metres off hurts, and past 4.5 m nothing. One round, six
+in all, 1.5 s to reload. Aim down its sight for the range ladder: marks below the crosshair for
+25, 50, 75 and 100 m. Put the mark for the target's range on the target and the grenade comes down
+there (on the level; aim a touch higher at someone above you). Lead moving targets: a 50 m shot
+takes about a second. No arc is drawn: reading the range is the skill.
 
 **Guided launcher** (engineer, press 2): fires a slow rocket that follows your crosshair for as
 long as you hold the trigger; let go and it flies straight on. One rocket wrecks a buggy, two the
@@ -117,13 +127,28 @@ point-symmetric: turned half round, Cobalt's side is Ember's. Every objective is
 walled compound: doorways, windows to shoot through, stairs to the first floor and the roof (the
 flag flies up there, and the capture zone covers every floor), and a perimeter wall with gates,
 firing slots and collapsed stretches to vault. B and D each sit on a low rise with boulders
-round them; C, in the centre, is linked to them by trenches, with ruins and rocks about 35 m out
-on its approaches for cover. A river runs between each base and the middle: on foot you
+round them; C, in the centre, is linked to them by trenches, with a container yard, a hab and
+rocks on its approaches for cover. Further out are bigger buildings: a drive-through hangar and a
+warehouse with a mezzanine on each team's flank, a comms mast to climb for the best (and most
+exposed) view, a pillbox on the rise in front of B and D, a checkpoint on the road into each,
+and ruined buildings. A river runs between each base and the middle: on foot you
 cross at its bridges (the centre lane and the roads) or wade the shallow fords (north and south
 lanes). Fall in and you swim: slowly, gun stowed, with six seconds of air before you drown.
 Hover vehicles skim straight over. Ridges split each side into north, centre and south lanes, with gaps to switch
 between them, and roads lead from the bases out to the flanks. Edit it with the map editor
 (`cargo run -p editor`, see `crates/editor/README.md`).
+
+**The building set** (`shared/src/level.rs`, for any map): house, compound, hab (one-storey
+prefab), depot (warehouse: shelving, a mezzanine), hangar (vehicles drive through; catwalks),
+containers (a yard of shipping containers, some open-ended, some stacked, with crates to climb
+on), gatehouse (a checkpoint over a road), mast (a stair winding up to a lookout), pillbox, plus
+the tower, bunker, walls, sandbags, ruins and rocks. Any of them can be turned (`rot`, in quarter
+turns) and built `ruined`. They're built to some rules from level-design research (Hullett and
+Whitehead's FPS design patterns; Güttler and Johansson on where teams collide; designing for
+destruction in Red Faction and Battlefield): at least two ways into anything you can go inside,
+short sightlines indoors and long ones outside, height that costs you cover, doors too narrow
+for vehicles except where they're meant to go, walls that break down into waist-high stubs
+rather than nothing, and one shape and colour per kind so each is a landmark.
 
 **Hover buggy** (four around the map): E near one to drive, or to ride as gunner if someone's
 already driving. Driving: W/S throttle, A/D steer, Shift boost, Space hop, mouse orbits the chase

@@ -38,7 +38,6 @@ mod vehicles;
 mod supplies;
 mod warmup;
 mod block;
-mod scatter;
 mod sky;
 mod water;
 mod world;
@@ -191,7 +190,7 @@ fn main() {
             soldier::SoldierPlugin,
             world::WorldPlugin,
             water::WaterPlugin,
-            (sky::SkyPlugin, scatter::ScatterPlugin, block::BlockMaterialPlugin),
+            (sky::SkyPlugin, block::BlockMaterialPlugin),
             warmup::WarmupPlugin,
             player::PlayerViewPlugin,
             combat::CombatPlugin,

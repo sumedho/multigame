@@ -39,6 +39,7 @@ impl Class {
     /// A second weapon, switched to with 2 (and back with 1).
     pub fn secondary(self) -> Option<WeaponKind> {
         match self {
+            Class::Assault => Some(WeaponKind::GrenadeLauncher),
             Class::Engineer => Some(WeaponKind::Launcher),
             Class::Recon => Some(WeaponKind::Smg),
             _ => None,

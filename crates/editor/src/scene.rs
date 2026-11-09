@@ -35,7 +35,7 @@ struct SceneAssets {
 }
 
 /// Block colours, indexed by `Block::palette` (the same as the game's).
-const PALETTE: [Color; 13] = [
+const PALETTE: [Color; shared::level::PALETTE_COUNT] = [
     Color::srgb(0.32, 0.36, 0.42),
     Color::srgb(0.85, 0.55, 0.20),
     Color::srgb(0.22, 0.26, 0.33),
@@ -49,6 +49,13 @@ const PALETTE: [Color; 13] = [
     Color::srgb(0.70, 0.68, 0.62), // house walls: pale render
     Color::srgb(0.36, 0.34, 0.32), // floors and stairs
     Color::srgb(0.58, 0.52, 0.42), // compound walls: rammed earth
+    Color::srgb(0.44, 0.50, 0.48), // cladding
+    Color::srgb(0.78, 0.78, 0.74), // prefab panels
+    Color::srgb(0.26, 0.27, 0.29), // steelwork
+    Color::srgb(0.58, 0.24, 0.18), // containers
+    Color::srgb(0.20, 0.36, 0.52),
+    Color::srgb(0.30, 0.44, 0.30),
+    Color::srgb(0.72, 0.55, 0.22),
 ];
 
 fn setup(
@@ -279,7 +286,8 @@ fn draw_gizmos(editor: Res<Editor>, built: Res<Built>, mut gizmos: Gizmos) {
                 gizmos.circle(flat(at), s.footprint(), color);
             }
             _ => {
-                gizmos.rect(flat(at), Vec2::new(s.w.max(0.5), s.d.max(0.5)), color);
+                let (w, d) = s.extent();
+                gizmos.rect(flat(at), Vec2::new(w.max(0.5), d.max(0.5)), color);
             }
         }
     }

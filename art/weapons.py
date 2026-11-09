@@ -113,4 +113,38 @@ def smg():
     return obj
 
 
-BUILDERS = {"rifle": rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher, "smg": smg}
+def grenade_launcher():
+    """The assault's grenade launcher, M203 style: the plasma rifle with a fat launcher tube slung
+    under its barrel (its own trigger housing behind it), and a flip-up leaf sight standing on the
+    handguard with a rear aperture on the rail (sight line y = 0.13; the game draws the range
+    marks). Grenades leave from the tube."""
+    p = Part("GrenadeLauncher")
+    _common(p, 0.3, 0.22)
+    p.box((0, 0.0, -0.36), (0.065, 0.085, 0.14), "Trim", chamfer=0.015)  # handguard
+    p.cylinder((0, 0.01, -0.43), (0, 0.01, -0.58), 0.017, "Dark", sides=8)  # rifle barrel
+    p.box((0, 0.0, 0.3), (0.05, 0.12, 0.14), "Rubber", chamfer=0.01)  # stock pad
+    # The launcher: a tube under the barrel, a ring at its muzzle, a band, and the breech and
+    # trigger housing behind it, in front of the magazine.
+    y = -0.07
+    p.cylinder((0, y, -0.14), (0, y, -0.5), 0.04, "Trim", sides=10)
+    p.cylinder((0, y, -0.48), (0, y, -0.51), 0.045, "Dark", sides=10)
+    p.cylinder((0, y, -0.51), (0, y, -0.513), 0.034, "Glow", sides=10)
+    p.cylinder((0, y, -0.3), (0, y, -0.33), 0.043, "Hazard", sides=10)
+    p.box((0, y + 0.005, -0.15), (0.06, 0.07, 0.06), "Dark", chamfer=0.01)  # breech
+    p.box((0, y - 0.06, -0.16), (0.03, 0.05, 0.05), "Rubber", xform=rot_x(-10))  # its trigger guard
+    p.mirror_x(lambda s: p.box((s * 0.02, -0.03, -0.25), (0.006, 0.03, 0.12), "Dark"))  # mounting rails
+    # Leaf sight on the handguard: a slim frame of uprights and rungs below the sight line, with
+    # a glowing tip, and a rear aperture on the rail.
+    p.box((0, 0.05, -0.33), (0.05, 0.012, 0.03), "Dark")  # base
+    p.mirror_x(lambda s: p.box((s * 0.022, 0.085, -0.33), (0.003, 0.06, 0.006), "Dark"))
+    for rung in (0.075, 0.095, 0.112):
+        p.box((0, rung, -0.33), (0.044, 0.002, 0.004), "Dark")
+    p.box((0, 0.126, -0.33), (0.004, 0.006, 0.004), "Glow")  # front post tip
+    p.box((0, 0.093, 0.0), (0.03, 0.06, 0.012), "Dark")  # rear aperture post
+    p.mirror_x(lambda s: p.box((s * 0.011, 0.128, 0.0), (0.006, 0.012, 0.012), "Dark"))  # aperture ears
+    obj = p.to_object()
+    empty("Muzzle", (0, y, -0.513), parent=obj)
+    return obj
+
+
+BUILDERS = {"rifle": rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher, "smg": smg, "grenade_launcher": grenade_launcher}

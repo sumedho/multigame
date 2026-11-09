@@ -21,7 +21,7 @@ import bevy_pbr::render::{
 };
 
 struct BlockSettings {
-    // x: style (0 plain, 1 panels, 2 bands, 3 rock, 4 bags); y: panel / band size (m);
+    // x: style (0 plain, 1 panels, 2 bands, 3 rock, 4 bags, 5 ribs); y: panel / band size (m);
     // z: edge wear (0..1); w: grime (0..1).
     style: vec4<f32>,
     // rgb: the seams' / alternate bands' colour multiplier; w: mottling strength.
@@ -125,6 +125,12 @@ fn fragment(
         let bag = seam(along / (size * 2.2) + shift, 1.0, 0.04) ;
         color = mix(color, color * block.accent.rgb, max(bag, seam(p.y, size, 0.03)));
         color *= 0.92 + 0.12 * hash3(vec3<f32>(floor(along / (size * 2.2) + shift), row, 0.0));
+    } else if style == 5u && size > 0.0 && side {
+        // Corrugated metal: a dark groove every `size` metres, fading out where the ribs get
+        // finer than a pixel or two (no shimmer in the distance).
+        let r = abs(fract(along / size) - 0.5) * 2.0;
+        let fade = 1.0 - clamp(fwidth(along / size) * 2.0, 0.0, 1.0);
+        color *= mix(0.94, 0.86 + 0.14 * smoothstep(0.25, 0.75, r), fade);
     }
 
     // Broad mottling, so big faces aren't one flat colour.

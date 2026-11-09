@@ -247,6 +247,7 @@ fn short_name(kind: shared::weapon::WeaponKind) -> &'static str {
         WeaponKind::Marksman => "MARKSMAN",
         WeaponKind::Launcher => "LAUNCHER",
         WeaponKind::Smg => "SMG",
+        WeaponKind::GrenadeLauncher => "GRENADES",
     }
 }
 

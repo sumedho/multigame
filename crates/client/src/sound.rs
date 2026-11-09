@@ -83,10 +83,12 @@ pub enum Sfx {
     LockTone,
     LockWarning,
     Flares,
+    /// The grenade launcher: a hollow thump.
+    GrenadeLauncher,
 }
 
 impl Sfx {
-    const ALL: [Sfx; 31] = [
+    const ALL: [Sfx; 32] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Smg,
@@ -118,6 +120,7 @@ impl Sfx {
         Sfx::LockTone,
         Sfx::LockWarning,
         Sfx::Flares,
+        Sfx::GrenadeLauncher,
     ];
 
     pub fn shot(kind: ShotKind) -> Sfx {
@@ -130,6 +133,7 @@ impl Sfx {
             ShotKind::Shell => Sfx::Cannon,
             ShotKind::Rocket | ShotKind::Missile => Sfx::Rocket,
             ShotKind::Pulse => Sfx::Pulse,
+            ShotKind::Grenade => Sfx::GrenadeLauncher,
         }
     }
 
@@ -140,7 +144,7 @@ impl Sfx {
         match self {
             Sfx::Explosion | Sfx::Cannon => 30.0,
             Sfx::Crumble => 22.0,
-            Sfx::Marksman | Sfx::Autocannon | Sfx::Rocket => 18.0,
+            Sfx::Marksman | Sfx::Autocannon | Sfx::Rocket | Sfx::GrenadeLauncher => 18.0,
             Sfx::Rifle | Sfx::Carbine | Sfx::Smg => 10.0,
             Sfx::GunshipEngine => 14.0,
             Sfx::TankEngine | Sfx::HoverEngine | Sfx::BikeEngine => 8.0,
@@ -579,6 +583,12 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::LockWarning => s.notes(&[(1175.0, 0.0, 0.08), (880.0, 0.09, 0.08)], 0.6),
         // Flares: a sharp pop and a hiss.
         Sfx::Flares => s.boom(0.7, 260.0, 110.0, 4200.0, 900.0, 4.0),
+        // A deep, hollow "thoomp" with a short metallic ring.
+        Sfx::GrenadeLauncher => {
+            let mut a = s.boom(0.32, 150.0, 55.0, 700.0, 180.0, 0.0);
+            mix(&mut a, &s.notes(&[(620.0, 0.0, 0.05)], 0.0), 0.25);
+            a
+        }
         // A thump and a long rushing hiss.
         Sfx::Rocket => {
             let mut a = s.boom(0.25, 90.0, 50.0, 1500.0, 300.0, 0.0);

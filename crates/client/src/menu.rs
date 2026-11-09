@@ -267,7 +267,7 @@ fn class_of(settings: &Settings) -> Class {
 
 fn blurb(class: Class) -> &'static str {
     match class {
-        Class::Assault => "Plasma rifle. G throws a grenade (2).",
+        Class::Assault => "Plasma rifle (right mouse zooms 2x), and a grenade launcher (2): it lobs grenades in an arc that burst on impact once they've flown 12 m. Aim with the range marks on its sight. G throws a hand grenade (2).",
         Class::Engineer => "Carbine, and a guided launcher (2): hold the trigger to steer the rocket, or hold it on an enemy aircraft to lock on and fire a homing missile. G repairs (and reloads) a vehicle you're next to, otherwise sticks a demolition charge (3) on whatever you're looking at; F sets them off. Charges blow holes in walls and bridges, and go off under enemy vehicles.",
         Class::Medic => "Carbine. Hold G to heal and hand ammo to the nearest teammate who needs it, or heal yourself.",
         Class::Recon => "Marksman rifle (right mouse to zoom), and an SMG (2) for close quarters: deadly up close, weak past 15 m. Hold G for the jetpack.",

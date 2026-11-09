@@ -17,7 +17,10 @@ impl Plugin for UiPlugin {
     }
 }
 
-const STRUCTURE_KINDS: [&str; 8] = ["house", "compound", "tower", "bunker", "wall", "sandbags", "ruin", "rocks"];
+const STRUCTURE_KINDS: [&str; 15] = [
+    "house", "compound", "hab", "depot", "hangar", "containers", "gatehouse", "mast", "pillbox", "tower", "bunker", "wall",
+    "sandbags", "ruin", "rocks",
+];
 
 fn panels(
     mut contexts: EguiContexts,
@@ -205,10 +208,23 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
                     "sandbags" => (8.0, 1.1, 1.0),
                     "ruin" => (14.0, 3.5, 10.0),
                     "rocks" => (6.0, 3.0, 6.0),
-                    _ => (0.0, 0.0, 0.0),
+                    // The building set: their own default sizes.
+                    other => {
+                        let (w, d) = StructureJson { kind: other.to_string(), ..Default::default() }.size();
+                        (w, 0.0, d)
+                    }
                 };
                 editor.checkpoint();
-                editor.map.structures.push(StructureJson { kind: kind.to_string(), x, z, w, h, d, seed: editor.map.structures.len() as u32 + 1 });
+                editor.map.structures.push(StructureJson {
+                    kind: kind.to_string(),
+                    x,
+                    z,
+                    w,
+                    h,
+                    d,
+                    seed: editor.map.structures.len() as u32 + 1,
+                    ..Default::default()
+                });
                 editor.selection = Some(Selection::Structure(editor.map.structures.len() - 1));
                 editor.changed();
             }
@@ -285,8 +301,8 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
                 c |= drag(ui, "z", &mut s.z, 0.5);
                 let (wl, hl, dl) = match s.kind.as_str() {
                     "rocks" => ("radius", "max size", "count"),
-                    "tower" | "bunker" => ("", "", ""),
-                    "house" => ("width (x)", "", "depth (z)"),
+                    "tower" | "bunker" | "mast" => ("", "", ""),
+                    "house" | "hab" | "depot" | "hangar" | "containers" | "gatehouse" | "pillbox" => ("width", "", "depth"),
                     _ => ("width (x)", "height", "depth (z)"),
                 };
                 if !wl.is_empty() {
@@ -296,11 +312,22 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
                     }
                     c |= drag(ui, dl, &mut s.d, 0.1);
                 }
-                if matches!(s.kind.as_str(), "ruin" | "rocks" | "house" | "compound") {
+                if !matches!(s.kind.as_str(), "tower" | "bunker" | "mast" | "wall" | "sandbags" | "bridge") {
                     ui.horizontal(|ui| {
                         ui.label("variation");
                         c |= ui.add(egui::DragValue::new(&mut s.seed)).changed();
                     });
+                }
+                if !matches!(s.kind.as_str(), "ruin" | "rocks" | "bridge") {
+                    ui.horizontal(|ui| {
+                        ui.label("turn (quarters)");
+                        let mut rot = s.rot as u32;
+                        if ui.add(egui::DragValue::new(&mut rot).range(0..=3)).changed() {
+                            s.rot = rot as u8;
+                            c = true;
+                        }
+                    });
+                    c |= ui.checkbox(&mut s.ruined, "ruined").changed();
                 }
             }
             Selection::Supply(i) => {

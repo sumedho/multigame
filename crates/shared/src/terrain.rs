@@ -460,14 +460,15 @@ mod tests {
     #[test]
     fn features_shape_the_ground() {
         let plain = Grid::build(&test_map(vec![]));
-        let path = vec![[0.0, 60.0], [60.0, 60.0]];
+        // (Somewhere clear of structures, which flatten the ground round them.)
+        let path = vec![[0.0, 140.0], [60.0, 140.0]];
         let ridge = Grid::build(&test_map(vec![Feature::Ridge { points: path.clone(), width: 20.0, height: 6.0 }]));
         let trench = Grid::build(&test_map(vec![Feature::Trench { points: path, width: 8.0, depth: 3.0 }]));
-        let (x, z) = (30.0, 60.0);
+        let (x, z) = (30.0, 140.0);
         assert!((ridge.height(x, z) - plain.height(x, z) - 6.0).abs() < 0.5, "ridge crest");
         assert!((plain.height(x, z) - trench.height(x, z) - 3.0).abs() < 0.5, "trench floor");
         // Away from them, unchanged.
-        assert!((ridge.height(x, z + 30.0) - plain.height(x, z + 30.0)).abs() < 1e-4);
+        assert!((ridge.height(x + 80.0, z) - plain.height(x + 80.0, z)).abs() < 1e-4);
     }
 
     #[test]
