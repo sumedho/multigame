@@ -49,6 +49,9 @@ pub struct VehicleWeapon {
     pub heat: u16,
     /// Overheated: locked until it has cooled right down.
     pub overheated: bool,
+    /// The second gun (the tank's machine gun) is selected, and its time to the next shot.
+    pub coax_active: bool,
+    pub coax_cooldown: u16,
 }
 
 impl VehicleWeapon {
@@ -194,6 +197,8 @@ pub struct VehicleSpec {
     /// The seats it has (and where you sit: feet position in its frame).
     pub seats: &'static [(Seat, Vec3)],
     pub gun: Option<GunSpec>,
+    /// A second gun the driver can switch to (2; back with 1): the tank's coaxial machine gun.
+    pub coax: Option<GunSpec>,
     /// Speed above which it kills people it drives into.
     pub roadkill_speed: f32,
     /// How much of the damage aimed at its riders gets through (1 = all; the Wasp's fairing
@@ -246,6 +251,7 @@ impl Vehicle {
                     ]
                 },
                 gun: None,
+                coax: None,
                 roadkill_speed: 7.0,
                 rider_damage: 1.0,
             },
@@ -279,12 +285,28 @@ impl Vehicle {
                     pivot: Vec3::new(0.0, 1.3, -0.2),
                     barrel: 3.8,
                     min_pitch: -0.25,
-                    max_pitch: 0.45,
+                    // About 49 degrees: up at the hilltops, the tower and the mast's lookout.
+                    max_pitch: 0.85,
                     fixed: false,
                     // Then back to a pad, or an engineer, for more.
                     magazine: 12,
                     heat_per_shot: 0,
                     spread: 0.0,
+                }),
+                // The coaxial machine gun, beside the cannon and aimed with it: for infantry.
+                coax: Some(GunSpec {
+                    shot: ShotKind::Coax,
+                    // ~10.7 rounds a second, a little scattered; it overheats after about 4 s of
+                    // steady fire (then it's locked for ~2.5 s), so fire it in bursts.
+                    interval: 6,
+                    pivot: Vec3::new(0.0, 1.45, -0.2),
+                    barrel: 2.4,
+                    min_pitch: -0.25,
+                    max_pitch: 0.85,
+                    fixed: false,
+                    magazine: 0,
+                    heat_per_shot: 60,
+                    spread: 0.012,
                 }),
                 roadkill_speed: 4.0,
                 rider_damage: 1.0,
@@ -325,6 +347,7 @@ impl Vehicle {
                     heat_per_shot: 90,
                     spread: 0.0,
                 }),
+                coax: None,
                 roadkill_speed: 12.0,
                 rider_damage: 1.0,
             },
@@ -367,6 +390,7 @@ impl Vehicle {
                     // A little scatter, so a fast, twitchy bike can still land its rounds.
                     spread: 0.022,
                 }),
+                coax: None,
                 roadkill_speed: 10.0,
                 rider_damage: 0.5,
             },
@@ -756,14 +780,39 @@ fn fly_bike(
     forces.apply_angular_acceleration((target - ang) * BIKE_TURN_RESPONSE);
 }
 
-/// Advance a vehicle gun by one tick. Returns `true` if it fires.
-pub fn step_vehicle_gun(kind: Vehicle, weapon: &mut VehicleWeapon, fire: bool) -> bool {
+/// The gun the driver has selected: the main one, or the coaxial machine gun.
+pub fn active_gun(kind: Vehicle, weapon: &VehicleWeapon) -> Option<GunSpec> {
+    let spec = kind.spec();
+    if weapon.coax_active { spec.coax.or(spec.gun) } else { spec.gun }
+}
+
+/// Advance a vehicle's guns by one tick, switching between them as `slot` asks (1 the main gun,
+/// 2 the coaxial one, 0 no change). Returns `true` if the selected one fires.
+pub fn step_vehicle_gun(kind: Vehicle, weapon: &mut VehicleWeapon, fire: bool, slot: u8) -> bool {
     weapon.cooldown = weapon.cooldown.saturating_sub(1);
+    weapon.coax_cooldown = weapon.coax_cooldown.saturating_sub(1);
     weapon.heat = weapon.heat.saturating_sub(HEAT_COOL);
     if weapon.heat == 0 {
         weapon.overheated = false;
     }
-    let Some(gun) = kind.spec().gun else {
+    let spec = kind.spec();
+    match slot {
+        1 => weapon.coax_active = false,
+        2 => weapon.coax_active = spec.coax.is_some(),
+        _ => {}
+    }
+    if weapon.coax_active
+        && let Some(coax) = spec.coax
+    {
+        if !fire || weapon.coax_cooldown > 0 || weapon.overheated {
+            return false;
+        }
+        weapon.coax_cooldown = coax.interval;
+        weapon.heat = (weapon.heat + coax.heat_per_shot).min(HEAT_MAX);
+        weapon.overheated = weapon.heat == HEAT_MAX;
+        return true;
+    }
+    let Some(gun) = spec.gun else {
         return false;
     };
     let loaded = gun.magazine == 0 || weapon.ammo > 0;
@@ -812,12 +861,22 @@ pub fn vehicle_shot_on(kind: Vehicle, pos: Vec3, rot: Quat, look: &Look, tick: u
     Some((shot, origin, with_spread(&gun, vel.normalize(), tick) * vel.length()))
 }
 
-/// Origin and velocity of a shot from a vehicle's gun.
+/// Origin and velocity of a shot from a vehicle's (main) gun.
 pub fn vehicle_shot(kind: Vehicle, pos: Vec3, rot: Quat, look: &Look) -> Option<(ShotKind, Vec3, Vec3)> {
-    let gun = kind.spec().gun?;
-    let dir = if gun.fixed { rot * Vec3::NEG_Z } else { gun_aim(&gun, look) };
+    Some(gun_shot(&kind.spec().gun?, pos, rot, look))
+}
+
+/// Origin and velocity of a shot from one of a vehicle's guns.
+pub fn gun_shot(gun: &GunSpec, pos: Vec3, rot: Quat, look: &Look) -> (ShotKind, Vec3, Vec3) {
+    let dir = if gun.fixed { rot * Vec3::NEG_Z } else { gun_aim(gun, look) };
     let origin = pos + rot * gun.pivot + dir * gun.barrel;
-    Some((gun.shot, origin, dir * gun.shot.spec().speed))
+    (gun.shot, origin, dir * gun.shot.spec().speed)
+}
+
+/// Like [`gun_shot`], fired on `tick` (for its spread).
+pub fn gun_shot_on(gun: &GunSpec, pos: Vec3, rot: Quat, look: &Look, tick: u32) -> (ShotKind, Vec3, Vec3) {
+    let (shot, origin, vel) = gun_shot(gun, pos, rot, look);
+    (shot, origin, with_spread(gun, vel.normalize(), tick) * vel.length())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -885,7 +944,7 @@ mod tests {
     use super::*;
 
     fn fire_for(kind: Vehicle, w: &mut VehicleWeapon, ticks: u32) -> u32 {
-        (0..ticks).map(|_| step_vehicle_gun(kind, w, true) as u32).sum()
+        (0..ticks).map(|_| step_vehicle_gun(kind, w, true, 0) as u32).sum()
     }
 
     #[test]
@@ -906,11 +965,11 @@ mod tests {
         // Holding the trigger: a few seconds of fire, then a lockout.
         let mut first = 0;
         while !w.overheated {
-            first += step_vehicle_gun(Vehicle::Gunship, &mut w, true) as u32;
+            first += step_vehicle_gun(Vehicle::Gunship, &mut w, true, 0) as u32;
         }
         assert!((24..=34).contains(&first), "{first} rounds before overheating");
         let mut locked = 0;
-        while !step_vehicle_gun(Vehicle::Gunship, &mut w, true) {
+        while !step_vehicle_gun(Vehicle::Gunship, &mut w, true, 0) {
             locked += 1;
         }
         assert!((64 * 2..64 * 4).contains(&locked), "locked for {locked} ticks");
@@ -919,7 +978,7 @@ mod tests {
         for _ in 0..20 {
             fire_for(Vehicle::Gunship, &mut w, 64);
             for _ in 0..64 {
-                step_vehicle_gun(Vehicle::Gunship, &mut w, false);
+                step_vehicle_gun(Vehicle::Gunship, &mut w, false, 0);
             }
         }
         assert!(!w.overheated);

@@ -326,15 +326,17 @@ fn fire_vehicle_guns(
     for (vehicle, kind, vpos, vrot, mut weapon) in &mut vehicles {
         let driver = drivers.iter().find(|d| d.3.vehicle == vehicle && d.3.seat == Seat::Driver && d.6.is_alive());
         let fire = live && driver.is_some_and(|d| d.4.0.fire);
-        if !step_vehicle_gun(*kind, &mut weapon, fire) {
+        let slot = driver.map_or(0, |d| d.4.0.slot);
+        if !step_vehicle_gun(*kind, &mut weapon, fire, slot) {
             continue;
         }
         let Some((shooter, id, team, _, input, controlled_by, _)) = driver else {
             continue;
         };
-        let Some((shot, origin, velocity)) = shared::vehicle::vehicle_shot_on(*kind, vpos.0, vrot.0, &input.0.look, timeline.tick().0) else {
+        let Some(gun) = shared::vehicle::active_gun(*kind, &weapon) else {
             continue;
         };
+        let (shot, origin, velocity) = shared::vehicle::gun_shot_on(&gun, vpos.0, vrot.0, &input.0.look, timeline.tick().0);
         commands.spawn(Projectile {
             shooter,
             shooter_vehicle: Some(vehicle),

@@ -1423,6 +1423,12 @@ fn drive(
         _ => None,
     };
     track(bot, enemy.as_ref());
+    // Tanks: the machine gun for people on foot, the cannon for vehicles (and anyone far off).
+    if spec.coax.is_some() {
+        let infantry = enemy.as_ref().is_some_and(|e| e.vehicle.is_none() && e.dist < 60.0);
+        input.slot = if infantry { 2 } else { 1 };
+    }
+    let gun = if input.slot == 2 { spec.coax } else { gun };
     if let (Some(enemy), Some(g)) = (&enemy, gun) {
         let w = wobble(bot, 0.04);
         let wanted = look_at(pivot, lead(pivot, enemy.at, enemy.vel, g.shot));

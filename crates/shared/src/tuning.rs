@@ -21,7 +21,7 @@ const WEAPONS: [(&str, WeaponKind); 6] = [
     ("grenade_launcher", WeaponKind::GrenadeLauncher),
 ];
 
-const SHOTS: [(&str, ShotKind); 10] = [
+const SHOTS: [(&str, ShotKind); 11] = [
     ("rifle", ShotKind::Rifle),
     ("carbine", ShotKind::Carbine),
     ("marksman", ShotKind::Marksman),
@@ -32,6 +32,7 @@ const SHOTS: [(&str, ShotKind); 10] = [
     ("smg", ShotKind::Smg),
     ("missile", ShotKind::Missile),
     ("grenade", ShotKind::Grenade),
+    ("coax", ShotKind::Coax),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]

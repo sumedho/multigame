@@ -195,6 +195,7 @@ fn weapon_name(s: ShotKind) -> String {
         ShotKind::Missile => "missile",
         ShotKind::Pulse => "wasp gun",
         ShotKind::Grenade => "grenade launcher",
+        ShotKind::Coax => "tank machine gun",
     }
     .to_string()
 }
@@ -232,6 +233,7 @@ fn report(args: &Args, results: &[MatchResult]) -> Report {
         ShotKind::Autocannon,
         ShotKind::Pulse,
         ShotKind::Grenade,
+        ShotKind::Coax,
     ];
     let kinds = [Vehicle::Buggy, Vehicle::Tank, Vehicle::Gunship, Vehicle::Bike];
     let mut kpm = Vec::new();

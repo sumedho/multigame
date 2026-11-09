@@ -435,6 +435,9 @@ pub struct ScriptAim(pub bool);
 /// The gunship sight's field of view: twice the magnification of the normal view (80 degrees).
 const GUNSIGHT_FOV: f32 = 45.6;
 
+/// The tank's gun sight: about 3x (for long shots with the cannon).
+const TANK_SIGHT_FOV: f32 = 30.0;
+
 const HIP_FOV: f32 = 80.0;
 /// Seconds to raise the gun (or lower it).
 const AIM_SECS: f32 = 0.13;
@@ -450,15 +453,18 @@ fn aim_down_sights(
     mut projection: Single<&mut Projection, With<FpsCamera>>,
     time: Res<Time>,
 ) {
-    let flying_gunship = local.single().ok().and_then(|(_, _, s)| s).is_some_and(|s| {
-        s.seat == Seat::Driver && vehicles.get(s.vehicle).is_ok_and(|k| *k == Vehicle::Gunship)
-    });
+    let driving = |kind: Vehicle| {
+        local.single().ok().and_then(|(_, _, s)| s).is_some_and(|s| s.seat == Seat::Driver && vehicles.get(s.vehicle).is_ok_and(|k| *k == kind))
+    };
+    let flying_gunship = driving(Vehicle::Gunship);
+    let tank_sight = driving(Vehicle::Tank);
     sight.set_if_neq(GunSight(flying_gunship));
     let (kind, can_aim) = match local.single() {
         Ok((w, h, seated)) => (
             w.kind,
             h.is_alive()
                 && (flying_gunship
+                    || tank_sight
                     // (The launcher reloads while you're still steering its rocket, so it stays aimed.)
                     || ((!w.is_reloading() || w.kind == shared::weapon::WeaponKind::Launcher)
                         && seated.is_none_or(|s| s.seat.can_shoot()))),
@@ -470,7 +476,13 @@ fn aim_down_sights(
     let step = time.delta_secs() / AIM_SECS;
     aim.0 = (aim.0 + if wanted { step } else { -step }).clamp(0.0, 1.0);
     if let Projection::Perspective(p) = &mut **projection {
-        let zoomed = if flying_gunship { GUNSIGHT_FOV } else { crate::models::aim_fov(kind) };
+        let zoomed = if flying_gunship {
+            GUNSIGHT_FOV
+        } else if tank_sight {
+            TANK_SIGHT_FOV
+        } else {
+            crate::models::aim_fov(kind)
+        };
         let fov = HIP_FOV + (zoomed - HIP_FOV) * aim.eased();
         p.fov = fov.to_radians();
     }
@@ -493,11 +505,12 @@ fn predict_vehicle_gun(
     let Ok((kind, pos, rot, mut weapon)) = vehicles.get_mut(seated.vehicle) else {
         return;
     };
-    let fired = shared::vehicle::step_vehicle_gun(*kind, &mut weapon, input.0.fire && health.is_alive());
+    let fired = shared::vehicle::step_vehicle_gun(*kind, &mut weapon, input.0.fire && health.is_alive(), input.0.slot);
     if fired
         && rollback.is_none()
-        && let Some((kind, origin, velocity)) = shared::vehicle::vehicle_shot_on(*kind, pos.0, rot.0, &input.0.look, timeline.tick().0)
+        && let Some(gun) = shared::vehicle::active_gun(*kind, &weapon)
     {
+        let (kind, origin, velocity) = shared::vehicle::gun_shot_on(&gun, pos.0, rot.0, &input.0.look, timeline.tick().0);
         shots.0.push(LocalShot { origin, velocity, kind });
     }
 }

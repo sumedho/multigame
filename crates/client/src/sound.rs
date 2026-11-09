@@ -85,10 +85,12 @@ pub enum Sfx {
     Flares,
     /// The grenade launcher: a hollow thump.
     GrenadeLauncher,
+    /// The tank's machine gun.
+    MachineGun,
 }
 
 impl Sfx {
-    const ALL: [Sfx; 32] = [
+    const ALL: [Sfx; 33] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Smg,
@@ -121,6 +123,7 @@ impl Sfx {
         Sfx::LockWarning,
         Sfx::Flares,
         Sfx::GrenadeLauncher,
+        Sfx::MachineGun,
     ];
 
     pub fn shot(kind: ShotKind) -> Sfx {
@@ -134,6 +137,7 @@ impl Sfx {
             ShotKind::Rocket | ShotKind::Missile => Sfx::Rocket,
             ShotKind::Pulse => Sfx::Pulse,
             ShotKind::Grenade => Sfx::GrenadeLauncher,
+            ShotKind::Coax => Sfx::MachineGun,
         }
     }
 
@@ -145,7 +149,7 @@ impl Sfx {
             Sfx::Explosion | Sfx::Cannon => 30.0,
             Sfx::Crumble => 22.0,
             Sfx::Marksman | Sfx::Autocannon | Sfx::Rocket | Sfx::GrenadeLauncher => 18.0,
-            Sfx::Rifle | Sfx::Carbine | Sfx::Smg => 10.0,
+            Sfx::Rifle | Sfx::Carbine | Sfx::Smg | Sfx::MachineGun => 10.0,
             Sfx::GunshipEngine => 14.0,
             Sfx::TankEngine | Sfx::HoverEngine | Sfx::BikeEngine => 8.0,
             Sfx::Pulse => 12.0,
@@ -157,7 +161,7 @@ impl Sfx {
     /// Gunfire from other players is the most common sound; it's dropped first when too many
     /// sounds are playing.
     fn droppable(self) -> bool {
-        matches!(self, Sfx::Rifle | Sfx::Carbine | Sfx::Smg | Sfx::Autocannon | Sfx::Pulse)
+        matches!(self, Sfx::Rifle | Sfx::Carbine | Sfx::Smg | Sfx::Autocannon | Sfx::Pulse | Sfx::MachineGun)
     }
 }
 
@@ -461,7 +465,7 @@ struct JetpackSound;
 // Synthesis
 // ---------------------------------------------------------------------------------------------
 
-const RATE: u32 = 22_050;
+const RATE: u32 = 44_100;
 /// Engine loops are this long, so the repeat isn't obvious.
 const ENGINE_LOOP_SECS: f32 = 4.0;
 
@@ -503,23 +507,83 @@ fn peak(sfx: Sfx) -> f32 {
 fn make(sfx: Sfx) -> Vec<f32> {
     let mut s = Synth::new(sfx as u32 + 1);
     match sfx {
-        // Plasma guns: a falling zap with a burst of noise at the start.
-        Sfx::Rifle => s.zap(0.16, 1500.0, 260.0, 0.5),
-        Sfx::Carbine => s.zap(0.12, 1900.0, 420.0, 0.4),
-        // Sixteen a second, so short and not shrill: a quick, low, papery snap.
-        Sfx::Smg => s.zap(0.055, 1400.0, 480.0, 0.6),
-        Sfx::Marksman => {
-            let mut a = s.zap(0.45, 2600.0, 140.0, 0.8);
-            mix(&mut a, &s.boom(0.5, 110.0, 50.0, 1800.0, 300.0, 0.0), 0.6);
-            a
-        }
-        Sfx::Autocannon => {
-            let mut a = s.boom(0.22, 140.0, 60.0, 2500.0, 500.0, 0.0);
-            mix(&mut a, &s.zap(0.08, 900.0, 300.0, 0.3), 0.4);
-            a
-        }
-        Sfx::Cannon => s.boom(1.1, 70.0, 32.0, 3500.0, 180.0, 0.3),
-        Sfx::Explosion => s.boom(1.7, 55.0, 28.0, 3000.0, 140.0, 1.0),
+        // Guns are layered like recorded gunshots (see `Synth::gun`): a crack, a thump, a burst of
+        // blast and a tail with echoes, saturated, plus a quiet plasma zap so they're still
+        // energy weapons.
+        Sfx::Rifle => s.gun(Gun {
+            secs: 0.7,
+            crack: (1.0, 0.004),
+            thump: (170.0, 55.0, 0.045, 1.2),
+            blast: (400.0, 3200.0, 0.06, 0.9),
+            tail: (900.0, 0.22, 0.35),
+            zap: (1400.0, 300.0, 0.12, 0.22),
+            echo: 0.22,
+            drive: 2.5,
+        }),
+        Sfx::Carbine => s.gun(Gun {
+            secs: 0.55,
+            crack: (1.0, 0.0035),
+            thump: (190.0, 65.0, 0.035, 1.0),
+            blast: (500.0, 3800.0, 0.045, 0.9),
+            tail: (1000.0, 0.17, 0.3),
+            zap: (1800.0, 420.0, 0.1, 0.2),
+            echo: 0.18,
+            drive: 2.3,
+        }),
+        // A heavy, chugging machine gun: deeper than the rifle, fairly short (ten a second).
+        Sfx::MachineGun => s.gun(Gun {
+            secs: 0.4,
+            crack: (1.0, 0.004),
+            thump: (140.0, 50.0, 0.04, 1.3),
+            blast: (350.0, 3000.0, 0.045, 0.9),
+            tail: (800.0, 0.12, 0.25),
+            zap: (0.0, 0.0, 0.0, 0.0),
+            echo: 0.12,
+            drive: 2.6,
+        }),
+        // Sixteen a second, so short: a tight, punchy snap without much tail.
+        Sfx::Smg => s.gun(Gun {
+            secs: 0.28,
+            crack: (0.8, 0.003),
+            thump: (210.0, 80.0, 0.025, 0.9),
+            blast: (600.0, 3500.0, 0.03, 0.8),
+            tail: (1100.0, 0.08, 0.18),
+            zap: (1400.0, 480.0, 0.05, 0.15),
+            echo: 0.08,
+            drive: 2.0,
+        }),
+        // The big one: a hard crack, a deep punch, and a long rolling echo down the valley.
+        Sfx::Marksman => s.gun(Gun {
+            secs: 1.6,
+            crack: (1.3, 0.006),
+            thump: (130.0, 40.0, 0.085, 1.6),
+            blast: (250.0, 2800.0, 0.11, 1.0),
+            tail: (650.0, 0.5, 0.5),
+            zap: (2600.0, 140.0, 0.3, 0.25),
+            echo: 0.35,
+            drive: 3.0,
+        }),
+        Sfx::Autocannon => s.gun(Gun {
+            secs: 0.7,
+            crack: (1.0, 0.005),
+            thump: (115.0, 45.0, 0.06, 1.5),
+            blast: (300.0, 2600.0, 0.07, 1.0),
+            tail: (700.0, 0.25, 0.35),
+            zap: (900.0, 300.0, 0.08, 0.15),
+            echo: 0.2,
+            drive: 3.0,
+        }),
+        Sfx::Cannon => s.gun(Gun {
+            secs: 2.4,
+            crack: (1.3, 0.008),
+            thump: (85.0, 28.0, 0.15, 1.9),
+            blast: (150.0, 2200.0, 0.2, 1.2),
+            tail: (380.0, 0.9, 0.75),
+            zap: (0.0, 0.0, 0.0, 0.0),
+            echo: 0.4,
+            drive: 3.5,
+        }),
+        Sfx::Explosion => s.explosion(2.8),
         Sfx::Hit => s.notes(&[(2400.0, 0.0, 0.05)], 0.0),
         Sfx::Kill => s.notes(&[(1250.0, 0.0, 0.09), (1870.0, 0.08, 0.16)], 0.0),
         Sfx::Hurt => s.boom(0.22, 150.0, 60.0, 900.0, 200.0, 0.0),
@@ -564,8 +628,17 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::Pickup => s.notes(&[(660.0, 0.0, 0.07), (990.0, 0.06, 0.12)], 0.1),
         // A long falling hiss.
         Sfx::Overheat => s.zap(0.7, 3200.0, 500.0, 1.0),
-        // A short, sharp crack (it fires sixteen a second).
-        Sfx::Pulse => s.zap(0.07, 2600.0, 900.0, 0.35),
+        // Sixteen a second: a short, punchy pulse with a bright energy edge.
+        Sfx::Pulse => s.gun(Gun {
+            secs: 0.25,
+            crack: (0.7, 0.003),
+            thump: (190.0, 75.0, 0.025, 0.9),
+            blast: (700.0, 4000.0, 0.03, 0.7),
+            tail: (1200.0, 0.07, 0.15),
+            zap: (2600.0, 900.0, 0.06, 0.35),
+            echo: 0.06,
+            drive: 2.0,
+        }),
         // The Wasp: a smooth, sporty turbine: a mid hum and a rushing jet of air, kept below the
         // whine.
         Sfx::BikeEngine => s.engine(EngineVoice {
@@ -583,16 +656,35 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::LockWarning => s.notes(&[(1175.0, 0.0, 0.08), (880.0, 0.09, 0.08)], 0.6),
         // Flares: a sharp pop and a hiss.
         Sfx::Flares => s.boom(0.7, 260.0, 110.0, 4200.0, 900.0, 4.0),
-        // A deep, hollow "thoomp" with a short metallic ring.
+        // A deep, hollow "thoomp" (little crack: it's a low-pressure launcher) with a short
+        // metallic ring.
         Sfx::GrenadeLauncher => {
-            let mut a = s.boom(0.32, 150.0, 55.0, 700.0, 180.0, 0.0);
-            mix(&mut a, &s.notes(&[(620.0, 0.0, 0.05)], 0.0), 0.25);
+            let mut a = s.gun(Gun {
+                secs: 0.6,
+                crack: (0.3, 0.003),
+                thump: (130.0, 48.0, 0.09, 1.6),
+                blast: (200.0, 1200.0, 0.05, 0.5),
+                tail: (500.0, 0.2, 0.25),
+                zap: (0.0, 0.0, 0.0, 0.0),
+                echo: 0.15,
+                drive: 2.2,
+            });
+            mix(&mut a, &s.notes(&[(620.0, 0.0, 0.06)], 0.0), 0.12);
             a
         }
-        // A thump and a long rushing hiss.
+        // A heavy launch thump and a long rushing hiss.
         Sfx::Rocket => {
-            let mut a = s.boom(0.25, 90.0, 50.0, 1500.0, 300.0, 0.0);
-            mix(&mut a, &s.zap(0.9, 2200.0, 700.0, 1.0), 0.7);
+            let mut a = s.gun(Gun {
+                secs: 0.6,
+                crack: (0.6, 0.004),
+                thump: (100.0, 40.0, 0.08, 1.4),
+                blast: (250.0, 2000.0, 0.08, 0.8),
+                tail: (600.0, 0.25, 0.3),
+                zap: (0.0, 0.0, 0.0, 0.0),
+                echo: 0.15,
+                drive: 2.5,
+            });
+            mix(&mut a, &s.zap(0.9, 2200.0, 700.0, 1.0), 0.5);
             a
         }
     }
@@ -600,6 +692,58 @@ fn make(sfx: Sfx) -> Vec<f32> {
 
 struct Synth {
     rng: u32,
+}
+
+/// A gunshot's layers (see [`Synth::gun`]). Times in seconds.
+struct Gun {
+    secs: f32,
+    /// The crack: (level, decay time).
+    crack: (f32, f32),
+    /// The punch: a sine falling from `.0` to `.1` Hz, decaying over `.2`, at level `.3`.
+    thump: (f32, f32, f32, f32),
+    /// The blast: noise between `.0` and `.1` Hz, decaying over `.2`, at level `.3`.
+    blast: (f32, f32, f32, f32),
+    /// The tail: noise below `.0` Hz, decaying over `.1`, at level `.2`.
+    tail: (f32, f32, f32),
+    /// A plasma zap on top: a sweep from `.0` to `.1` Hz over `.2`, at level `.3` (0: none).
+    zap: (f32, f32, f32, f32),
+    /// How loud the echoes off the surroundings are.
+    echo: f32,
+    /// Saturation: how hard it's driven into a soft clip (more is denser and louder).
+    drive: f32,
+}
+
+/// A one-pole low-pass filter's coefficient for a cutoff of `f` Hz.
+fn pole(f: f32) -> f32 {
+    1.0 - (-TAU * f / RATE as f32).exp()
+}
+
+/// Soft clipping: squashes peaks, thickening the sound.
+fn saturate(samples: &mut [f32], drive: f32) {
+    let norm = drive.tanh();
+    let max = samples.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-6);
+    for s in samples {
+        *s = (*s / max * drive).tanh() / norm;
+    }
+}
+
+/// Add darker copies of the sound `delays` seconds later, at `levels`: the slap of a shot off the
+/// hills.
+fn echoes(samples: &mut Vec<f32>, delays: &[(f32, f32)]) {
+    let dry = samples.clone();
+    let a = pole(1200.0);
+    for &(delay, level) in delays {
+        let d = len(delay);
+        if samples.len() < dry.len() + d {
+            samples.resize(dry.len() + d, 0.0);
+        }
+        let (mut l1, mut l2) = (0.0, 0.0);
+        for (i, x) in dry.iter().enumerate() {
+            l1 += (x - l1) * a;
+            l2 += (l1 - l2) * a;
+            samples[i + d] += l2 * level;
+        }
+    }
 }
 
 impl Synth {
@@ -631,7 +775,97 @@ impl Synth {
             .collect()
     }
 
-    /// A low thump with rumbling noise whose brightness falls away: shots, hits and explosions.
+    /// A gunshot built in layers, like a recording: a sharp, bright crack of noise (a few
+    /// milliseconds), a low sine thump whose pitch drops fast (the punch you feel), a burst of
+    /// band-limited noise (the blast), and a dark, longer tail; an optional plasma zap; all soft
+    /// clipped for density, then echoed.
+    fn gun(&mut self, g: Gun) -> Vec<f32> {
+        let n = len(g.secs);
+        let (crack_hp, blast_lo, blast_hi, tail_lp) = (pole(2500.0), pole(g.blast.0), pole(g.blast.1), pole(g.tail.0));
+        let (mut c, mut b1, mut b2, mut b3, mut b4, mut t1, mut t2, mut phase) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut out: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                // Crack: high-passed noise, gone in a few milliseconds.
+                let w = self.noise();
+                c += (w - c) * crack_hp;
+                let crack = (w - c) * g.crack.0 * (-t / g.crack.1).exp();
+                // Thump: the pitch falls most of the way within the decay time.
+                let (hi, lo, decay, level) = g.thump;
+                let f = lo + (hi - lo) * (-t / (decay * 0.5)).exp();
+                phase += f / RATE as f32;
+                let thump = (TAU * phase).sin() * level * (-t / decay).exp() * (t / 0.001).min(1.0);
+                // Blast: band-passed noise (two poles each side).
+                let w = self.noise();
+                b1 += (w - b1) * blast_hi;
+                b2 += (b1 - b2) * blast_hi;
+                b3 += (w - b3) * blast_lo;
+                b4 += (b3 - b4) * blast_lo;
+                let blast = (b2 - b4) * 2.5 * g.blast.3 * (-t / g.blast.2).exp();
+                // Tail: dark noise that swells in over 10 ms and dies away.
+                let w = self.noise();
+                t1 += (w - t1) * tail_lp;
+                t2 += (t1 - t2) * tail_lp;
+                let tail = t2 * 4.0 * g.tail.2 * (-t / g.tail.1).exp() * (t / 0.01).min(1.0);
+                crack + thump + blast + tail
+            })
+            .collect();
+        if g.zap.3 > 0.0 {
+            let zap = self.zap(g.zap.2, g.zap.0, g.zap.1, 0.0);
+            let max = zap.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-6);
+            let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-6);
+            for (o, z) in out.iter_mut().zip(&zap) {
+                *o += z / max * peak * g.zap.3;
+            }
+        }
+        saturate(&mut out, g.drive);
+        if g.echo > 0.0 {
+            echoes(&mut out, &[(0.11, g.echo), (0.27, g.echo * 0.5), (0.45, g.echo * 0.25)]);
+        }
+        out
+    }
+
+    /// An explosion: a hard crack, a deep sub-bass punch sweeping down to almost nothing, a roar
+    /// of noise that darkens as it fades, a long low rumble, debris pattering down through the
+    /// tail, and echoes rolling back off the hills.
+    fn explosion(&mut self, secs: f32) -> Vec<f32> {
+        let n = len(secs);
+        let (crack_hp, rumble_lp) = (pole(2000.0), pole(180.0));
+        let (mut c, mut r1, mut r2, mut l1, mut l2, mut d1, mut phase) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut out: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                let k = t / secs;
+                let w = self.noise();
+                c += (w - c) * crack_hp;
+                let crack = (w - c) * 1.4 * (-t / 0.01).exp();
+                // Sub: 75 Hz down to 22 Hz.
+                let f = 22.0 + 53.0 * (-t / 0.12).exp();
+                phase += f / RATE as f32;
+                let sub = (TAU * phase).sin() * 2.0 * (-t / 0.35).exp() * (t / 0.002).min(1.0);
+                // Roar: noise through a low-pass that closes from bright to dull.
+                let a = pole(3000.0 * (90.0f32 / 3000.0).powf(k.sqrt()));
+                let w = self.noise();
+                r1 += (w - r1) * a;
+                r2 += (r1 - r2) * a;
+                let roar = r2 * 3.5 * (-t / 0.45).exp();
+                // Rumble: very low noise, slow to fade.
+                let w = self.noise();
+                l1 += (w - l1) * rumble_lp;
+                l2 += (l1 - l2) * rumble_lp;
+                let rumble = l2 * 9.0 * (-t / 1.1).exp() * (t / 0.03).min(1.0);
+                // Debris: sparse, muffled ticks, thinning out.
+                let pop = if t > 0.15 && self.noise() > 1.0 - 0.0015 * (1.0 - k) { self.noise() } else { 0.0 };
+                d1 += (pop - d1) * pole(2500.0);
+                crack + sub + roar + rumble + d1 * 3.0
+            })
+            .collect();
+        saturate(&mut out, 3.0);
+        echoes(&mut out, &[(0.18, 0.35), (0.42, 0.2), (0.75, 0.1)]);
+        out
+    }
+
+    /// A low thump with rumbling noise whose brightness falls away: hits, crumbling, flares.
     /// `crackle` adds random pops through the tail.
     fn boom(&mut self, secs: f32, sub_hi: f32, sub_lo: f32, bright: f32, dull: f32, crackle: f32) -> Vec<f32> {
         let n = len(secs);
@@ -815,6 +1049,53 @@ mod tests {
             let decoder = source.decoder();
             assert_eq!(decoder.sample_rate().get(), RATE, "{sfx:?}");
             assert_eq!(decoder.count(), samples.len(), "{sfx:?} decoded to the wrong length");
+        }
+    }
+
+    /// Share of a sound's energy below 200 Hz (its weight).
+    fn low_share(s: &[f32]) -> f32 {
+        let a = pole(200.0);
+        let (mut l1, mut l2) = (0.0f32, 0.0f32);
+        let low: f32 = s
+            .iter()
+            .map(|x| {
+                l1 += (x - l1) * a;
+                l2 += (l1 - l2) * a;
+                l2 * l2
+            })
+            .sum();
+        low / s.iter().map(|x| x * x).sum::<f32>().max(1e-9)
+    }
+
+    /// Guns and explosions should hit you in the chest, not just the ears: a real share of their
+    /// energy down low.
+    #[test]
+    fn guns_and_explosions_have_weight() {
+        for (sfx, least) in [
+            (Sfx::Rifle, 0.2),
+            (Sfx::Carbine, 0.15),
+            (Sfx::Marksman, 0.2),
+            (Sfx::Autocannon, 0.2),
+            (Sfx::GrenadeLauncher, 0.3),
+            (Sfx::Cannon, 0.3),
+            (Sfx::Explosion, 0.4),
+        ] {
+            let share = low_share(&make(sfx));
+            assert!(share > least, "{sfx:?}: only {:.0}% of its energy is below 200 Hz", share * 100.0);
+        }
+    }
+
+    /// `cargo test -p client write_sounds -- --ignored`: every sound as a WAV in
+    /// `target/sounds/`, to listen to.
+    #[test]
+    #[ignore]
+    fn write_sounds() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sounds");
+        std::fs::create_dir_all(dir).unwrap();
+        for sfx in Sfx::ALL {
+            let samples = normalise(&make(sfx), peak(sfx));
+            std::fs::write(format!("{dir}/{sfx:?}.wav"), wav(&samples)).unwrap();
+            println!("{sfx:?}: {:.0}% below 200 Hz", low_share(&samples) * 100.0);
         }
     }
 

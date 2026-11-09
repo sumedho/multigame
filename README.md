@@ -101,7 +101,8 @@ hurts. You can capture points from the saddle.
 A vehicle someone has used and then left empty blows itself up after a minute (and respawns fresh
 at its spawn), wherever it is, so abandoned vehicles don't litter the map. Vehicles nobody has used
 yet wait in their base or at their spawn. Tank: the driver steers and aims the turret with the mouse, LMB fires the cannon (2.5s
-reload, 12 shells), with a gunner in the top hatch. Gunship: W/S/A/D thrust, Space up, Shift down,
+reload, 12 shells; it elevates to about 49 degrees), 2 switches to the coaxial machine gun (for
+infantry; it overheats after about 4 s of steady fire, so use bursts) and 1 back, RMB looks through the 3x gun sight; with a gunner in the top hatch. Gunship: W/S/A/D thrust, Space up, Shift down,
 it turns to face your view, LMB fires the nose autocannon, which overheats after about 4 s of
 steady fire (fire in bursts); there's a door gunner seat. An empty gunship falls out of the sky.
 Driving anything with a gun, an orange ring shows where its rounds will actually land (traced

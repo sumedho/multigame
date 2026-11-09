@@ -109,6 +109,7 @@ fn bolt_size(kind: ShotKind) -> (f32, f32) {
         ShotKind::Pulse => (2.6, 3.5),
         // Drawn as a grenade (see `spawn_tracer`), not a bolt.
         ShotKind::Grenade => (1.0, 0.0),
+        ShotKind::Coax => (0.9, 1.3),
     }
 }
 
@@ -245,7 +246,7 @@ fn spawn_local_tracers(
         // The true path starts at the eye; draw it starting at the gun barrel instead. (Vehicle
         // guns' shots already start at their barrel.)
         let offset = match shot.kind {
-            ShotKind::Shell | ShotKind::Autocannon => Vec3::ZERO,
+            ShotKind::Shell | ShotKind::Autocannon | ShotKind::Coax => Vec3::ZERO,
             ShotKind::Rifle => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Rifle)),
             ShotKind::Carbine => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Carbine)),
             ShotKind::Marksman => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Marksman)),

@@ -102,6 +102,8 @@ pub enum ShotKind {
     Missile,
     /// The assault's launched grenade.
     Grenade,
+    /// The tank's coaxial machine gun.
+    Coax,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -173,7 +175,8 @@ impl ShotKind {
             ShotKind::Shell => ShotSpec {
                 speed: 90.0,
                 gravity: 9.0,
-                lifetime_ticks: 192,
+                // Long enough to come back down when lobbed at the gun's highest elevation.
+                lifetime_ticks: 16 * 64,
                 body_damage: 150,
                 head_damage: 150,
                 vehicle_damage: 280,
@@ -217,6 +220,8 @@ impl ShotKind {
             // Close quarters only: 12 hits kill up close (0.7 s, faster than the rifle), but past
             // 12 m it fades to a third of that by 32 m (so 25+ hits), and it's gone at ~40 m.
             ShotKind::Smg => ShotSpec { lifetime_ticks: 20, falloff: (12.0, 32.0, 0.35), ..bullet(130.0, 9, 20, 4) },
+            // A rifle's punch, a bit faster and further: it's bolted to a tank.
+            ShotKind::Coax => ShotSpec { lifetime_ticks: 112, ..bullet(190.0, 12, 28, 5) },
             // Fast and homing, but it takes three to bring a gunship down (two engineers, or one
             // that keeps at it): an answer to aircraft, not an instant kill.
             ShotKind::Missile => ShotSpec {
@@ -483,6 +488,42 @@ pub fn level_hit(a: Vec3, b: Vec3, rubble: &crate::level::Rubble) -> Option<f32>
     best
 }
 
+/// Where a shot fired from `at` with `vel` (dropping with `gravity`) first hits the level, flying
+/// for at most `ticks`, tick by tick as the server flies it. `None` if it's still in the air when
+/// it's gone. Blocks are only tested against the stretch of path they could touch, so a long arc
+/// stays cheap enough to trace every frame (the gun sights do).
+pub fn trace_shot(mut at: Vec3, mut vel: Vec3, gravity: f32, ticks: u16, rubble: &crate::level::Rubble) -> Option<Vec3> {
+    const CHUNK: usize = 16;
+    let mut path = Vec::with_capacity(ticks as usize + 1);
+    path.push(at);
+    for _ in 0..ticks {
+        step_projectile(&mut at, &mut vel, gravity, DT);
+        path.push(at);
+    }
+    let grid = crate::terrain::grid();
+    for chunk in path.windows(2).collect::<Vec<_>>().chunks(CHUNK) {
+        let (lo, hi) = chunk.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), w| (lo.min(w[0]).min(w[1]), hi.max(w[0]).max(w[1])));
+        let near: Vec<Aabb> = crate::movement::solid_blocks(rubble)
+            .map(|b| b.aabb())
+            .filter(|a| a.min.cmple(hi).all() && a.max.cmpge(lo).all())
+            .collect();
+        for w in chunk {
+            let mut best = grid.segment_hit_surface(w[0], w[1]);
+            for a in &near {
+                if let Some(t) = a.segment_hit(w[0], w[1])
+                    && best.is_none_or(|bt| t < bt)
+                {
+                    best = Some(t);
+                }
+            }
+            if let Some(t) = best {
+                return Some(w[0].lerp(w[1], t));
+            }
+        }
+    }
+    None
+}
+
 /// Hitboxes for a player standing at `feet`: `(box, is_head)`. They're a little larger than the
 /// visible model, which makes small fast projectiles feel fair.
 pub fn hitboxes(feet: Vec3) -> [(Aabb, bool); 2] {
@@ -633,6 +674,16 @@ mod tests {
             }
         }
         assert!(lob_angle(500.0, GRENADE_SPEED, GRENADE_GRAVITY).is_none(), "out of reach");
+    }
+
+    #[test]
+    fn a_shell_lobbed_high_comes_back_down_before_it_expires() {
+        let spec = ShotKind::Shell.spec();
+        let up = 0.85f32;
+        let at = crate::map::test_range() + Vec3::Y * 2.0;
+        let vel = Vec3::new(0.0, up.sin(), -up.cos()) * spec.speed;
+        let landing = trace_shot(at, vel, spec.gravity, spec.lifetime_ticks, &crate::level::NO_RUBBLE);
+        assert!(landing.is_some(), "still in the air when it's gone");
     }
 
     #[test]

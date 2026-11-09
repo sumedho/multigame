@@ -206,7 +206,7 @@ type Info<'a> = (
 fn controls(kind: Vehicle, seat: Seat) -> &'static str {
     match (kind, seat) {
         (Vehicle::Buggy, Seat::Driver) => "W/S throttle   A/D steer   Shift boost   Space hop   E get out",
-        (Vehicle::Tank, Seat::Driver) => "W/S throttle   A/D steer   mouse aims the turret   LMB fire   E get out",
+        (Vehicle::Tank, Seat::Driver) => "W/S throttle   A/D steer   mouse aims the turret   LMB fire   1 cannon / 2 machine gun   RMB sight (3x)   E get out",
         (Vehicle::Gunship, Seat::Driver) => "W/S/A/D thrust   Space up   Shift down   mouse steers   LMB fire in bursts   RMB sight   X flares   E get out",
         (Vehicle::Bike, Seat::Driver) => "W throttle   S brake   mouse steers (pull up at speed to climb)   Space boost   A/D dodge   LMB fire   X flares   E get out",
         (_, Seat::Gunner) => "fire at will   E get out",
@@ -280,7 +280,8 @@ fn update_panel(
     // The gun (for its driver).
     let gun_spec = spec.gun.filter(|_| driver);
     let shells = gun_spec.filter(|g| g.magazine > 0);
-    let heats = gun_spec.filter(|g| g.heat_per_shot > 0);
+    // Heat: the gunship's autocannon, or the tank's machine gun.
+    let heats = gun_spec.filter(|g| g.heat_per_shot > 0).or(spec.coax.filter(|g| driver && g.heat_per_shot > 0));
     nodes.p1().display = if shells.is_some() { Display::Flex } else { Display::None };
     nodes.p2().display = if heats.is_some() { Display::Flex } else { Display::None };
     if let Some(g) = shells {
@@ -289,7 +290,9 @@ fn update_panel(
             bg.0 = if (pip.0 as u16) < gun.ammo { WARN } else { TRACK };
         }
         let mut status = texts.p3();
-        (status.0.0, status.1.0) = if gun.ammo == 0 {
+        (status.0.0, status.1.0) = if gun.coax_active {
+            ("MACHINE GUN  [1] cannon".into(), ACCENT)
+        } else if gun.ammo == 0 {
             ("EMPTY: rearm on a pad".into(), DANGER)
         } else if gun.cooldown == 0 {
             ("READY".into(), ACCENT)

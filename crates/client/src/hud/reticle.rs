@@ -218,7 +218,7 @@ fn update_arcs(
         } else {
             match (*arc, vehicle) {
                 // Driving: the vehicle's gun.
-                (Arc::Left, Some((Seat::Driver, (kind, _, gun)))) => kind.spec().gun.map(|spec| {
+                (Arc::Left, Some((Seat::Driver, (kind, _, gun)))) => shared::vehicle::active_gun(*kind, gun).map(|spec| {
                     if spec.heat_per_shot > 0 {
                         let heat = gun.heat as f32 / HEAT_MAX as f32;
                         let color = if gun.overheated {
@@ -267,7 +267,7 @@ fn update_arcs(
 /// a little off the crosshair, and a lot off it when the gun can't point where you're looking.
 fn place_gun_pip(
     local: Query<&Seated, With<LocalPlayer>>,
-    vehicles: Query<(&Vehicle, &avian3d::prelude::Position, &avian3d::prelude::Rotation)>,
+    vehicles: Query<(&Vehicle, &avian3d::prelude::Position, &avian3d::prelude::Rotation, &VehicleWeapon)>,
     camera: Query<(&Camera, &GlobalTransform), With<crate::player::FpsCamera>>,
     look: Res<crate::player::LocalLook>,
     rubble: Query<&shared::level::Rubble>,
@@ -275,18 +275,19 @@ fn place_gun_pip(
     mut pip: Single<(&mut Node, &mut Visibility), With<GunPip>>,
 ) {
     let rubble = rubble.iter().next().unwrap_or(&shared::level::NO_RUBBLE);
-    let aim = local.single().ok().filter(|s| s.seat == Seat::Driver).and_then(|s| vehicles.get(s.vehicle).ok()).and_then(|(kind, pos, rot)| {
-        let (shot, mut at, mut vel) = shared::vehicle::vehicle_shot(*kind, pos.0, rot.0, &look.0)?;
+    let aim = local.single().ok().filter(|s| s.seat == Seat::Driver).and_then(|s| vehicles.get(s.vehicle).ok()).and_then(|(kind, pos, rot, weapon)| {
+        // The gun that's selected (the tank's machine gun or its cannon).
+        let gun = shared::vehicle::active_gun(*kind, weapon)?;
+        let (shot, at, vel) = shared::vehicle::gun_shot(&gun, pos.0, rot.0, &look.0);
         let spec = shot.spec();
-        let mut landing = at;
-        for _ in 0..spec.lifetime_ticks {
-            let (a, b) = shared::weapon::step_projectile(&mut at, &mut vel, spec.gravity, shared::movement::DT);
-            if let Some(t) = shared::weapon::level_hit(a, b, rubble) {
-                landing = a.lerp(b, t);
-                break;
+        // Where it comes down; if it'd still be in the air when it's gone, where it is then.
+        let landing = shared::weapon::trace_shot(at, vel, spec.gravity, spec.lifetime_ticks, rubble).unwrap_or_else(|| {
+            let (mut at, mut vel) = (at, vel);
+            for _ in 0..spec.lifetime_ticks {
+                shared::weapon::step_projectile(&mut at, &mut vel, spec.gravity, shared::movement::DT);
             }
-            landing = b;
-        }
+            at
+        });
         let (camera, cam_tf) = camera.single().ok()?;
         camera.world_to_viewport(cam_tf, landing).ok()
     });

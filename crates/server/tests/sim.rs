@@ -595,6 +595,46 @@ fn tank_shell_splash_kills_infantry() {
 }
 
 #[test]
+fn the_tank_gun_elevates_high() {
+    let gun = Vehicle::Tank.spec().gun.unwrap();
+    let up = shared::vehicle::gun_aim(&gun, &Look { yaw: 0.0, pitch: 1.2 });
+    assert!(up.y.asin() > 0.8, "should reach about 49 degrees: {}", up.y.asin());
+}
+
+#[test]
+fn the_tank_machine_gun_cuts_down_infantry_and_switches_back() {
+    use shared::vehicle::VehicleWeapon;
+    let mut sim = Sim::new();
+    let (driver, tank) = crewed(&mut sim, Vehicle::Tank, Team::Cobalt, OPEN_(), 0.0);
+    let soldier = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -25.0));
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
+    let shells = sim.get::<VehicleWeapon>(tank).ammo;
+    // Machine gun (2) on their chest for two seconds.
+    for _ in 0..128 {
+        let chest = sim.pos(soldier) + Vec3::Y * 1.0;
+        let look = aim_gun(&mut sim, tank, chest);
+        sim.set_input(driver, PlayerInput { fire: true, slot: 2, look, ..default() });
+        sim.step(1);
+    }
+    assert!(sim.get::<VehicleWeapon>(tank).coax_active);
+    assert!(!sim.health(soldier).is_alive(), "the machine gun should kill them");
+    // Held down, it overheats within about 4 s, and then won't fire until it's cooled.
+    sim.hold(driver, PlayerInput { fire: true, slot: 2, ..default() }, 64 * 3);
+    assert!(sim.get::<VehicleWeapon>(tank).overheated, "should overheat");
+    let shots = sim.world().query::<&game_server::combat::Projectile>().iter(sim.world()).count();
+    sim.hold(driver, PlayerInput { fire: true, slot: 2, ..default() }, 32);
+    let after = sim.world().query::<&game_server::combat::Projectile>().iter(sim.world()).filter(|p| p.kind == ShotKind::Coax && p.ticks_left > ShotKind::Coax.spec().lifetime_ticks - 32).count();
+    assert_eq!(after, 0, "locked while overheated ({shots} in flight before)");
+    sim.hold(driver, PlayerInput { slot: 2, ..default() }, 64 * 3);
+    assert_eq!(sim.get::<VehicleWeapon>(tank).ammo, shells, "no shells used");
+    // Back to the cannon (1): one shell.
+    sim.hold(driver, PlayerInput { fire: true, slot: 1, ..default() }, 4);
+    let gun = sim.get::<VehicleWeapon>(tank);
+    assert!(!gun.coax_active);
+    assert_eq!(gun.ammo, shells - 1);
+}
+
+#[test]
 fn the_tank_driver_is_protected_by_the_hull() {
     let mut sim = Sim::new();
     let (driver, tank) = crewed(&mut sim, Vehicle::Tank, Team::Cobalt, OPEN_(), 0.0);
