@@ -5,31 +5,41 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use shared::level;
 
+use crate::block::{BlockMaterial, Style, block_material};
+
 pub struct WorldPlugin;
 
-/// Sky colour, also used for fog so distant blocks fade into the horizon.
-pub const SKY: Color = Color::srgb(0.53, 0.70, 0.86);
+/// The sky's colour at the horizon (see `sky.rs`), also the fog's, so distant things fade into it.
+pub const HORIZON: Color = Color::srgb(0.70, 0.80, 0.88);
 
-/// Sci-fi-ish palette, indexed by `Block::palette`.
-const PALETTE: [Color; 13] = [
-    Color::srgb(0.32, 0.36, 0.42), // bunker: gunmetal
-    Color::srgb(0.85, 0.55, 0.20), // bunker steps: hazard orange
-    Color::srgb(0.22, 0.26, 0.33), // tower: dark slate
-    Color::srgb(0.20, 0.75, 0.80), // tower steps: cyan
-    Color::srgb(0.62, 0.64, 0.58), // crates…
-    Color::srgb(0.47, 0.52, 0.45),
-    Color::srgb(0.75, 0.72, 0.62),
-    Color::srgb(0.66, 0.60, 0.44), // sandbags
-    Color::srgb(0.48, 0.46, 0.43), // rock
-    Color::srgb(0.55, 0.55, 0.52), // ruins: weathered concrete
-    Color::srgb(0.70, 0.68, 0.62), // house walls: pale render
-    Color::srgb(0.36, 0.34, 0.32), // floors and stairs
-    Color::srgb(0.58, 0.52, 0.42), // compound walls: rammed earth
-];
+/// Towards the sun (not normalised): where the directional light comes from, and where the sky
+/// draws the sun.
+pub const SUN: Vec3 = Vec3::new(30.0, 60.0, 20.0);
+
+/// Sci-fi-ish palette, indexed by `Block::palette`: colour, surface style (see `block.rs`), edge
+/// wear, grime at the bottom, and the seams' / alternate bands' colour multiplier.
+fn palette() -> [BlockMaterial; 13] {
+    let m = |r, g, b, style, wear, grime, accent: [f32; 3]| block_material(Color::srgb(r, g, b), style, wear, grime, Vec3::from(accent));
+    [
+        m(0.32, 0.36, 0.42, Style::Panels(2.4), 0.8, 0.6, [0.6, 0.6, 0.65]), // bunker: gunmetal
+        m(0.85, 0.55, 0.20, Style::Plain, 0.6, 0.3, [1.0; 3]),                 // bunker steps: hazard orange
+        m(0.22, 0.26, 0.33, Style::Panels(2.0), 0.8, 0.5, [0.6, 0.6, 0.7]),    // tower: dark slate
+        m(0.20, 0.75, 0.80, Style::Plain, 0.4, 0.2, [1.0; 3]),                 // tower steps: cyan
+        m(0.62, 0.64, 0.58, Style::Panels(0.6), 1.0, 0.4, [0.55; 3]),          // crates…
+        m(0.47, 0.52, 0.45, Style::Panels(0.6), 1.0, 0.4, [0.55; 3]),
+        m(0.75, 0.72, 0.62, Style::Panels(0.6), 1.0, 0.4, [0.55; 3]),
+        m(0.66, 0.60, 0.44, Style::Bags(0.28), 0.2, 0.3, [0.72, 0.68, 0.6]),   // sandbags
+        m(0.50, 0.47, 0.43, Style::Rock, 0.7, 0.4, [0.86, 0.84, 0.82]),        // rock
+        m(0.56, 0.56, 0.53, Style::Panels(1.6), 0.9, 0.9, [0.7, 0.7, 0.68]),   // ruins: weathered concrete
+        m(0.72, 0.70, 0.64, Style::Plain, 0.3, 0.8, [1.0; 3]),                 // house walls: pale render
+        m(0.36, 0.34, 0.32, Style::Panels(1.0), 0.5, 0.0, [0.75; 3]),          // floors and stairs
+        m(0.58, 0.52, 0.42, Style::Bands(0.45), 0.6, 0.7, [0.86, 0.8, 0.72]),  // compound walls: rammed earth
+    ]
+}
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ClearColor(SKY))
+        app.insert_resource(ClearColor(HORIZON))
             .insert_resource(DirectionalLightShadowMap { size: 2048 })
             .add_systems(Startup, spawn_world)
             .add_systems(Update, (show_rubble, fly_debris));
@@ -40,6 +50,7 @@ fn spawn_world(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut block_materials: ResMut<Assets<BlockMaterial>>,
 ) {
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.75, 0.82, 1.0),
@@ -50,7 +61,7 @@ fn spawn_world(
     });
     commands.spawn((
         DirectionalLight { illuminance: 9_000.0, shadow_maps_enabled: true, ..default() },
-        Transform::from_xyz(30.0, 60.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_translation(SUN).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder { maximum_distance: 160.0, ..default() }.build(),
     ));
 
@@ -60,12 +71,7 @@ fn spawn_world(
 
     // (Rivers, lakes and the sea: see `water.rs`.)
 
-    let palette: Vec<_> = PALETTE
-        .iter()
-        .map(|&base_color| {
-            materials.add(StandardMaterial { base_color, perceptual_roughness: 0.9, ..default() })
-        })
-        .collect();
+    let palette: Vec<_> = palette().into_iter().map(|m| block_materials.add(m)).collect();
     let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let pile = materials.add(StandardMaterial { base_color: Color::srgb(0.42, 0.40, 0.37), perceptual_roughness: 1.0, ..default() });
     commands.insert_resource(RubbleAssets { cube: cube.clone(), palette: palette.clone(), pile });
@@ -93,7 +99,48 @@ fn spawn_world(
             ));
         }
     }
+    // Caps on wall tops, rebar, masts, rubble (see `dressing.rs`).
+    {
+        use crate::dressing::DressingKind as K;
+        let plain = |c: Color| StandardMaterial { base_color: c, perceptual_roughness: 0.9, ..default() };
+        let earth_cap = materials.add(plain(Color::srgb(0.46, 0.42, 0.36)));
+        let concrete_cap = materials.add(plain(Color::srgb(0.58, 0.58, 0.56)));
+        let rebar = materials.add(plain(Color::srgb(0.42, 0.24, 0.14)));
+        let mast = materials.add(StandardMaterial { base_color: Color::srgb(0.25, 0.27, 0.3), metallic: 0.6, perceptual_roughness: 0.5, ..default() });
+        let lamp = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.2, 0.15), emissive: LinearRgba::rgb(6.0, 0.6, 0.4), ..default() });
+        let rubble = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
+        let chunk = meshes.add(crate::dressing::rock_mesh(Vec3::splat(0.5), 7));
+        for d in crate::dressing::dressing(shared::movement::level_blocks()) {
+            let (mesh, material) = match d.kind {
+                K::EarthCap => (cube.clone(), earth_cap.clone()),
+                K::ConcreteCap => (cube.clone(), concrete_cap.clone()),
+                K::Rebar => (cube.clone(), rebar.clone()),
+                K::Mast => (cube.clone(), mast.clone()),
+                K::Lamp => (cube.clone(), lamp.clone()),
+                K::Rubble => (chunk.clone(), rubble.clone()),
+            };
+            let mut e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), d.transform));
+            if let Some(i) = d.block {
+                e.insert(BlockView(i));
+            }
+            if matches!(d.kind, K::Rebar | K::Mast | K::Lamp) {
+                e.insert(bevy::light::NotShadowCaster);
+            }
+        }
+    }
+
+    // Boulders are their own meshes (coloured per facet), not boxes.
+    let rock = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
     for (i, block) in shared::movement::level_blocks().iter().enumerate() {
+        if block.palette == level::PALETTE_ROCK {
+            commands.spawn((
+                BlockView(i),
+                Mesh3d(meshes.add(crate::dressing::rock_mesh(block.half_size, i as u32))),
+                MeshMaterial3d(rock.clone()),
+                Transform::from_translation(block.center),
+            ));
+            continue;
+        }
         commands.spawn((
             BlockView(i),
             Mesh3d(cube.clone()),
@@ -133,7 +180,7 @@ struct Debris {
 #[derive(Resource)]
 struct RubbleAssets {
     cube: Handle<Mesh>,
-    palette: Vec<Handle<StandardMaterial>>,
+    palette: Vec<Handle<BlockMaterial>>,
     pile: Handle<StandardMaterial>,
 }
 
@@ -238,12 +285,15 @@ fn fly_debris(time: Res<Time>, mut debris: Query<(Entity, &mut Debris, &mut Tran
     }
 }
 
-/// Fog component for the camera, matched to the sky.
+/// Fog component for the camera, matched to the sky's horizon, warmer looking towards the sun.
+/// Thickening with the square of the distance: clear close up, about half gone at 300 m, never
+/// quite total (so the nearest mountains still show through it).
 pub fn fog() -> DistanceFog {
     DistanceFog {
-        color: SKY,
-        falloff: FogFalloff::Linear { start: 120.0, end: 420.0 },
-        ..default()
+        color: HORIZON,
+        directional_light_color: Color::srgba(1.0, 0.88, 0.7, 0.35),
+        directional_light_exponent: 10.0,
+        falloff: FogFalloff::from_visibility_squared(1100.0),
     }
 }
 
@@ -287,14 +337,17 @@ pub fn ground_color(height: f32, up: f32, jitter: f32) -> [f32; 4] {
     let sand = Vec3::new(0.62, 0.58, 0.42);
     let grass = Vec3::new(0.33, 0.47, 0.30);
     let high_grass = Vec3::new(0.42, 0.50, 0.32);
-    let rock = Vec3::new(0.45, 0.44, 0.42);
+    // Rock in layers: warm and cool strata a few metres thick, the way low-poly cliffs are drawn.
+    let strata = ((height / 3.4 + jitter * 1.5).rem_euclid(1.0) < 0.5) as u8 as f32;
+    let rock = Vec3::new(0.50, 0.46, 0.40).lerp(Vec3::new(0.41, 0.40, 0.39), strata);
     let base = if height < -9.0 {
         sand.lerp(grass, ((height + 12.0) / 3.0).clamp(0.0, 1.0))
     } else {
         grass.lerp(high_grass, ((height - 2.0) / 12.0).clamp(0.0, 1.0))
     };
-    // Steep ground is bare rock: from ~35 degrees, fully rock by ~47.
-    let c = base.lerp(rock, ((0.82 - up) / 0.14).clamp(0.0, 1.0)) + Vec3::splat(jitter);
+    // Steep ground is bare rock: from ~42 degrees, fully rock by ~55 (so the 45-degree rise at the
+    // edge of the map is grass broken by rock, not a grey wall).
+    let c = base.lerp(rock, ((0.74 - up) / 0.16).clamp(0.0, 1.0)) + Vec3::splat(jitter);
     let c = Color::srgb(c.x, c.y, c.z).to_linear();
     [c.red, c.green, c.blue, 1.0]
 }

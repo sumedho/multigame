@@ -45,6 +45,16 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
 - **Pings**: the client works out what's under the crosshair (`hud/pings.rs`) and sends a
   `PingRequest`; the server (`pings.rs`) rate-limits it and sends `PingPlaced` to that team's
   players only. Bots queue spots in `PingQueue`. Events: `pinged`.
+- **Scenery look** (client, cosmetic only): `sky.rs` (a sky dome with its own shader `sky.wesl`
+  following the camera: gradient, sun where the `DirectionalLight` is (`world::SUN`), clouds; and
+  three rings of low-poly mountains beyond the map edge; the fog is the sky's `HORIZON` colour),
+  `block.rs` (the blocks' material: `block.wesl` adds worn edges, grime and panels / bands / rock
+  per palette entry, worked out from the cube's UVs per pixel so all blocks share one mesh),
+  `dressing.rs` (boulder meshes for rock blocks; caps, rebar, masts and rubble on structures) and
+  `scatter.rs` (pebbles and shrubs merged per 50 m tile; always drawn: toggling tiles'
+  visibility by distance hitched). Anything drawn
+  over a block must stay inside its box (or a few cm proud): collision and shots use the boxes.
+  Don't use Bevy's `VisibilityRange` on these: with it the meshes only reached the depth prepass.
 - **Pipeline warm-up** (`warmup.rs`): on macOS and in the browser Bevy compiles GPU pipelines
   synchronously the first time they're needed, which hitches badly with a cold shader cache. So
   every new material gets an invisible speck in front of the camera for a few frames, and the UI
