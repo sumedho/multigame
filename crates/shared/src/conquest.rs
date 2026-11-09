@@ -4,7 +4,8 @@
 //! - Stand in a point's zone to move its capture towards your team; more teammates capture faster,
 //!   and equal numbers of both teams freeze it (contested). An enemy point must first be
 //!   neutralised, then captured.
-//! - Every death costs your team a ticket, and the team holding fewer points bleeds tickets.
+//! - Every death costs your team a ticket. Hold most of the points that can be taken and the enemy
+//!   bleeds tickets; hold them all and they bleed fast (see [`bleed_interval`]).
 //!   A team at zero tickets loses; a new round starts shortly after.
 //! - You respawn at a point your team holds.
 //!
@@ -263,9 +264,11 @@ pub fn near_objective_in(m: &crate::map::MapDef, grid: &crate::terrain::Grid, aa
 // Tickets and the round
 // ---------------------------------------------------------------------------------------------
 
-pub const DEFAULT_TICKETS: u16 = 180;
-/// How often the team holding fewer points bleeds.
-pub const BLEED_SECS: f32 = 5.0;
+pub const DEFAULT_TICKETS: u16 = 170;
+/// How often a team bleeds a ticket while the enemy holds most of the points that can be taken
+/// (two of three on Highlands), and while the enemy holds all of them.
+pub const BLEED_MAJORITY_SECS: f32 = 3.0;
+pub const BLEED_ALL_SECS: f32 = 1.0;
 /// Pause between rounds.
 pub const ROUND_RESTART_SECS: f32 = 10.0;
 
@@ -304,14 +307,23 @@ impl MatchState {
     }
 }
 
-/// Tickets each team bleeds per bleed interval, from how many points each holds: the team with
-/// fewer loses the difference.
-pub fn bleed(owned: [u32; 2]) -> [u16; 2] {
-    match owned[0].cmp(&owned[1]) {
-        std::cmp::Ordering::Less => [(owned[1] - owned[0]) as u16, 0],
-        std::cmp::Ordering::Greater => [0, (owned[0] - owned[1]) as u16],
-        std::cmp::Ordering::Equal => [0, 0],
-    }
+/// How often (seconds) each team loses a ticket to the bleed, from how many of the `contested`
+/// points (the ones that can be taken: not the bases) each holds. `None`: not bleeding. A team
+/// bleeds while the other holds most of them (more than half, and more than it does), and fast
+/// while the other holds every one. A narrow lead in a tug of war costs little; dominating ends the
+/// round. (The old rule, "fewer points bleeds the difference every 5 s", let 2-1 swings cancel out:
+/// most rounds ran out the clock.)
+pub fn bleed_interval(owned: [u32; 2], contested: u32) -> [Option<f32>; 2] {
+    let rate = |mine: u32, theirs: u32| {
+        if theirs == contested && mine == 0 {
+            Some(BLEED_ALL_SECS)
+        } else if theirs > mine && theirs * 2 > contested {
+            Some(BLEED_MAJORITY_SECS)
+        } else {
+            None
+        }
+    };
+    [rate(owned[0], owned[1]), rate(owned[1], owned[0])]
 }
 
 /// The team with fewer players (Cobalt on a tie).
@@ -369,8 +381,11 @@ mod tests {
 
     #[test]
     fn bleeding_and_round_end() {
-        assert_eq!(bleed([1, 4]), [3, 0]);
-        assert_eq!(bleed([2, 2]), [0, 0]);
+        assert_eq!(bleed_interval([0, 3], 3), [Some(BLEED_ALL_SECS), None]);
+        assert_eq!(bleed_interval([1, 2], 3), [Some(BLEED_MAJORITY_SECS), None]);
+        assert_eq!(bleed_interval([2, 0], 3), [None, Some(BLEED_MAJORITY_SECS)]);
+        assert_eq!(bleed_interval([1, 1], 3), [None, None]);
+        assert_eq!(bleed_interval([0, 1], 3), [None, None], "one of three isn't a majority");
         let mut m = MatchState::new(3);
         assert!(!m.lose_tickets(Team::Cobalt, 2));
         assert!(m.lose_tickets(Team::Cobalt, 2));

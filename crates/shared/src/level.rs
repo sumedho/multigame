@@ -238,9 +238,24 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
         let g = grid.height(s.x, s.z);
         let start = out.len();
         match s.kind.as_str() {
-            // Built where they stand (they follow the ground piece by piece).
-            "ruin" => ruin(&mut out, s, grid),
-            "rocks" => rocks(&mut out, s, grid),
+            // Built about the origin but on the ground as it is under each piece (they follow it),
+            // then turned and put in place, like the buildings.
+            "ruin" | "rocks" => {
+                let local = crate::map::StructureJson { x: 0.0, z: 0.0, ..s.clone() };
+                let height = |x: f32, z: f32| {
+                    let p = turn(Vec3::new(x, 0.0, z), s.rot);
+                    grid.height(s.x + p.x, s.z + p.z)
+                };
+                let mut blocks = Vec::new();
+                if s.kind == "ruin" { ruin(&mut blocks, &local, &height) } else { rocks(&mut blocks, &local, &height) }
+                let offset = Vec3::new(s.x, 0.0, s.z);
+                for b in blocks {
+                    let a = b.aabb();
+                    let (p, q) = (turn(a.min, s.rot), turn(a.max, s.rot));
+                    let (min, max) = (p.min(q) + offset, p.max(q) + offset);
+                    out.push(Block { center: (min + max) / 2.0, half_size: (max - min) / 2.0, ..b });
+                }
+            }
             "bridge" => bridge(&mut out, s, grid),
             // Built about the origin on flat ground, then turned and put in place.
             kind => {
@@ -286,30 +301,51 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
         }
     }
 
-    // Scattered crates for cover, kept off objectives, structures and the test range.
+    // Scattered crates for cover, kept off objectives, structures and the test range. On a
+    // symmetric map they come in mirrored pairs (half as many places picked), so neither side gets
+    // more cover.
     let spread = m.half_size - m.terrain.edge_width - 5.0;
-    for i in 0..m.crates.count {
-        let k = m.crates.seed.wrapping_mul(7919).wrapping_add(i * 3);
-        let x = (rand01(k) * 2.0 - 1.0) * spread;
-        let z = (rand01(k + 1) * 2.0 - 1.0) * spread;
-        let size = 1.0 + (rand01(k + 2) * 2.0).floor();
+    let mirror = |x: f32, z: f32| match m.terrain.symmetry {
+        crate::map::Symmetry::Point => Some((-x, -z)),
+        crate::map::Symmetry::MirrorX => Some((-x, z)),
+        crate::map::Symmetry::None => None,
+    };
+    let picks = if mirror(0.0, 0.0).is_some() { m.crates.count / 2 } else { m.crates.count };
+    let place_crate = |x: f32, z: f32, size: f32, palette: u8| -> Option<Block> {
         let near = |cx: f32, cz: f32, r: f32| (x - cx).hypot(z - cz) < r;
         if m.structures.iter().any(|s| near(s.x, s.z, s.footprint() + 2.0))
-            || near(m.test_range.x, m.test_range.z, m.test_range.radius + 3.0)
+            // (Clear of the ground it levels too, which isn't mirrored.)
+            || near(m.test_range.x, m.test_range.z, m.test_range.radius + 12.0)
             || m.points.iter().any(|p| near(p.x, p.z, p.radius + 3.0))
         {
-            continue;
+            return None;
         }
         let half = size / 2.0;
         let corners = [(-half, -half), (half, -half), (-half, half), (half, half)];
         let ground = corners.iter().map(|(dx, dz)| grid.height(x + dx, z + dz)).fold(f32::MAX, f32::min);
-        let crate_block =
-            Block { toughness: TOUGHNESS, ..on_ground((x - half, z - half), Vec3::splat(size), ground, 4 + (i % 3) as u8) };
+        let crate_block = Block { toughness: TOUGHNESS, ..on_ground((x - half, z - half), Vec3::splat(size), ground, palette) };
         // Keep bases and vehicle spawns clear.
-        if crate::conquest::near_objective_in(m, grid, &crate_block.aabb()) {
+        (!crate::conquest::near_objective_in(m, grid, &crate_block.aabb())).then_some(crate_block)
+    };
+    for i in 0..picks {
+        let k = m.crates.seed.wrapping_mul(7919).wrapping_add(i * 3);
+        let x = (rand01(k) * 2.0 - 1.0) * spread;
+        let z = (rand01(k + 1) * 2.0 - 1.0) * spread;
+        let size = 1.0 + (rand01(k + 2) * 2.0).floor();
+        let palette = 4 + (i % 3) as u8;
+        let Some(first) = place_crate(x, z, size, palette) else {
             continue;
+        };
+        match mirror(x, z) {
+            Some((mx, mz)) => {
+                // Both or neither (the test range isn't mirrored).
+                if let Some(second) = place_crate(mx, mz, size, palette) {
+                    out.push(first);
+                    out.push(second);
+                }
+            }
+            None => out.push(first),
         }
-        out.push(crate_block);
     }
     let mut chopped = Vec::with_capacity(out.len() * 2);
     for b in out {
@@ -330,7 +366,7 @@ fn turn(p: Vec3, rot: u8) -> Vec3 {
 
 /// Broken walls round a `w` x `d` footprint (up to `h` tall), with gaps to get in through, and a
 /// couple of pillars inside.
-fn ruin(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::terrain::Grid) {
+fn ruin(out: &mut Vec<Block>, s: &crate::map::StructureJson, height: &dyn Fn(f32, f32) -> f32) {
     const THICK: f32 = 0.6;
     const PIECE: f32 = 2.5;
     let top = if s.h > 0.0 { s.h } else { 3.0 };
@@ -357,14 +393,14 @@ fn ruin(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::terra
             let (qx, qz) = (ax + (bx - ax) * t1, az + (bz - az) * t1);
             let (minx, minz) = (px.min(qx) - THICK / 2.0, pz.min(qz) - THICK / 2.0);
             let size = Vec3::new((qx - px).abs().max(0.0) + THICK, h, (qz - pz).abs().max(0.0) + THICK);
-            let g = grid.height(minx + size.x / 2.0, minz + size.z / 2.0);
+            let g = height(minx + size.x / 2.0, minz + size.z / 2.0);
             out.push(on_ground((minx, minz), size, g, PALETTE_RUIN));
         }
     }
     for _ in 0..2 {
         let (px, pz) = (x0 + 2.0 + next() * (s.w - 4.0).max(0.0), z0 + 2.0 + next() * (s.d - 4.0).max(0.0));
         let h = top * (0.5 + 0.5 * next());
-        out.push(on_ground((px - 0.5, pz - 0.5), Vec3::new(1.0, h, 1.0), grid.height(px, pz), PALETTE_RUIN));
+        out.push(on_ground((px - 0.5, pz - 0.5), Vec3::new(1.0, h, 1.0), height(px, pz), PALETTE_RUIN));
     }
 }
 
@@ -1043,7 +1079,7 @@ fn bridge(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::ter
 
 /// A cluster of boulders within `w` metres of the centre: `d` of them (default 6), up to `h`
 /// metres big (default 3).
-fn rocks(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::terrain::Grid) {
+fn rocks(out: &mut Vec<Block>, s: &crate::map::StructureJson, height: &dyn Fn(f32, f32) -> f32) {
     let count = if s.d > 0.0 { s.d as u32 } else { 6 };
     let big = if s.h > 0.0 { s.h } else { 3.0 };
     let mut k = s.seed.wrapping_mul(2246822519).wrapping_add(5);
@@ -1061,7 +1097,7 @@ fn rocks(out: &mut Vec<Block>, s: &crate::map::StructureJson, grid: &crate::terr
         let (x, z) = (s.x + dx * s.w, s.z + dz * s.w);
         let size = Vec3::new(big * (0.4 + 0.6 * next()), big * (0.3 + 0.5 * next()), big * (0.4 + 0.6 * next()));
         // Sunk deeper than other blocks, so they look bedded into slopes.
-        let g = grid.height(x, z) - size.y * 0.25;
+        let g = height(x, z) - size.y * 0.25;
         out.push(on_ground((x - size.x / 2.0, z - size.z / 2.0), size, g, PALETTE_ROCK));
     }
 }
@@ -1163,6 +1199,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// On a point-symmetric map every block has its mirror image: turned half round, Cobalt's
+    /// side is exactly Ember's (doors, stairs, broken walls, rocks and crates included).
+    #[test]
+    fn the_level_is_point_symmetric() {
+        let m = crate::map::map();
+        assert_eq!(m.terrain.symmetry, crate::map::Symmetry::Point);
+        let key = |c: Vec3, h: Vec3, p: u8| ((c.x * 10.0).round() as i32, (c.y * 10.0).round() as i32, (c.z * 10.0).round() as i32, (h.x * 10.0).round() as i32, (h.y * 10.0).round() as i32, (h.z * 10.0).round() as i32, p);
+        let blocks = blocks();
+        let all: std::collections::HashSet<_> = blocks.iter().map(|b| key(b.center, b.half_size, b.palette)).collect();
+        // (Except what's in the middle, which both sides share: C's house and compound.)
+        let middle = m.structures.iter().filter(|s| s.x == 0.0 && s.z == 0.0).map(|s| s.size().0.hypot(s.size().1) / 2.0 + 1.0).fold(0.0, f32::max);
+        let missing: Vec<_> = blocks
+            .iter()
+            .filter(|b| b.center.with_y(0.0).length() > middle)
+            .filter(|b| {
+                let c = Vec3::new(-b.center.x, b.center.y, -b.center.z);
+                // (Allow for rounding at the 10 cm grid.)
+                !(-1..=1).any(|dy| {
+                    let k = key(c, b.half_size, b.palette);
+                    all.contains(&(k.0, k.1 + dy, k.2, k.3, k.4, k.5, k.6))
+                })
+            })
+            .map(|b| (b.center, b.half_size, b.palette))
+            .collect();
+        assert!(missing.is_empty(), "{} blocks have no mirror image, e.g. {:?}", missing.len(), &missing[..missing.len().min(5)]);
     }
 
     #[test]

@@ -324,17 +324,22 @@ fn deaths_cost_tickets() {
 }
 
 #[test]
-fn the_team_holding_fewer_points_bleeds() {
+fn holding_most_points_bleeds_the_enemy_and_holding_all_bleeds_them_fast() {
+    use shared::conquest::{BLEED_ALL_SECS, BLEED_MAJORITY_SECS};
     let mut sim = Sim::new();
     let start = sim.match_state().tickets;
-    // Ember holds B, C and D as well as their base: 4 vs 1.
-    for p in ['B', 'C', 'D'] {
-        sim.set_point(p, Some(Team::Ember));
-    }
-    sim.step_secs(shared::conquest::BLEED_SECS * 2.0 + 0.1);
-    let after = sim.match_state().tickets;
-    assert_eq!(after[0], start[0] - 6, "Cobalt bleeds 3 per interval");
-    assert_eq!(after[1], start[1]);
+    // Ember holds two of the three: Cobalt bleeds slowly.
+    sim.set_point('B', Some(Team::Ember));
+    sim.set_point('C', Some(Team::Ember));
+    sim.set_point('D', Some(Team::Cobalt));
+    sim.step_secs(BLEED_MAJORITY_SECS * 3.0 + 0.1);
+    let mid = sim.match_state().tickets;
+    assert_eq!(mid[0], start[0] - 3, "one every {BLEED_MAJORITY_SECS} s");
+    assert_eq!(mid[1], start[1]);
+    // All three: fast.
+    sim.set_point('D', Some(Team::Ember));
+    sim.step_secs(BLEED_ALL_SECS * 10.0 + 0.1);
+    assert_eq!(sim.match_state().tickets[0], mid[0] - 10, "one every {BLEED_ALL_SECS} s");
 }
 
 #[test]

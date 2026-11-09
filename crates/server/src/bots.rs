@@ -145,6 +145,13 @@ pub struct Bot {
     /// building with the way out behind it, say).
     best_goal_dist: f32,
     blocked: u32,
+    /// On foot: a building to go by on the way to the objective (flankers), and the objective it
+    /// was picked for.
+    via: Option<Vec3>,
+    via_for: Option<Vec3>,
+    /// Driving: the heading it's steering for (towards the objective, or round what's in the way),
+    /// worked out every few ticks.
+    steer_yaw: f32,
     /// Driving: ticks without getting anywhere, ticks of reversing left, and how often it's stalled.
     stalled: u32,
     reversing: u32,
@@ -186,6 +193,9 @@ impl Bot {
             detours: 0,
             best_goal_dist: f32::MAX,
             blocked: 0,
+            via: None,
+            via_for: None,
+            steer_yaw: yaw,
             stalled: 0,
             reversing: 0,
             stalls: 0,
@@ -511,19 +521,84 @@ fn bot_think(
 
         // A mix of classes across the bots.
         input.class_choice = class_for(bot.index).choice();
-        // Respawn near the objective: the nearest point we can spawn at.
+        // Respawn near the objective: the nearest point we can spawn at (of two as near, the one
+        // nearer home: see `home_bias`).
+        let near_goal = |i: usize| points()[i].pos.distance(goal.pos) + home_bias(i, *team);
         input.spawn_at = (0..POINT_COUNT)
             .filter(|&i| world.owner[i] == Some(*team) && (!world.attacked[i] || points()[i].home.is_some()))
-            .min_by(|&a, &b| points()[a].pos.distance(goal.pos).total_cmp(&points()[b].pos.distance(goal.pos)))
+            .min_by(|&a, &b| near_goal(a).total_cmp(&near_goal(b)))
             .map_or(0, |i| i as u8 + 1);
         action.0 = input;
     }
 }
 
+/// A little extra distance on points further from `team`'s base, so that of two points about as
+/// far away, a bot picks the one nearer home. On a point-symmetric map a bot at the middle point
+/// is exactly as far from both side points; picking the first in the list sent both teams to B,
+/// so the B side saw twice the fighting of the D side. This way each team favours its own side.
+fn home_bias(i: usize, team: Team) -> f32 {
+    points()[i].pos.distance(points()[home_point(team)].pos) * 0.05
+}
+
+/// Buildings bots make use of on foot: (centre, half its size, kind), from the map's structures
+/// (not the ones at the control points, which bots go to anyway).
+fn buildings() -> &'static Vec<(Vec3, f32, String)> {
+    static B: std::sync::OnceLock<Vec<(Vec3, f32, String)>> = std::sync::OnceLock::new();
+    B.get_or_init(|| {
+        let m = shared::map::map();
+        m.structures
+            .iter()
+            .filter(|s| matches!(s.kind.as_str(), "hab" | "depot" | "hangar" | "containers" | "gatehouse" | "mast" | "pillbox" | "ruin" | "house"))
+            .filter(|s| m.points.iter().all(|p| (p.x - s.x).hypot(p.z - s.z) > p.radius + 5.0))
+            .map(|s| {
+                let (w, d) = s.extent();
+                (Vec3::new(s.x, shared::terrain::height(s.x, s.z), s.z), w.max(d) / 2.0, s.kind.clone())
+            })
+            .collect()
+    })
+}
+
+/// For a flanker heading from `pos` to `goal`: a spot just past a building on its `side` of the
+/// way (to its left or right, by the sign), that doesn't take it far out of its way and gets it
+/// closer. `None` if it's close already or nothing fits.
+fn flank_via(pos: Vec3, goal: Vec3, side: f32) -> Option<Vec3> {
+    let direct = (goal - pos).with_y(0.0);
+    if direct.length() < 70.0 {
+        return None;
+    }
+    buildings()
+        .iter()
+        .filter_map(|(c, r, _)| {
+            let to_goal = (goal - *c).with_y(0.0);
+            if to_goal.length() < 25.0 || to_goal.length() > direct.length() - 20.0 {
+                return None;
+            }
+            let detour = (*c - pos).with_y(0.0).length() + to_goal.length() - direct.length();
+            let off = (*c - pos).with_y(0.0);
+            if detour > 60.0 || (direct.x * off.z - direct.z * off.x) * side < 0.0 {
+                return None;
+            }
+            Some((detour, *c + to_goal.normalize() * (r + 3.0)))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, at)| at)
+}
+
+/// A post for a defender of the point at `goal`: inside a pillbox or hab within 45 m of it (the
+/// one nearer home, if there are two).
+fn defend_post(goal: Vec3, team: Team) -> Option<Vec3> {
+    let home = points()[home_point(team)].pos;
+    buildings()
+        .iter()
+        .filter(|(c, _, kind)| matches!(kind.as_str(), "pillbox" | "hab") && (*c - goal).with_y(0.0).length() < 45.0)
+        .min_by(|a, b| a.0.distance(home).total_cmp(&b.0.distance(home)))
+        .map(|(c, _, _)| *c)
+}
+
 /// Which point a bot is heading for.
 fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &Situation) -> usize {
     let defs = points();
-    let dist = |i: usize| (defs[i].pos - pos).with_y(0.0).length() + (index % 3) as f32 * 4.0;
+    let dist = |i: usize| (defs[i].pos - pos).with_y(0.0).length() + (index % 3) as f32 * 4.0 + home_bias(i, team);
     let mut targets: Vec<usize> = (0..POINT_COUNT)
         .filter(|&i| world.owner[i] != Some(team) && defs[i].home != Some(team.other()))
         .collect();
@@ -1177,7 +1252,27 @@ fn on_foot(
 
     let in_goal = in_zone(goal, pos);
     let side = if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 };
-    let (next, careful) = route_with_care(pos, goal.pos, team, side, world);
+    // Flankers go by a building off to their side on the way (the yards, sheds and ruins along
+    // the lanes), rather than straight down the middle.
+    if bot.role == Role::Flank && !in_goal {
+        if bot.via_for != Some(goal.pos) {
+            bot.via_for = Some(goal.pos);
+            bot.via = flank_via(pos, goal.pos, side);
+        }
+        if bot.via.is_some_and(|v| (v - pos).with_y(0.0).length() < 5.0) {
+            bot.via = None;
+        }
+    } else {
+        bot.via = None;
+        bot.via_for = None;
+    }
+    // Half the defenders hold a post in a building by the point (a pillbox, a hab) while it's
+    // quiet, rather than milling about in the open.
+    let post = (bot.role == Role::Defend && bot.mate().is_multiple_of(2) && world.owner[bot.goal] == Some(team) && !world.attacked[bot.goal])
+        .then(|| defend_post(goal.pos, team))
+        .flatten();
+    let target = post.or(bot.via).unwrap_or(goal.pos);
+    let (next, careful) = route_with_care(pos, target, team, side, world);
 
     // Engineers take on vehicles with the launcher (while it has rockets), everything else with
     // the carbine.
@@ -1279,6 +1374,16 @@ fn on_foot(
     // for a bit, alternating sides each time, to get round it.
     let to_goal = (goal.pos - pos).with_y(0.0).length();
     let to_next = (next - pos).with_y(0.0).length();
+    // At its post: stay put, watching the way the enemy will come.
+    if let Some(post) = post
+        && (post - pos).with_y(0.0).length() < 1.5
+    {
+        let enemy_home = points()[home_point(team.other())].pos;
+        bot.aim = turn_towards(bot.aim, Look { yaw: look_at(pos, enemy_home).yaw, pitch: 0.0 }, TURN_WALK);
+        input.look = bot.aim;
+        input.reload = weapon.ammo < weapon.kind.spec().magazine;
+        return input;
+    }
     if bot.ticks.is_multiple_of(64) {
         // (A big jump further away is a new place to head for.)
         if in_goal || to_next < bot.best_goal_dist - 2.0 || to_next > bot.best_goal_dist + 40.0 {
@@ -1381,6 +1486,38 @@ fn wasp_obstacle_in(v: &VehicleInfo, rubble: &Rubble) -> Option<f32> {
         .map(|t| t * AHEAD_SECS)
 }
 
+/// Where the segment `a -> b` first hits a block (not the ground: hover vehicles ride over hills),
+/// as a fraction of the way along it.
+fn block_hit(a: Vec3, b: Vec3, rubble: &Rubble) -> Option<f32> {
+    shared::movement::solid_blocks(rubble).filter_map(|bl| bl.aabb().segment_hit(a, b)).fold(None, |best: Option<f32>, t| Some(best.map_or(t, |x| x.min(t))))
+}
+
+/// The heading for a vehicle to steer to get to `target`: straight there if the way ahead is clear
+/// of blocks for `ahead` metres (checked down its middle and both sides, at `heights` above its
+/// centre), otherwise the nearest heading either side that is (trying its `side` first).
+fn steer_clear(v: &VehicleInfo, target: Vec3, ahead: f32, heights: &[f32], side: f32, rubble: &Rubble) -> f32 {
+    let want = look_at(v.pos, target).yaw;
+    let reach = (target - v.pos).with_y(0.0).length().min(ahead);
+    let half = v.kind.half().x;
+    let clear = |yaw: f32| {
+        let dir = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+        let right = Vec3::new(-dir.z, 0.0, dir.x);
+        heights.iter().all(|h| {
+            [-half, 0.0, half].iter().all(|o| {
+                let from = v.pos + Vec3::Y * *h + right * *o;
+                block_hit(from, from + dir * reach, rubble).is_none()
+            })
+        })
+    };
+    for k in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0, -4.0] {
+        let yaw = want + k * side * 0.35;
+        if clear(yaw) {
+            return yaw;
+        }
+    }
+    want
+}
+
 /// Driving (or flying) a vehicle towards the objective, shooting with its gun if it has one.
 fn drive(
     bot: &mut Bot,
@@ -1402,7 +1539,18 @@ fn drive(
     // Bail out of a wreck, or out of a buggy at the objective (to capture on foot).
     let flat_to_goal = (goal.pos - v.pos).with_y(0.0);
     let arrived = flat_to_goal.length() < goal.radius + 2.0;
-    let leave = v.hull < spec.max_health / 4 || (v.kind == Vehicle::Buggy && arrived) || bot.stalls >= 3;
+    // (A tank's worth sticking with: it takes more getting stuck to give up on one.)
+    let give_up = if v.kind == Vehicle::Tank { 6 } else { 3 };
+    let leave = v.hull < spec.max_health / 4 || (v.kind == Vehicle::Buggy && arrived) || bot.stalls >= give_up;
+    let side = if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 };
+    // Every eighth of a second, find a way round anything in the way.
+    if bot.ticks.is_multiple_of(8) {
+        bot.steer_yaw = match v.kind {
+            Vehicle::Buggy | Vehicle::Tank => steer_clear(v, goal.pos, 18.0, &[0.0], side, world.rubble),
+            Vehicle::Bike => steer_clear(v, goal.pos, (v.vel.length() * 1.2).max(12.0), &[-0.6, 0.0], side, world.rubble),
+            Vehicle::Gunship => look_at(v.pos, goal.pos).yaw,
+        };
+    }
     if leave {
         if bot.interact_wait == 0 {
             input.interact = true;
@@ -1457,7 +1605,7 @@ fn drive(
                 let ground = shared::terrain::height_at(v.pos);
                 // Keep low: nose down a touch when above skimming height, up a touch below it.
                 let pitch = if v.pos.y > ground + 4.0 { -0.12 } else { 0.04 };
-                let wanted = Look { yaw: look_at(v.pos, goal.pos).yaw, pitch };
+                let wanted = Look { yaw: bot.steer_yaw, pitch };
                 bot.aim = turn_towards(bot.aim, wanted, TURN_VEHICLE);
                 let heading_error = wrap(wanted.yaw - yaw_of(v.rot)).abs();
                 if arrived {
@@ -1512,7 +1660,7 @@ fn drive(
         Vehicle::Buggy | Vehicle::Tank => {
             // Steer the hull towards the objective; stop there (or to shoot) with the tank.
             let heading = yaw_of(v.rot);
-            let err = wrap(look_at(v.pos, goal.pos).yaw - heading);
+            let err = wrap(bot.steer_yaw - heading);
             let speed = v.vel.with_y(0.0).length();
             let hold = v.kind == Vehicle::Tank && (arrived || enemy.as_ref().is_some_and(|e| e.dist < 50.0));
             if bot.reversing > 0 {

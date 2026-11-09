@@ -189,7 +189,10 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   by hand (one entry per line); `map::parse` validates. After changing the map, run the sim tests
   (they use the test range, and the house and sandbags at point C) and `scripts/playtest.sh` or the
   balance tool. Keep Highlands point-symmetric ((x, z) -> (-x, -z) swaps the teams): every
-  structure, feature, supply and vehicle has its mirror (only the test range doesn't). Beyond the
+  structure, feature, supply and vehicle has its mirror (only the test range doesn't), and a
+  mirrored structure has the same `seed` and `rot + 2` (ruins and rocks too).
+  `level::tests::the_level_is_point_symmetric` checks every block (a copy with a different seed,
+  or not turned, once made Ember win three times as often). Beyond the
   test range the ground isn't flat: place things there at `terrain::height_at`.
 - **The map is big (400 m).** End-to-end scenarios are staged with the dev API (teleporting
   players into place) rather than having scripted clients walk across it.
@@ -218,7 +221,11 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   reaction delay, turn-rate-limited aim, per-weapon lead, gadgets, and driving/flying vehicles.
   `/state` shows each bot's `brain` (role, goal, engaged, ride) for debugging. On foot they head
   straight for the goal and detour at an angle when not getting closer; after a few detours
-  without progress (boxed in a building) they back out and go round. Bots alternate
+  without progress (boxed in a building) they back out and go round. Flankers route via a
+  building beside their line (`flank_via`); half the defenders hold a post in a pillbox or hab
+  near a quiet point (`defend_post`); drivers steer round blocks with feelers (`steer_clear`).
+  Of two points about as far away, a bot prefers the one nearer home (`home_bias`): picking the
+  first in the list once sent both teams to B. Bots alternate
   teams by index, so anything about how one plays (which way it dodges or goes round, where it
   starts) comes from `Bot::mate` (`index / 2`), never the index's parity: that once made Cobalt
   win twice as often.

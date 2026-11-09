@@ -51,9 +51,9 @@ impl Plugin for ConquestPlugin {
     }
 }
 
-/// Ticks since the round started, for the bleed timer.
+/// Ticks each team has been bleeding since it last lost a ticket to it.
 #[derive(Resource, Default)]
-struct BleedTimer(u32);
+struct BleedTimer([u32; 2]);
 
 fn spawn_conquest(mut commands: Commands, settings: Res<ConquestSettings>) {
     for (i, def) in points().iter().enumerate() {
@@ -173,21 +173,30 @@ fn bleed_tickets(
     if !m.live() {
         return;
     }
-    timer.0 += 1;
-    if timer.0 < (BLEED_SECS * shared::FIXED_TIMESTEP_HZ as f32) as u32 {
-        return;
-    }
-    timer.0 = 0;
+    // Only the points that can be taken count (not the bases).
     let mut owned = [0u32; 2];
-    for (_, state) in &points {
+    let mut contested = 0;
+    for (point, state) in &points {
+        if point.def().home.is_some() {
+            continue;
+        }
+        contested += 1;
         if let Some(t) = state.owner {
             owned[t.index()] += 1;
         }
     }
-    let losses = bleed(owned);
+    let intervals = bleed_interval(owned, contested);
     for team in Team::BOTH {
-        if losses[team.index()] > 0 {
-            m.lose_tickets(team, losses[team.index()]);
+        let i = team.index();
+        match intervals[i] {
+            Some(secs) => {
+                timer.0[i] += 1;
+                if timer.0[i] >= (secs * shared::FIXED_TIMESTEP_HZ as f32) as u32 {
+                    timer.0[i] = 0;
+                    m.lose_tickets(team, 1);
+                }
+            }
+            None => timer.0[i] = 0,
         }
     }
 }
@@ -244,7 +253,7 @@ fn round_flow(
         *health = Health { hp: 0, respawn_in: 1 };
         commands.entity(e).remove::<Seated>();
     }
-    timer.0 = 0;
+    timer.0 = [0; 2];
     restarted.0 = true;
     info!("New round");
     log.push(timeline.tick(), GameEvent::RoundStarted);
