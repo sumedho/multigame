@@ -18,6 +18,7 @@ pub mod gadgets;
 pub mod names;
 pub mod pings;
 pub mod score;
+pub mod shots;
 pub mod sim;
 pub mod supplies;
 pub mod vehicles;

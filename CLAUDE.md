@@ -18,8 +18,9 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   maps with the game's own code via the `*_in` / `Grid::build` / `build_blocks` functions, which
   take a `MapDef` (the game uses the cached globals: `terrain::grid()`, `level::blocks()`,
   `conquest::points()`). `shared::analysis` has the sightline-exposure calculation.
-- `crates/server`: library `game_server` (gameplay: `combat.rs` (shots, explosions, damage),
-  `vehicles.rs`, `conquest.rs`, `gadgets.rs`, `supplies.rs`, `bots.rs`, `events.rs`,
+- `crates/server`: library `game_server` (gameplay: `combat.rs` (projectiles in flight, explosions, damage),
+  `shots.rs` (`Shots::fire`: the one way anything fires a projectile), `vehicles.rs`, `conquest.rs`,
+  `gadgets.rs`, `supplies.rs`, `bots/`, `events.rs`,
   plus `sim.rs` test harness and `devapi.rs`) and the `server` binary (`main.rs`: networking, flags).
 - `crates/client`: simulation plugins (`net.rs`, `player::PlayerPlugin`, `vehicles::VehiclesPlugin`,
   `testing.rs`) and presentation plugins (`world.rs`, `hud.rs`, `combat.rs`, `sound.rs`, `menu.rs`,
@@ -248,12 +249,12 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   effects only when `Option<Res<Rollback>>` is `None`.
 - **Server-driven players.** Bots, simulation-test players and dev API `input` players have an
   `ActionState<PlayerInput>` but no input buffer, so lightyear leaves it alone and our code writes
-  it (`bots.rs`, `ScriptedInput`).
+  it (`bots/mod.rs`, `ScriptedInput`).
 - **Unfocused windows.** The client uses `WinitSettings::continuous()`. Without it, unfocused
   windows are throttled and the server logs `server_late_input_mismatch`.
 - **The ground isn't at y = 0.** Use `shared::terrain::height(x, z)` / `height_at(p)`; never assume
   a flat floor. In tests use `shared::map::test_range()` (flat, empty, ~35 m radius) and positions
-  relative to `points()` (e.g. the tower is at point C). The terrain only uses arithmetic so
+  relative to `points()` (on Highlands there's a house and sandbags at point C). The terrain only uses arithmetic so
   native and WASM agree exactly; keep it that way (no trig in anything prediction depends on).
 - **Yaw convention**: forward is `(-sin yaw, 0, -cos yaw)` (yaw 0 faces -Z), so the yaw towards
   direction `d` is `(-d.x).atan2(-d.z)`. `level::yaw_towards_center` has a test for it.
@@ -263,13 +264,13 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   (`Grid::water_level`, `terrain::is_swimming`). Deeper than `SWIM_DEPTH` you swim (movement.rs:
   float, slow, no shooting) and the server's `Breath` runs down (6 s) until you drown
   (`KillCause::Drowned`). Shots and sight stop at the surface (`level_hit`, `can_see`). Hover pads
-  push off water. Bots path round deep water with a flow field (`bots.rs`, `nav()`), lining up
+  push off water. Bots path round deep water with a flow field (`bots/route.rs`), lining up
   with bridges before stepping on. Drawing: `terrain::water_surface` is one continuous sheet (shared with the editor);
   the client renders it with a custom material (`water.rs` + `water.wesl`: GPU waves, flat
   facets, colour and foam from the depth prepass, which the game camera has for this).
 - **Maps** (`crates/shared/maps/*.json`): terrain settings (with `symmetry` so both teams get the
   same hills), `features` (ridge / trench / plateau / road / river / lake), points, vehicles, structures
-  (the building set: house / compound / hab / depot / hangar / containers / gatehouse / mast /
+  (`map::StructureKind`, so a typo fails when the map is read; the building set: house / compound / hab / depot / hangar / containers / gatehouse / mast /
   pillbox / tower / bunker / wall / sandbags; and ruin / rocks / bridge), crates, test range.
   Buildings are built about the origin with the `Kit` in `level.rs` (walls with openings, steps,
   slabs), then turned (`rot`, quarter turns: a mirror image is `rot + 2`) and put in place;
@@ -388,7 +389,13 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   back to your nearest spawnable point.
   Respawning gives a `SpawnShield` (2 s, ends when you fire). In sim tests that kill the same
   player twice, step past `SPAWN_SHIELD_TICKS` in between.
-- **Bots** (`bots.rs`): roles rotate every 45 s (assault / flank / defend), field of view, a
+- **Bots** (`bots/`: `mod.rs` the `Bot` and each tick's thinking, `world.rs` what they know and see,
+  `goals.rs` objectives and errands, `route.rs` finding the way, `foot.rs`, `vehicles.rs`,
+  `aim.rs`). A bot's state is grouped (`Combat`, `Walk`, `Route`, `Cover`, `Driving`, `Gunner`) and
+  `Bot::new_life` resets the lot, so new state belongs in one of those. Where one is off to is a
+  `Goal` (a control point or an errand): never tell them apart by position, since maps put crates
+  and health packs right on flags. To check a refactor, run the balance tool before and after with
+  the same seeds: every event but entity ids should match. Roles rotate every 45 s (assault / flank / defend), field of view, a
   sight range that depends on the class's weapon (`sight_range`: marksman 120 m, rifle 80,
   carbine 60; when everyone saw 45 m the balance tool was blind to long sightlines) and a
   reaction delay, turn-rate-limited aim, per-weapon lead, gadgets, and driving/flying vehicles.

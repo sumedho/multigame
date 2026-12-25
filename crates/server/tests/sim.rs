@@ -2455,13 +2455,13 @@ fn soldiers_can_walk_the_navigation_routes() {
     let p = sim.spawn_player_on(Team::Cobalt, points[0].pos);
     assert!(walk_nav(&mut sim, p, Some(2), points[2].pos, 60.0), "didn't get to C: at {}", sim.pos(p));
     // Up the comms mast's stair to its lookout.
-    let mast = shared::map::map().structures.iter().find(|s| s.kind == "mast").unwrap();
+    let mast = shared::map::map().structures.iter().find(|s| s.kind == shared::map::StructureKind::Mast).unwrap();
     let g = shared::terrain::height(mast.x, mast.z);
     let top = Vec3::new(mast.x, g, mast.z) + shared::level::turned(Vec3::new(-2.0, 12.0, -2.0), mast.rot);
     sim.teleport(p, Vec3::new(mast.x + 8.0, shared::terrain::height(mast.x + 8.0, mast.z), mast.z));
     assert!(walk_nav(&mut sim, p, None, top, 40.0), "didn't get up the mast: at {}", sim.pos(p));
     // Onto a hangar catwalk.
-    let hangar = shared::map::map().structures.iter().find(|s| s.kind == "hangar").unwrap();
+    let hangar = shared::map::map().structures.iter().find(|s| s.kind == shared::map::StructureKind::Hangar).unwrap();
     let g = shared::terrain::height(hangar.x, hangar.z);
     let walk = Vec3::new(hangar.x, g, hangar.z) + shared::level::turned(Vec3::new(4.0, 4.0, 7.8), hangar.rot);
     sim.teleport(p, Vec3::new(hangar.x, g, hangar.z) + shared::level::turned(Vec3::new(-16.0, 0.0, 0.0), hangar.rot));

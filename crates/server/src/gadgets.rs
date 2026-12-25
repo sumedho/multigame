@@ -63,7 +63,7 @@ pub struct Charge {
     on_block: Option<usize>,
 }
 
-const GRENADE_GRAVITY: f32 = 18.0;
+const THROWN_GRENADE_GRAVITY: f32 = 18.0;
 
 type GadgetUser<'a> = (
     Entity,
@@ -263,7 +263,7 @@ fn fly_grenades(
             continue;
         }
         let mut vel = g.vel;
-        let (a, b) = weapon::step_projectile(&mut pos.0, &mut vel, GRENADE_GRAVITY, DT);
+        let (a, b) = weapon::step_projectile(&mut pos.0, &mut vel, THROWN_GRENADE_GRAVITY, DT);
         if let Some(t) = weapon::level_hit(a, b, rubble) {
             // Stop just short of what we hit and bounce: off the ground if we were falling onto
             // something below us, off a wall otherwise.

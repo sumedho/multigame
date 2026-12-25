@@ -162,7 +162,6 @@ pub struct NavGrid {
     ins: Vec<(u32, f32)>,
 }
 
-/// The intact level's walking grid.
 /// Whether a player can walk straight from `a` to `b` (feet positions) without brushing a block:
 /// a body-sized box swept along the way, from above step height to head height.
 pub fn walk_clear(a: Vec3, b: Vec3) -> bool {
@@ -176,6 +175,7 @@ pub fn walk_clear(a: Vec3, b: Vec3) -> bool {
     })
 }
 
+/// The intact level's walking grid.
 pub fn nav() -> &'static NavGrid {
     static N: OnceLock<NavGrid> = OnceLock::new();
     N.get_or_init(|| NavGrid::build(crate::movement::level_blocks(), block_index()))
@@ -863,8 +863,9 @@ impl VehicleNav {
 /// wrong.
 pub mod checks {
     use super::*;
+    use crate::map::StructureKind;
 
-    fn structures(kind: &str) -> Vec<&'static crate::map::StructureJson> {
+    fn structures(kind: StructureKind) -> Vec<&'static crate::map::StructureJson> {
         crate::map::map().structures.iter().filter(|s| s.kind == kind && !s.ruined).collect()
     }
 
@@ -897,22 +898,22 @@ pub mod checks {
             for p in crate::conquest::points() {
                 check(format!("point {}", p.name), nav.node_at(p.pos).unwrap_or_else(|| panic!("nowhere to stand at point {}", p.name)));
             }
-            for s in structures("mast") {
+            for s in structures(StructureKind::Mast) {
                 check("the mast's lookout".into(), place(s, Vec3::new(-2.0, 12.0, -2.0)));
             }
-            for s in structures("hangar") {
+            for s in structures(StructureKind::Hangar) {
                 check("a hangar catwalk".into(), place(s, Vec3::new(0.0, 4.0, 7.8)));
             }
-            for s in structures("depot") {
+            for s in structures(StructureKind::Depot) {
                 check("a depot mezzanine".into(), place(s, Vec3::new(0.0, 3.2, 6.0)));
             }
-            for s in structures("hab") {
+            for s in structures(StructureKind::Hab) {
                 check("a hab roof".into(), place(s, Vec3::new(0.0, 3.3, 0.0)));
             }
-            for s in structures("gatehouse") {
+            for s in structures(StructureKind::Gatehouse) {
                 check("a guard room roof".into(), place(s, Vec3::new(-7.5, 3.3, 0.0)));
             }
-            for s in structures("house") {
+            for s in structures(StructureKind::House) {
                 check("a house roof".into(), place(s, Vec3::new(0.0, 6.4, -1.5)));
             }
             // Every crate and health pack (bots go to them: one walled in by a ruin on Narrows had
@@ -939,7 +940,7 @@ pub mod checks {
     /// commit to, with one door at the back.)
     pub fn rooms_have_two_ways_in() {
         let nav = nav();
-        for kind in ["house", "hab", "depot", "hangar"] {
+        for kind in [StructureKind::House, StructureKind::Hab, StructureKind::Depot, StructureKind::Hangar] {
             for s in structures(kind) {
                 let (w, d) = s.extent();
                 let g = crate::terrain::height(s.x, s.z);

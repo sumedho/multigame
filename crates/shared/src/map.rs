@@ -207,16 +207,94 @@ pub struct VehicleJson {
     pub yaw: f32,
 }
 
+/// What a structure is (in the map file, the name in lower case). The first nine are the building
+/// set (see `level.rs`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StructureKind {
+    /// Two storeys and a roof.
+    #[default]
+    House,
+    /// A walled yard.
+    Compound,
+    /// A one-storey prefab.
+    Hab,
+    /// A warehouse with shelving and a mezzanine.
+    Depot,
+    /// Drive through, with catwalks.
+    Hangar,
+    /// A yard of shipping containers.
+    Containers,
+    /// A checkpoint over a road.
+    Gatehouse,
+    /// A comms mast with a lookout platform.
+    Mast,
+    Pillbox,
+    Tower,
+    Bunker,
+    Wall,
+    /// A low wall.
+    Sandbags,
+    /// Broken walls round a `w` x `d` footprint.
+    Ruin,
+    /// A cluster of boulders within `w` metres.
+    Rocks,
+    /// A deck `w` x `d` over water, spanning the longer side, with railings.
+    Bridge,
+}
+
+impl StructureKind {
+    pub const ALL: [StructureKind; 16] = [
+        StructureKind::House,
+        StructureKind::Compound,
+        StructureKind::Hab,
+        StructureKind::Depot,
+        StructureKind::Hangar,
+        StructureKind::Containers,
+        StructureKind::Gatehouse,
+        StructureKind::Mast,
+        StructureKind::Pillbox,
+        StructureKind::Tower,
+        StructureKind::Bunker,
+        StructureKind::Wall,
+        StructureKind::Sandbags,
+        StructureKind::Ruin,
+        StructureKind::Rocks,
+        StructureKind::Bridge,
+    ];
+
+    /// As in the map file.
+    pub fn name(self) -> &'static str {
+        match self {
+            StructureKind::House => "house",
+            StructureKind::Compound => "compound",
+            StructureKind::Hab => "hab",
+            StructureKind::Depot => "depot",
+            StructureKind::Hangar => "hangar",
+            StructureKind::Containers => "containers",
+            StructureKind::Gatehouse => "gatehouse",
+            StructureKind::Mast => "mast",
+            StructureKind::Pillbox => "pillbox",
+            StructureKind::Tower => "tower",
+            StructureKind::Bunker => "bunker",
+            StructureKind::Wall => "wall",
+            StructureKind::Sandbags => "sandbags",
+            StructureKind::Ruin => "ruin",
+            StructureKind::Rocks => "rocks",
+            StructureKind::Bridge => "bridge",
+        }
+    }
+}
+
+impl core::fmt::Display for StructureKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct StructureJson {
-    /// "bridge" (a deck `w` x `d` over water, spanning the longer side, with railings),
-    /// "tower", "bunker", "wall", "sandbags" (a low wall), "ruin" (broken walls round a w x d
-    /// footprint), "rocks" (a cluster of boulders within `w` metres), or one of the building set
-    /// (see `level.rs`): "house" (two storeys and a roof), "compound" (a walled yard), "hab" (a
-    /// one-storey prefab), "depot" (a warehouse with shelving and a mezzanine), "hangar" (drive
-    /// through, with catwalks), "containers" (a yard of shipping containers), "gatehouse" (a
-    /// checkpoint over a road), "mast" (a comms mast with a lookout platform) or "pillbox".
-    pub kind: String,
+    pub kind: StructureKind,
     pub x: f32,
     pub z: f32,
     #[serde(default)]
@@ -253,19 +331,19 @@ fn is_false(v: &bool) -> bool {
 impl StructureJson {
     /// Width and depth (before turning), with each building's defaults filled in.
     pub fn size(&self) -> (f32, f32) {
-        let (w, d) = match self.kind.as_str() {
-            "house" => (14.0, 10.0),
-            "compound" => (30.0, 26.0),
-            "hab" => (12.0, 5.0),
-            "depot" => (22.0, 16.0),
-            "hangar" => (26.0, 18.0),
-            "containers" => (24.0, 18.0),
-            "gatehouse" => (22.0, 10.0),
-            "mast" => (6.0, 6.0),
-            "pillbox" => (7.0, 6.0),
-            "tower" => (6.0, 18.0),
-            "bunker" => (8.0, 12.0),
-            _ => (0.0, 0.0),
+        let (w, d) = match self.kind {
+            StructureKind::House => (14.0, 10.0),
+            StructureKind::Compound => (30.0, 26.0),
+            StructureKind::Hab => (12.0, 5.0),
+            StructureKind::Depot => (22.0, 16.0),
+            StructureKind::Hangar => (26.0, 18.0),
+            StructureKind::Containers => (24.0, 18.0),
+            StructureKind::Gatehouse => (22.0, 10.0),
+            StructureKind::Mast => (6.0, 6.0),
+            StructureKind::Pillbox => (7.0, 6.0),
+            StructureKind::Tower => (6.0, 18.0),
+            StructureKind::Bunker => (8.0, 12.0),
+            StructureKind::Wall | StructureKind::Sandbags | StructureKind::Ruin | StructureKind::Rocks | StructureKind::Bridge => (0.0, 0.0),
         };
         (if self.w > 0.0 { self.w } else { w }, if self.d > 0.0 { self.d } else { d })
     }
@@ -278,12 +356,12 @@ impl StructureJson {
 
     /// Radius of ground to flatten under it.
     pub fn footprint(&self) -> f32 {
-        match self.kind.as_str() {
-            "tower" => 16.0,
-            "bunker" => 9.0,
-            "rocks" => self.w + 1.0,
+        match self.kind {
+            StructureKind::Tower => 16.0,
+            StructureKind::Bunker => 9.0,
+            StructureKind::Rocks => self.w + 1.0,
             // The building set: out to the corners.
-            "hab" | "depot" | "hangar" | "containers" | "gatehouse" | "mast" | "pillbox" => {
+            StructureKind::Hab | StructureKind::Depot | StructureKind::Hangar | StructureKind::Containers | StructureKind::Gatehouse | StructureKind::Mast | StructureKind::Pillbox => {
                 let (w, d) = self.size();
                 w.hypot(d) * 0.5 + 1.0
             }
@@ -374,6 +452,10 @@ pub fn parse(json: &str) -> Result<MapDef, String> {
             return Err(format!("{} needs exactly one home point", team.name()));
         }
     }
+    // (`SupplyState` has a bit for each.)
+    if map.supplies.len() > crate::supply::MAX_SUPPLIES {
+        return Err(format!("the map can have at most {} supplies", crate::supply::MAX_SUPPLIES));
+    }
     Ok(map)
 }
 
@@ -389,4 +471,19 @@ pub fn arena_half() -> f32 {
 pub fn test_range() -> Vec3 {
     let c = map().test_range;
     Vec3::new(c.x, crate::terrain::height(c.x, c.z), c.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structure_kinds_are_checked_when_a_map_is_read() {
+        for kind in StructureKind::ALL {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("{:?}", kind.name()));
+        }
+        assert!(MAP_JSON.contains(r#""kind": "house""#) || MAP_JSON.contains(r#""kind":"house""#));
+        let typo = MAP_JSON.replacen(r#""house""#, r#""hosue""#, 1);
+        assert!(parse(&typo).unwrap_err().contains("hosue"));
+    }
 }

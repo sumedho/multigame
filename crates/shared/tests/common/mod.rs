@@ -24,7 +24,7 @@ pub fn everything_stands_on_land() {
     for v in &m.vehicles {
         assert!(dry(v.x, v.z), "the {:?} at ({}, {}) spawns in the water", v.kind, v.x, v.z);
     }
-    for s in m.structures.iter().filter(|s| s.kind != "bridge" && s.kind != "rocks") {
+    for s in m.structures.iter().filter(|s| s.kind != shared::map::StructureKind::Bridge && s.kind != shared::map::StructureKind::Rocks) {
         assert!(dry(s.x, s.z), "the {} at ({}, {}) is in the water", s.kind, s.x, s.z);
     }
     for s in &m.supplies {

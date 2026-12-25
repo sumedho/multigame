@@ -220,7 +220,7 @@ pub fn dressing(blocks: &[shared::level::Block]) -> Vec<Dressing> {
         }
     }
     // Masts on the house roofs: two, at opposite corners, inside the parapet.
-    for st in shared::map::map().structures.iter().filter(|st| st.kind == "house" && !st.ruined) {
+    for st in shared::map::map().structures.iter().filter(|st| st.kind == shared::map::StructureKind::House && !st.ruined) {
         let roof = shared::terrain::height(st.x, st.z) + 6.4;
         let (w, d) = st.extent();
         for (k, (sx, sz)) in [(-1.0, -1.0), (1.0, 1.0)].into_iter().enumerate() {
@@ -239,7 +239,7 @@ pub fn dressing(blocks: &[shared::level::Block]) -> Vec<Dressing> {
         }
     }
     // A warning lamp on top of each comms mast's antenna.
-    for st in shared::map::map().structures.iter().filter(|st| st.kind == "mast" && !st.ruined) {
+    for st in shared::map::map().structures.iter().filter(|st| st.kind == shared::map::StructureKind::Mast && !st.ruined) {
         let top = shared::terrain::height(st.x, st.z) + 18.15;
         out.push(Dressing {
             block: None,

@@ -2,6 +2,7 @@
 //! plus crates scattered for cover. Built deterministically from the map file, so the client and
 //! server agree on it without sending any level data.
 
+use crate::map::StructureKind;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -208,16 +209,16 @@ pub const PALETTE_COUNT: usize = 20;
 
 /// What can be blown up: walls of all kinds, sandbags, crates, ruins and bridges; not towers,
 /// bunkers, rocks, or buildings' floors, roofs, stairs and steelwork (so they stay standing).
-fn toughness(kind: &str, palette: u8) -> u16 {
+fn toughness(kind: StructureKind, palette: u8) -> u16 {
     match kind {
-        "wall" | "ruin" | "compound" | "bridge" => TOUGHNESS,
-        "sandbags" => SANDBAG_TOUGHNESS,
-        "house" | "hab" | "depot" | "hangar" | "containers" | "gatehouse" | "mast" | "pillbox" => match palette {
+        StructureKind::Wall | StructureKind::Ruin | StructureKind::Compound | StructureKind::Bridge => TOUGHNESS,
+        StructureKind::Sandbags => SANDBAG_TOUGHNESS,
+        StructureKind::House | StructureKind::Hab | StructureKind::Depot | StructureKind::Hangar | StructureKind::Containers | StructureKind::Gatehouse | StructureKind::Mast | StructureKind::Pillbox => match palette {
             PALETTE_FLOOR | PALETTE_FRAME | 2 | 3 => 0,
             0 | PALETTE_SANDBAGS => SANDBAG_TOUGHNESS,
             _ => TOUGHNESS,
         },
-        _ => 0,
+        StructureKind::Tower | StructureKind::Bunker | StructureKind::Rocks => 0,
     }
 }
 
@@ -237,17 +238,17 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
     for s in &m.structures {
         let g = grid.height(s.x, s.z);
         let start = out.len();
-        match s.kind.as_str() {
+        match s.kind {
             // Built about the origin but on the ground as it is under each piece (they follow it),
             // then turned and put in place, like the buildings.
-            "ruin" | "rocks" => {
+            StructureKind::Ruin | StructureKind::Rocks => {
                 let local = crate::map::StructureJson { x: 0.0, z: 0.0, ..s.clone() };
                 let height = |x: f32, z: f32| {
                     let p = turn(Vec3::new(x, 0.0, z), s.rot);
                     grid.height(s.x + p.x, s.z + p.z)
                 };
                 let mut blocks = Vec::new();
-                if s.kind == "ruin" { ruin(&mut blocks, &local, &height) } else { rocks(&mut blocks, &local, &height) }
+                if s.kind == StructureKind::Ruin { ruin(&mut blocks, &local, &height) } else { rocks(&mut blocks, &local, &height) }
                 let offset = Vec3::new(s.x, 0.0, s.z);
                 for b in blocks {
                     let a = b.aabb();
@@ -256,30 +257,30 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
                     out.push(Block { center: (min + max) / 2.0, half_size: (max - min) / 2.0, ..b });
                 }
             }
-            "bridge" => bridge(&mut out, s, grid),
+            StructureKind::Bridge => bridge(&mut out, s, grid),
             // Built about the origin on flat ground, then turned and put in place.
             kind => {
                 let mut kit = Kit::default();
                 let (w, d) = s.size();
                 let local = crate::map::StructureJson { x: 0.0, z: 0.0, w, d, ..s.clone() };
                 match kind {
-                    "tower" => tower(&mut kit.blocks, 0.0, 0.0, 0.0),
-                    "bunker" => bunker(&mut kit.blocks, 0.0, 0.0, 0.0),
-                    "wall" => kit.blocks.push(on_ground((-w / 2.0, -d / 2.0), Vec3::new(w, s.h, d), 0.0, 0)),
-                    "sandbags" => {
+                    StructureKind::Tower => tower(&mut kit.blocks, 0.0, 0.0, 0.0),
+                    StructureKind::Bunker => bunker(&mut kit.blocks, 0.0, 0.0, 0.0),
+                    StructureKind::Wall => kit.blocks.push(on_ground((-w / 2.0, -d / 2.0), Vec3::new(w, s.h, d), 0.0, 0)),
+                    StructureKind::Sandbags => {
                         let h = if s.h > 0.0 { s.h } else { 1.1 };
                         kit.blocks.push(on_ground((-w / 2.0, -d / 2.0), Vec3::new(w, h, d), 0.0, PALETTE_SANDBAGS));
                     }
-                    "house" => house(&mut kit, &local),
-                    "compound" => compound(&mut kit, &local),
-                    "hab" => hab(&mut kit, &local),
-                    "depot" => depot(&mut kit, &local),
-                    "hangar" => hangar(&mut kit, &local),
-                    "containers" => containers(&mut kit, &local),
-                    "gatehouse" => gatehouse(&mut kit, &local),
-                    "mast" => mast(&mut kit),
-                    "pillbox" => pillbox(&mut kit, &local),
-                    other => panic!("unknown structure kind {other:?} in the map"),
+                    StructureKind::House => house(&mut kit, &local),
+                    StructureKind::Compound => compound(&mut kit, &local),
+                    StructureKind::Hab => hab(&mut kit, &local),
+                    StructureKind::Depot => depot(&mut kit, &local),
+                    StructureKind::Hangar => hangar(&mut kit, &local),
+                    StructureKind::Containers => containers(&mut kit, &local),
+                    StructureKind::Gatehouse => gatehouse(&mut kit, &local),
+                    StructureKind::Mast => mast(&mut kit),
+                    StructureKind::Pillbox => pillbox(&mut kit, &local),
+                    StructureKind::Ruin | StructureKind::Rocks | StructureKind::Bridge => unreachable!("built above"),
                 }
                 if s.ruined {
                     wreck(&mut kit, kind, s.seed);
@@ -297,7 +298,7 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
             }
         }
         for b in &mut out[start..] {
-            b.toughness = toughness(&s.kind, b.palette);
+            b.toughness = toughness(s.kind, b.palette);
         }
     }
 
@@ -968,7 +969,7 @@ fn pillbox(kit: &mut Kit, s: &crate::map::StructureJson) {
 /// still stands on something), ground-floor walls broken down to stubs, and a few breaches.
 /// Floors, stairs and steelwork stay. Deterministic from the seed, in the structure's own frame,
 /// so a ruin and its mirror image match.
-fn wreck(kit: &mut Kit, kind: &str, seed: u32) {
+fn wreck(kit: &mut Kit, kind: StructureKind, seed: u32) {
     let mut next = rng(seed, 211);
     let slabs = |b: &Block| toughness(kind, b.palette) == 0 && b.half_size.y < 0.4 && b.half_size.x.min(b.half_size.z) > 1.5;
     let roof = kit.blocks.iter().filter(|b| slabs(b)).map(Block::top).fold(f32::MIN, f32::max);
@@ -1124,10 +1125,10 @@ mod tests {
     /// Walks a player round `route` (points in the first unruined `kind` building's own frame;
     /// `true` to hold jump on the way to a point), and says how high above the building's ground
     /// they end up.
-    fn walk(kind: &str, route: &[(f32, f32, bool)]) -> f32 {
+    fn walk(kind: StructureKind, route: &[(f32, f32, bool)]) -> f32 {
         use crate::movement::step_player;
         use crate::protocol::{PlayerInput, Position, Velocity};
-        let s = crate::map::map().structures.iter().find(|s| s.kind == kind && !s.ruined).expect(kind);
+        let s = crate::map::map().structures.iter().find(|s| s.kind == kind && !s.ruined).unwrap_or_else(|| panic!("no {kind} on the map"));
         let g = crate::terrain::height(s.x, s.z);
         let world = |x: f32, z: f32| Vec3::new(s.x, 0.0, s.z) + turn(Vec3::new(x, 0.0, z), s.rot);
         let start = world(route[0].0, route[0].1);
@@ -1168,37 +1169,37 @@ mod tests {
         }
         route.push((-2.0, -2.0, false));
         route.push((0.3, -2.0, false));
-        let up = walk("mast", &route);
+        let up = walk(StructureKind::Mast, &route);
         assert!((up - 12.0).abs() < 0.1, "{up}");
     }
 
     #[test]
     fn catwalks_mezzanines_and_roofs_can_be_reached() {
-        let catwalk = walk("hangar", &[(-10.0, 4.0, false), (-12.1, 4.0, false), (-12.1, 7.8, false), (-6.0, 7.8, false), (0.0, 7.8, false)]);
+        let catwalk = walk(StructureKind::Hangar, &[(-10.0, 4.0, false), (-12.1, 4.0, false), (-12.1, 7.8, false), (-6.0, 7.8, false), (0.0, 7.8, false)]);
         assert!((catwalk - 4.0).abs() < 0.1, "hangar catwalk: {catwalk}");
-        let mezzanine = walk("depot", &[(3.5, 2.5, false), (5.1, 3.9, false), (9.3, 3.9, false), (9.3, 6.0, false)]);
+        let mezzanine = walk(StructureKind::Depot, &[(3.5, 2.5, false), (5.1, 3.9, false), (9.3, 3.9, false), (9.3, 6.0, false)]);
         assert!((mezzanine - 3.2).abs() < 0.1, "depot mezzanine: {mezzanine}");
-        let roof = walk("hab", &[(5.4, 6.0, false), (5.4, 3.1, true), (4.2, 3.1, true), (4.2, 1.5, true), (4.2, 0.0, false)]);
+        let roof = walk(StructureKind::Hab, &[(5.4, 6.0, false), (5.4, 3.1, true), (4.2, 3.1, true), (4.2, 1.5, true), (4.2, 0.0, false)]);
         assert!((roof - 3.3).abs() < 0.1, "hab roof: {roof}");
-        let roof = walk("gatehouse", &[(-9.4, 6.0, false), (-9.4, 3.1, true), (-8.2, 3.1, true), (-8.2, 1.5, true), (-8.2, 0.0, false)]);
+        let roof = walk(StructureKind::Gatehouse, &[(-9.4, 6.0, false), (-9.4, 3.1, true), (-8.2, 3.1, true), (-8.2, 1.5, true), (-8.2, 0.0, false)]);
         assert!((roof - 3.3).abs() < 0.1, "guard room roof: {roof}");
     }
 
     #[test]
     fn every_building_kind_builds_turned_and_ruined() {
-        let kinds = ["house", "compound", "hab", "depot", "hangar", "containers", "gatehouse", "mast", "pillbox", "tower", "bunker"];
+        let kinds = [StructureKind::House, StructureKind::Compound, StructureKind::Hab, StructureKind::Depot, StructureKind::Hangar, StructureKind::Containers, StructureKind::Gatehouse, StructureKind::Mast, StructureKind::Pillbox, StructureKind::Tower, StructureKind::Bunker];
         for kind in kinds {
             for rot in 0..4 {
                 for ruined in [false, true] {
                     let mut m = crate::map::parse(crate::map::DEFAULT_MAP_JSON).unwrap();
                     m.crates.count = 0;
-                    m.structures = vec![crate::map::StructureJson { kind: kind.into(), x: 45.0, z: 140.0, seed: 3, rot, ruined, ..default() }];
+                    m.structures = vec![crate::map::StructureJson { kind, x: 45.0, z: 140.0, seed: 3, rot, ruined, ..default() }];
                     let (blocks, holes) = build(&m, crate::terrain::grid());
                     assert!(!blocks.is_empty(), "{kind}");
-                    assert!(ruined || matches!(kind, "tower" | "bunker" | "compound" | "containers" | "mast") || !holes.is_empty(), "{kind} has no openings");
+                    assert!(ruined || matches!(kind, StructureKind::Tower | StructureKind::Bunker | StructureKind::Compound | StructureKind::Containers | StructureKind::Mast) || !holes.is_empty(), "{kind} has no openings");
                     let (w, d) = m.structures[0].extent();
                     // (The tower's and bunker's steps stick out on one side.)
-                    for b in blocks.iter().filter(|_| !matches!(kind, "tower" | "bunker")) {
+                    for b in blocks.iter().filter(|_| !matches!(kind, StructureKind::Tower | StructureKind::Bunker)) {
                         let a = b.aabb();
                         assert!(a.min.x > 45.0 - w / 2.0 - 4.0 && a.max.x < 45.0 + w / 2.0 + 4.0, "{kind} rot {rot}: {a:?} outside {w} x {d}");
                         assert!(a.min.z > 140.0 - d / 2.0 - 4.0 && a.max.z < 140.0 + d / 2.0 + 4.0, "{kind} rot {rot}: {a:?} outside {w} x {d}");

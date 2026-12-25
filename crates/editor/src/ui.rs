@@ -6,7 +6,7 @@ use crate::state::{Built, Editor, Selection, feature_path, feature_path_mut, war
 use bevy::prelude::*;
 use bevy_egui::egui::{self, LayerId, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass};
-use shared::map::{Feature, StructureJson, SupplyJson, SupplyKind, VehicleJson};
+use shared::map::{Feature, StructureJson, StructureKind, SupplyJson, SupplyKind, VehicleJson};
 use shared::vehicle::Vehicle;
 
 pub struct UiPlugin;
@@ -16,11 +16,6 @@ impl Plugin for UiPlugin {
         app.add_systems(EguiPrimaryContextPass, panels);
     }
 }
-
-const STRUCTURE_KINDS: [&str; 15] = [
-    "house", "compound", "hab", "depot", "hangar", "containers", "gatehouse", "mast", "pillbox", "tower", "bunker", "wall",
-    "sandbags", "ruin", "rocks",
-];
 
 fn panels(
     mut contexts: EguiContexts,
@@ -200,24 +195,25 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
         }
     });
     ui.horizontal_wrapped(|ui| {
-        for kind in &STRUCTURE_KINDS {
-            if ui.button(*kind).clicked() {
-                let (w, h, d) = match *kind {
-                    "house" => (12.0, 0.0, 10.0),
-                    "compound" => (30.0, 2.6, 26.0),
-                    "wall" => (12.0, 3.0, 1.0),
-                    "sandbags" => (8.0, 1.1, 1.0),
-                    "ruin" => (14.0, 3.5, 10.0),
-                    "rocks" => (6.0, 3.0, 6.0),
+        for kind in StructureKind::ALL {
+            if ui.button(kind.name()).clicked() {
+                let (w, h, d) = match kind {
+                    StructureKind::House => (12.0, 0.0, 10.0),
+                    StructureKind::Compound => (30.0, 2.6, 26.0),
+                    StructureKind::Wall => (12.0, 3.0, 1.0),
+                    StructureKind::Sandbags => (8.0, 1.1, 1.0),
+                    StructureKind::Ruin => (14.0, 3.5, 10.0),
+                    StructureKind::Rocks => (6.0, 3.0, 6.0),
+                    StructureKind::Bridge => (8.0, 0.0, 20.0),
                     // The building set: their own default sizes.
                     other => {
-                        let (w, d) = StructureJson { kind: other.to_string(), ..Default::default() }.size();
+                        let (w, d) = StructureJson { kind: other, ..Default::default() }.size();
                         (w, 0.0, d)
                     }
                 };
                 editor.checkpoint();
                 editor.map.structures.push(StructureJson {
-                    kind: kind.to_string(),
+                    kind,
                     x,
                     z,
                     w,
@@ -294,17 +290,17 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
             }
             Selection::Structure(i) => {
                 let s = &mut m.structures[i];
-                egui::ComboBox::from_label("kind").selected_text(s.kind.clone()).show_ui(ui, |ui| {
-                    for k in &STRUCTURE_KINDS {
-                        c |= ui.selectable_value(&mut s.kind, k.to_string(), *k).changed();
+                egui::ComboBox::from_label("kind").selected_text(s.kind.name()).show_ui(ui, |ui| {
+                    for k in StructureKind::ALL {
+                        c |= ui.selectable_value(&mut s.kind, k, k.name()).changed();
                     }
                 });
                 c |= drag(ui, "x", &mut s.x, 0.5);
                 c |= drag(ui, "z", &mut s.z, 0.5);
-                let (wl, hl, dl) = match s.kind.as_str() {
-                    "rocks" => ("radius", "max size", "count"),
-                    "tower" | "bunker" | "mast" => ("", "", ""),
-                    "house" | "hab" | "depot" | "hangar" | "containers" | "gatehouse" | "pillbox" => ("width", "", "depth"),
+                let (wl, hl, dl) = match s.kind {
+                    StructureKind::Rocks => ("radius", "max size", "count"),
+                    StructureKind::Tower | StructureKind::Bunker | StructureKind::Mast => ("", "", ""),
+                    StructureKind::House | StructureKind::Hab | StructureKind::Depot | StructureKind::Hangar | StructureKind::Containers | StructureKind::Gatehouse | StructureKind::Pillbox => ("width", "", "depth"),
                     _ => ("width (x)", "height", "depth (z)"),
                 };
                 if !wl.is_empty() {
@@ -314,13 +310,13 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
                     }
                     c |= drag(ui, dl, &mut s.d, 0.1);
                 }
-                if !matches!(s.kind.as_str(), "tower" | "bunker" | "mast" | "wall" | "sandbags" | "bridge") {
+                if !matches!(s.kind, StructureKind::Tower | StructureKind::Bunker | StructureKind::Mast | StructureKind::Wall | StructureKind::Sandbags | StructureKind::Bridge) {
                     ui.horizontal(|ui| {
                         ui.label("variation");
                         c |= ui.add(egui::DragValue::new(&mut s.seed)).changed();
                     });
                 }
-                if !matches!(s.kind.as_str(), "ruin" | "rocks" | "bridge") {
+                if !matches!(s.kind, StructureKind::Ruin | StructureKind::Rocks | StructureKind::Bridge) {
                     ui.horizontal(|ui| {
                         ui.label("turn (quarters)");
                         let mut rot = s.rot as u32;

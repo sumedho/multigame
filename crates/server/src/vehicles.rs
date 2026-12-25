@@ -1,10 +1,9 @@
 //! Server-side vehicle gameplay: spawning and respawning, getting in and out, posing seated
 //! players, vehicle guns, running people over, and aircraft crashing.
 
-use crate::combat::{CombatSystems, Damage, DamageQueue, DamageTarget, Projectile, ResolveDamage};
-use lightyear::interpolation::prelude::InterpolationDelay;
-use lightyear::prelude::server::*;
+use crate::combat::{CombatSystems, Damage, DamageQueue, DamageTarget, ResolveDamage};
 use crate::conquest::RoundRestarted;
+use crate::shots::{Shot, Shots};
 use crate::events::{EventLog, GameEvent, peer_name, v3};
 use shared::conquest::Team;
 use avian3d::prelude as av;
@@ -100,12 +99,9 @@ type GunCrew<'a> =
 fn fire_mounted_guns(
     mut vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &mut MountedGun)>,
     crew: Query<GunCrew>,
-    links: Query<&InterpolationDelay, With<ClientOf>>,
     matches: Query<&shared::conquest::MatchState>,
-    mut sender: ServerMultiMessageSender,
-    server: Single<&Endpoint, With<Server>>,
     timeline: Res<LocalTimeline>,
-    mut commands: Commands,
+    mut shots: Shots,
 ) {
     let live = matches.iter().next().is_none_or(|m| m.live());
     for (vehicle, kind, vpos, vrot, mut state) in &mut vehicles {
@@ -122,23 +118,18 @@ fn fire_mounted_guns(
             continue;
         };
         let (shot, origin, velocity) = gun_shot_on(&gun, vpos.0, vrot.0, &input.0.look, timeline.tick().0);
-        commands.spawn(Projectile {
+        shots.fire(Shot {
             shooter,
-            shooter_vehicle: Some(vehicle),
+            peer: id.0,
+            controlled_by,
             team: *team,
+            vehicle: Some(vehicle),
             kind: shot,
-            pos: origin,
-            vel: velocity,
-            ticks_left: shot.spec().lifetime_ticks,
-            delay: controlled_by.and_then(|c| links.get(c.owner).ok()).copied().unwrap_or_default(),
-            guided: false,
+            origin,
+            velocity,
             homing: None,
+            predicted: false,
         });
-        // The gunner's client doesn't predict these, so it draws them from this too.
-        let msg = ShotFired { shooter: id.0, kind: shot, origin, velocity };
-        if let Err(e) = sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::All) {
-            warn!("Failed to send ShotFired: {e:?}");
-        }
     }
 }
 
@@ -414,12 +405,9 @@ fn roadkill(
 fn fire_vehicle_guns(
     mut vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &mut VehicleWeapon)>,
     drivers: Query<(Entity, &PlayerId, &Team, &Seated, &ActionState<PlayerInput>, Option<&ControlledBy>, &Health)>,
-    links: Query<&InterpolationDelay, With<ClientOf>>,
     matches: Query<&shared::conquest::MatchState>,
-    mut sender: ServerMultiMessageSender,
-    server: Single<&Endpoint, With<Server>>,
     timeline: Res<LocalTimeline>,
-    mut commands: Commands,
+    mut shots: Shots,
 ) {
     let live = matches.iter().next().is_none_or(|m| m.live());
     for (vehicle, kind, vpos, vrot, mut weapon) in &mut vehicles {
@@ -449,22 +437,18 @@ fn fire_vehicle_guns(
             continue;
         };
         let (shot, origin, velocity) = shared::vehicle::gun_shot_on(&gun, vpos.0, vrot.0, &turret_look(&weapon), timeline.tick().0);
-        commands.spawn(Projectile {
+        shots.fire(Shot {
             shooter,
-            shooter_vehicle: Some(vehicle),
+            peer: id.0,
+            controlled_by,
             team: *team,
+            vehicle: Some(vehicle),
             kind: shot,
-            pos: origin,
-            vel: velocity,
-            ticks_left: shot.spec().lifetime_ticks,
-            delay: controlled_by.and_then(|c| links.get(c.owner).ok()).copied().unwrap_or_default(),
-            guided: false,
+            origin,
+            velocity,
             homing: None,
+            predicted: true,
         });
-        let msg = ShotFired { shooter: id.0, kind: shot, origin, velocity };
-        if let Err(e) = sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::AllExceptSingle(id.0)) {
-            warn!("Failed to send ShotFired: {e:?}");
-        }
     }
 }
 

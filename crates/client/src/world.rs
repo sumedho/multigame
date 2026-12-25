@@ -209,11 +209,11 @@ fn spawn_world(
         let (w, d) = st.extent();
         let long = if w >= d { Vec3::X * w / 4.0 } else { Vec3::Z * d / 4.0 };
         let centre = Vec3::new(st.x, ground, st.z);
-        let lights: Vec<(Vec3, f32)> = match st.kind.as_str() {
-            "house" => (0..2).map(|floor| (centre + Vec3::Y * (2.6 + floor as f32 * 3.2), 14.0)).collect(),
-            "hab" => vec![(centre + Vec3::Y * 2.5, 10.0)],
-            "depot" => vec![(centre + long + Vec3::Y * 5.0, 16.0), (centre - long + Vec3::Y * 5.0, 16.0)],
-            "hangar" => vec![(centre + long + Vec3::Y * 6.5, 18.0), (centre - long + Vec3::Y * 6.5, 18.0)],
+        let lights: Vec<(Vec3, f32)> = match st.kind {
+            shared::map::StructureKind::House => (0..2).map(|floor| (centre + Vec3::Y * (2.6 + floor as f32 * 3.2), 14.0)).collect(),
+            shared::map::StructureKind::Hab => vec![(centre + Vec3::Y * 2.5, 10.0)],
+            shared::map::StructureKind::Depot => vec![(centre + long + Vec3::Y * 5.0, 16.0), (centre - long + Vec3::Y * 5.0, 16.0)],
+            shared::map::StructureKind::Hangar => vec![(centre + long + Vec3::Y * 6.5, 18.0), (centre - long + Vec3::Y * 6.5, 18.0)],
             _ => vec![],
         };
         for (at, range) in lights {

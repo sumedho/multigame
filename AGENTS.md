@@ -1,5 +1,8 @@
 # Agent Instructions
 
+**Read [CLAUDE.md](CLAUDE.md) first.** It has the project's layout, how to test and run it, and the
+gotchas, and applies to every agent, not just Claude.
+
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 
 > **Architecture in one line:** Issues live in a local Dolt database
@@ -20,7 +23,6 @@ bd ready              # Find available work
 bd show <id>          # View issue details
 bd update <id> --claim  # Claim work atomically
 bd close <id>         # Complete work
-bd dolt push          # Push beads data to remote
 ```
 
 ## Non-Interactive Shell Commands

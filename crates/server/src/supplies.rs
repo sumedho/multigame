@@ -8,7 +8,7 @@ use avian3d::prelude as av;
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use shared::classes::{Class, Gadget};
-use shared::conquest::{ControlPoint, POINT_COUNT, PointState, Team};
+use shared::conquest::{ControlPoint, PointState, Team};
 use shared::map::SupplyKind;
 use shared::protocol::*;
 use shared::supply::*;
@@ -57,15 +57,6 @@ pub fn drop_pouch(commands: &mut Commands, at: Vec3) {
     ));
 }
 
-/// Who holds each control point.
-fn owners(points: &Query<(&ControlPoint, &PointState)>) -> [Option<Team>; POINT_COUNT] {
-    let mut out = [None; POINT_COUNT];
-    for (cp, state) in points {
-        out[cp.0 as usize] = state.owner;
-    }
-    out
-}
-
 fn respawn_medkits(mut timers: ResMut<MedkitTimers>, mut state: Query<&mut SupplyState>) {
     let Ok(mut state) = state.single_mut() else {
         return;
@@ -106,7 +97,7 @@ fn resupply_players(
         return;
     };
     let tick = timeline.tick();
-    let owners = owners(&points);
+    let owners = crate::conquest::owners(&points);
     for (id, class, pos, team, mut health, mut weapon, mut loadout, mut gadget, seated) in &mut players {
         if !health.is_alive() || seated.is_some() {
             continue;
@@ -146,7 +137,7 @@ fn resupply_vehicles(
     timeline: Res<LocalTimeline>,
 ) {
     let tick = timeline.tick().0;
-    let owners = owners(&points);
+    let owners = crate::conquest::owners(&points);
     for (vehicle, kind, pos, mut hp, mut weapon, rack) in &mut vehicles {
         let Some(pad) = supplies().iter().find(|s| s.kind == SupplyKind::Pad && on_pad(s.pos, *kind, pos.0)) else {
             continue;

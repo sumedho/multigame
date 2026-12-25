@@ -107,7 +107,8 @@ pub struct Weapon {
     pub reload: u16,
 }
 
-/// A second weapon (the engineer's launcher), and which is out. [`Weapon`] is always the one in
+/// A second weapon (assault's grenade launcher, the engineer's rocket launcher, recon's SMG), and
+/// which is out. [`Weapon`] is always the one in
 /// your hands; switching swaps it with `holstered`. Predicted, like `Weapon`.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 pub struct Loadout {

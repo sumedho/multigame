@@ -63,6 +63,9 @@ fn rest_height(x: f32, z: f32, from: f32, grid: &Grid, blocks: &[Block]) -> f32 
     y
 }
 
+/// The most supplies a map can have: the bits in [`SupplyState`].
+pub const MAX_SUPPLIES: usize = u64::BITS as usize;
+
 /// Which health packs are taken (bit `i` = `supplies()[i]`). Replicated on the match entity.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 pub struct SupplyState {
@@ -71,11 +74,11 @@ pub struct SupplyState {
 
 impl SupplyState {
     pub fn is_taken(&self, i: usize) -> bool {
-        i < 64 && self.taken & (1 << i) != 0
+        i < MAX_SUPPLIES && self.taken & (1 << i) != 0
     }
 
     pub fn set_taken(&mut self, i: usize, taken: bool) {
-        if i < 64 {
+        if i < MAX_SUPPLIES {
             if taken { self.taken |= 1 << i } else { self.taken &= !(1 << i) }
         }
     }

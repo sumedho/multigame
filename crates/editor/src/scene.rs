@@ -281,8 +281,8 @@ fn draw_gizmos(editor: Res<Editor>, built: Res<Built>, mut gizmos: Gizmos) {
     for (i, s) in editor.map.structures.iter().enumerate() {
         let color = if sel == Some(Selection::Structure(i)) { SELECTED } else { Color::srgba(1.0, 1.0, 1.0, 0.5) };
         let at = ground(s.x, s.z);
-        match s.kind.as_str() {
-            "rocks" | "tower" | "bunker" => {
+        match s.kind {
+            shared::map::StructureKind::Rocks | shared::map::StructureKind::Tower | shared::map::StructureKind::Bunker => {
                 gizmos.circle(flat(at), s.footprint(), color);
             }
             _ => {

@@ -33,7 +33,7 @@ pub enum Vehicle {
     Buggy,
     Tank,
     Gunship,
-    /// The Wasp: a single-seat flying bike. Fast, fragile, tricky to handle.
+    /// The Wasp: a flying bike for a rider and a passenger. Fast, fragile, tricky to handle.
     Bike,
 }
 
@@ -216,7 +216,7 @@ pub fn next_seat(kind: Vehicle, current: Seat, taken: impl Fn(Seat) -> bool) -> 
     (1..seats.len()).map(|i| seats[(at + i) % seats.len()].0).find(|s| !taken(*s))
 }
 
-/// Seconds between changing seats (so a lone pilot can't flick to the gunner's seat and back).
+/// Ticks between changing seats (1.5 s, so a lone pilot can't flick to the gunner's seat and back).
 pub const SEAT_SWITCH_TICKS: u16 = 96;
 
 /// Where the gunner in a [`Seat::Weapons`] seat looks from.
@@ -631,7 +631,8 @@ impl Vehicle {
         }
     }
 
-    /// Whether it has this seat (only the gunship has a weapons station; it has no gunner's).
+    /// Whether it has this seat (the gunship and the buggy have a [`Seat::Weapons`], the tank and the Wasp a
+    /// [`Seat::Gunner`]).
     pub fn has_seat(self, seat: Seat) -> bool {
         self.spec().seats.iter().any(|(s, _)| *s == seat)
     }

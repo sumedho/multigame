@@ -434,7 +434,7 @@ fn build_grid(m: &MapDef) -> Grid {
     };
     let mut flats: Vec<(f32, f32, f32)> = Vec::new();
     // (Not under rocks, which sit on the ground as it is, or bridges, which span rivers.)
-    flats.extend(m.structures.iter().filter(|s| s.kind != "rocks" && s.kind != "bridge").map(|s| (s.x, s.z, s.footprint())));
+    flats.extend(m.structures.iter().filter(|s| s.kind != crate::map::StructureKind::Rocks && s.kind != crate::map::StructureKind::Bridge).map(|s| (s.x, s.z, s.footprint())));
     flats.push((m.test_range.x, m.test_range.z, m.test_range.radius));
     flats.extend(m.vehicles.iter().map(|v| (v.x, v.z, 7.0)));
     flats.extend(m.points.iter().map(|p| (p.x, p.z, p.radius + 6.0)));

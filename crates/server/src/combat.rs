@@ -10,6 +10,7 @@
 
 use avian3d::prelude as av;
 use avian3d::prelude::WriteRigidBodyForces;
+use crate::shots::{Shot, Shots};
 use crate::events::{EventLog, GameEvent, peer_name, v3};
 use bevy::prelude::*;
 use lightyear::interpolation::prelude::InterpolationDelay;
@@ -279,14 +280,11 @@ fn simulate_players(
     mut players: Query<PlayerSim>,
     rubble: Query<&Rubble>,
     vehicles: Query<VehicleMotion, With<Vehicle>>,
-    links: Query<&InterpolationDelay, With<ClientOf>>,
     matches: Query<&MatchState>,
     mut locks: Query<&mut LockOn>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<EventLog>,
-    mut sender: ServerMultiMessageSender,
-    server: Single<&Endpoint, With<Server>>,
-    mut commands: Commands,
+    mut shots: Shots,
 ) {
     let obstacles = vehicle_obstacles(vehicles.iter());
     // Between rounds everyone is frozen (they can still look around).
@@ -311,7 +309,7 @@ fn simulate_players(
             continue;
         }
         // Shooting gives up your spawn protection.
-        commands.entity(entity).remove::<SpawnShield>();
+        shots.commands.entity(entity).remove::<SpawnShield>();
         // The launcher with a full lock on an aircraft fires a homing missile instead.
         let homing = locks
             .get(entity)
@@ -320,46 +318,23 @@ fn simulate_players(
             .and_then(|l| l.target);
         let kind = if homing.is_some() { ShotKind::Missile } else { weapon.kind.spec().shot };
         let (origin, velocity) = weapon::shot_from(pos.0, &look, kind);
-        let mut shot = commands.spawn(Projectile {
+        shots.fire(Shot {
             shooter: entity,
-            shooter_vehicle: seated.map(|s| s.vehicle),
+            peer: id.0,
+            controlled_by,
             team: *team,
+            vehicle: seated.map(|s| s.vehicle),
             kind,
-            pos: origin,
-            vel: velocity,
-            ticks_left: kind.spec().lifetime_ticks,
-            // Bots have no connection, and see the world as it is now.
-            delay: controlled_by
-                .and_then(|c| links.get(c.owner).ok())
-                .copied()
-                .unwrap_or_default(),
-            guided: kind == ShotKind::Rocket,
+            origin,
+            velocity,
             homing,
+            predicted: true,
         });
         if let Some(target) = homing {
-            shot.insert(MissileMarker { target });
             if let Ok(mut lock) = locks.get_mut(entity) {
                 *lock = LockOn::default();
             }
             log.push(timeline.tick(), GameEvent::MissileFired { peer: peer_name(id.0), target: target.to_bits() });
-        }
-        if matches!(kind, ShotKind::Rocket | ShotKind::Missile) {
-            // Rockets are steered, so clients can't extrapolate them like other shots: they're
-            // replicated, and drawn where the server says.
-            shot.insert((
-                Name::new("Rocket"),
-                RocketMarker(id.0),
-                Position(origin),
-                Replicate::to_clients(NetworkTarget::All),
-                InterpolationTarget::to_clients(NetworkTarget::All),
-            ));
-        }
-        // The shooter already drew their own shot when they predicted it.
-        let msg = ShotFired { shooter: id.0, kind, origin, velocity };
-        if let Err(e) =
-            sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::AllExceptSingle(id.0))
-        {
-            warn!("Failed to send ShotFired: {e:?}");
         }
     }
 }
@@ -445,11 +420,8 @@ type MissileCrew<'a> =
 fn fire_missiles(
     mut racks: Query<(Entity, &av::Position, &av::Rotation, &mut MissileRack)>,
     gunners: Query<MissileCrew>,
-    links: Query<&InterpolationDelay, With<ClientOf>>,
     matches: Query<&MatchState>,
-    mut sender: ServerMultiMessageSender,
-    server: Single<&Endpoint, With<Server>>,
-    mut commands: Commands,
+    mut shots: Shots,
 ) {
     let live = matches.iter().next().is_none_or(|m| m.live());
     for (vehicle, vpos, vrot, mut rack) in &mut racks {
@@ -464,31 +436,18 @@ fn fire_missiles(
         };
         let kind = ShotKind::WingMissile;
         let (origin, velocity) = shared::vehicle::missile_shot(vpos.0, vrot.0, &input.0.look, next.ammo);
-        commands.spawn((
-            Projectile {
-                shooter,
-                shooter_vehicle: Some(vehicle),
-                team: *team,
-                kind,
-                pos: origin,
-                vel: velocity,
-                ticks_left: kind.spec().lifetime_ticks,
-                delay: controlled_by.and_then(|c| links.get(c.owner).ok()).copied().unwrap_or_default(),
-                guided: true,
-                homing: None,
-            },
-            // Steered, so replicated and drawn where the server says (like the engineer's rocket).
-            Name::new("Rocket"),
-            RocketMarker(id.0),
-            Position(origin),
-            Replicate::to_clients(NetworkTarget::All),
-            InterpolationTarget::to_clients(NetworkTarget::All),
-        ));
-        // Nobody predicts these, so everyone (the gunner too) hears it from this.
-        let msg = ShotFired { shooter: id.0, kind, origin, velocity };
-        if let Err(e) = sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::All) {
-            warn!("Failed to send ShotFired: {e:?}");
-        }
+        shots.fire(Shot {
+            shooter,
+            peer: id.0,
+            controlled_by,
+            team: *team,
+            vehicle: Some(vehicle),
+            kind,
+            origin,
+            velocity,
+            homing: None,
+            predicted: false,
+        });
     }
 }
 
