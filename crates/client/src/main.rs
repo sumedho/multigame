@@ -25,6 +25,7 @@
 #[cfg(not(target_family = "wasm"))]
 mod bench;
 mod combat;
+mod details;
 mod dressing;
 mod conquest;
 mod hud;

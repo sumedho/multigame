@@ -230,6 +230,8 @@ fn spawn_world(
     let mast = materials.add(StandardMaterial { base_color: Color::srgb(0.25, 0.27, 0.3), metallic: 0.6, perceptual_roughness: 0.5, ..default() });
     let lamp = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.2, 0.15), emissive: LinearRgba::rgb(6.0, 0.6, 0.4), ..default() });
     let frame = materials.add(StandardMaterial { base_color: Color::srgb(0.30, 0.32, 0.35), metallic: 0.4, perceptual_roughness: 0.6, ..default() });
+    let detail = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.75, ..default() });
+    let light = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.95, 0.85), emissive: LinearRgba::rgb(3.2, 2.8, 2.1), ..default() });
     // Boulders and rubble are coloured per facet in the mesh.
     let rock = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
     let mut level = LevelChunks::default();
@@ -249,6 +251,8 @@ fn spawn_world(
             Look::Mast => e.insert(MeshMaterial3d(mast.clone())),
             Look::Lamp => e.insert(MeshMaterial3d(lamp.clone())),
             Look::Frame => e.insert(MeshMaterial3d(frame.clone())),
+            Look::Detail => e.insert(MeshMaterial3d(detail.clone())),
+            Look::Light => e.insert(MeshMaterial3d(light.clone())),
         };
         if !chunk.look.casts_shadows() {
             e.insert(bevy::light::NotShadowCaster);

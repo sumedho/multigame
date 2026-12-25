@@ -74,6 +74,11 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   and window frames from `level::openings()`). (Ground cover, grass then pebbles and shrubs, was
   tried and taken out: it didn't look good; `ground.rs` does it per pixel instead.) Anything drawn
   over a block must stay inside its box (or a few cm proud): collision and shots use the boxes.
+  **Building details** (`details.rs`): plinths, bands, ribs, downpipes, louvres, lamps, building
+  numbers, containers' doors. Each is a thin box on a `Face` of a building (at most `MAX_PROUD`
+  off it), belongs to the block it's on so it goes when that does, and keeps clear of openings (a
+  test checks all three). One vertex-coloured mesh per square (`Look::Detail`; lamps `Look::Light`).
+  A new building kind needs a branch in `building`.
   Don't use Bevy's `VisibilityRange` on these: with it the meshes only reached the depth prepass.
   **Shaders and the browser**: take derivatives (`fwidth`, `dpdx`, implicit-derivative
   `textureSample`) at the top of a fragment shader, never inside a branch on a per-pixel value

@@ -37,12 +37,16 @@ pub enum Look {
     Mast,
     Lamp,
     Frame,
+    /// The buildings' modelled details (`details.rs`): coloured by vertex.
+    Detail,
+    /// Their lamps and light fittings.
+    Light,
 }
 
 impl Look {
     /// Thin things whose shadows aren't worth drawing.
     pub fn casts_shadows(self) -> bool {
-        !matches!(self, Look::Rebar | Look::Mast | Look::Lamp | Look::Frame)
+        !matches!(self, Look::Rebar | Look::Mast | Look::Lamp | Look::Frame | Look::Detail | Look::Light)
     }
 }
 
@@ -62,6 +66,8 @@ pub struct Part {
     look: Look,
     shape: Shape,
     transform: Transform,
+    /// The colour of a `Look::Detail`.
+    color: Option<Color>,
 }
 
 /// Everything drawn for the level's blocks: the boxes themselves (boulders for rock), the glowing
@@ -78,7 +84,16 @@ pub fn parts(blocks: &[Block]) -> Vec<Part> {
             DressingKind::Frame => (Look::Frame, Shape::Cube),
             DressingKind::Rubble => (Look::Rock, Shape::Rock { half: Vec3::splat(0.5), seed: 7 }),
         };
-        out.push(Part { block: d.block, look, shape, transform: d.transform });
+        out.push(Part { block: d.block, look, shape, transform: d.transform, color: None });
+    }
+    for d in crate::details::details(blocks, &level::openings()) {
+        out.push(Part {
+            block: Some(d.block),
+            look: if d.color.is_some() { Look::Detail } else { Look::Light },
+            shape: Shape::Cube,
+            transform: Transform::from_translation(d.center).with_scale(d.size),
+            color: d.color,
+        });
     }
     for (i, block) in blocks.iter().enumerate() {
         if block.palette == level::PALETTE_ROCK {
@@ -87,6 +102,7 @@ pub fn parts(blocks: &[Block]) -> Vec<Part> {
                 look: Look::Rock,
                 shape: Shape::Rock { half: block.half_size, seed: i as u32 },
                 transform: Transform::from_translation(block.center),
+                color: None,
             });
             continue;
         }
@@ -95,11 +111,12 @@ pub fn parts(blocks: &[Block]) -> Vec<Part> {
             look: Look::Palette(block.palette),
             shape: Shape::Cube,
             transform: Transform::from_translation(block.center).with_scale(block.half_size * 2.0),
+            color: None,
         });
         // A thin glowing band just below the top of the big structures (bunkers, walls, the
-        // tower), so they aren't featureless slabs and read as sci-fi from a distance.
+        // tower; not a pillbox, whose walls are in odd pieces), so they aren't featureless slabs and read as sci-fi from a distance.
         let structure = matches!(block.palette, 0 | 2);
-        if structure && block.half_size.y > 0.8 && block.half_size.x.max(block.half_size.z) > 1.5 {
+        if structure && block.half_size.y > 1.5 && block.half_size.x.max(block.half_size.z) > 1.5 {
             let top = block.center + Vec3::Y * (block.half_size.y - 0.3);
             out.push(Part {
                 block: Some(i),
@@ -107,6 +124,7 @@ pub fn parts(blocks: &[Block]) -> Vec<Part> {
                 shape: Shape::Cube,
                 transform: Transform::from_translation(top)
                     .with_scale(Vec3::new(block.half_size.x * 2.0 + 0.06, 0.14, block.half_size.z * 2.0 + 0.06)),
+                color: None,
             });
         }
     }
@@ -184,8 +202,14 @@ impl Chunk {
             positions.extend(source.positions.iter().map(|p| t.transform_point(*p).to_array()));
             // (Dividing by the scale keeps normals square to a stretched face.)
             normals.extend(source.normals.iter().map(|n| (t.rotation * (*n / t.scale)).normalize_or_zero().to_array()));
-            uvs.extend_from_slice(&source.uvs);
-            colors.extend_from_slice(&source.colors);
+            match part.color {
+                // (No UVs: laid out like the models' meshes, whose pipelines are warm.)
+                Some(color) => colors.resize(positions.len(), color.to_linear().to_f32_array()),
+                None => {
+                    uvs.extend_from_slice(&source.uvs);
+                    colors.extend_from_slice(&source.colors);
+                }
+            }
             indices.extend(source.indices.iter().map(|i| first + i));
         }
         if positions.is_empty() {
@@ -197,7 +221,7 @@ impl Chunk {
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
             .with_inserted_indices(Indices::U32(indices));
         // A chunk's parts all have the same look, so the same shape: boxes have UVs, boulders
-        // colours.
+        // and details colours.
         if uvs.len() == count {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
         }
@@ -232,7 +256,7 @@ mod tests {
                 }
             }
             // Boxes need UVs for the block shader; boulders are coloured.
-            let wanted = if chunk.look == Look::Rock { Mesh::ATTRIBUTE_COLOR.id } else { Mesh::ATTRIBUTE_UV_0.id };
+            let wanted = if matches!(chunk.look, Look::Rock | Look::Detail) { Mesh::ATTRIBUTE_COLOR.id } else { Mesh::ATTRIBUTE_UV_0.id };
             assert!(mesh.attribute(wanted).is_some(), "{:?}", chunk.look);
             assert!(mesh.indices().unwrap().iter().all(|i| i < n));
             for b in chunk.blocks() {
