@@ -59,7 +59,11 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
   wingtips ending in blades. Two open cockpits in tandem behind a wraparound screen, placed from
   the seat positions in the spec. Keep the light lines broken up and the rim rising to the back:
   one level lit gunwale made it look like a boat.
-- **Hover vehicles** (tank, buggy): low and sleek. One faceted wedge hull (`Part.hull`) slung
+- **The buggy**: a hover jeep. A lift fan under a mudguard at each corner (over the hover pads), a
+  sloping bonnet with a bull bar, a cut-down cab with a real footwell, low roll hoops the deck gun
+  fires over, and a pickup bed for the gunner. (It was once a tub between two long nacelles, and
+  looked like a raft.)
+- **The tank**: low and sleek. One faceted wedge hull (`Part.hull`) slung
   between two full-length hover nacelles (`vehicles.nacelle`), dark paint, and thin light lines
   (`TeamGlow`) tracing the edges, the nacelles' undersides and the tail. Raised armour
   plates (`plates` on a hull's `side_face`), fans, vents, lamps and stowage break up the big faces
@@ -80,7 +84,7 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
   colours: they read as a team (a yellow helmet did).
 - **Guns**: `GunMetal` (receivers, barrels) and `Polymer` (lower receivers, stocks) with `Dark`
   and `Trim` details, `Glow` charge pips, cell windows and muzzle emitters, a `Hazard` selector mark.
-- **Budget**: about 2,000 to 5,000 triangles for a gun, 5,000 for a soldier, 5,000 to 11,000
+- **Budget**: about 2,000 to 5,000 triangles for a gun, 5,000 for a soldier, 5,000 to 15,000
   for a vehicle, 600 to 3,000 for a prop. Check `scripts/bench.sh` when adding much.
 
 ## Names the game relies on

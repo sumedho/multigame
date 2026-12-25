@@ -79,11 +79,11 @@ def grille(part, at, size, slats, mat="Trim"):
         part.box((x, y + 0.022, z - d / 2 + d * (i + 0.5) / slats), (w * 0.86, 0.025, d / slats * 0.4), mat, xform=rot_x(25))
 
 
-def fan(part, at, radius):
+def fan(part, at, radius, sides=12):
     """A ducted fan lying flat: a rim, a dark well and blades."""
     x, y, z = at
-    part.cylinder((x, y - 0.03, z), (x, y + 0.012, z), radius, "Dark", sides=12)
-    part.tube((x, y - 0.03, z), (x, y + 0.045, z), radius * 1.08, radius * 0.9, "Trim", sides=12)
+    part.cylinder((x, y - 0.03, z), (x, y + 0.012, z), radius, "Dark", sides=sides)
+    part.tube((x, y - 0.03, z), (x, y + 0.045, z), radius * 1.08, radius * 0.9, "Trim", sides=sides)
     part.cylinder((x, y, z), (x, y + 0.035, z), radius * 0.24, "Trim", sides=8)
     for i in range(3):
         a = math.pi * i / 3
@@ -198,7 +198,7 @@ def gunship(spec):
             body.hull([(z - 0.03, [(a + 0.015, b + (0.015 if b > 0.46 else -0.015)) for a, b in pod]), (z + 0.03, [(a + 0.015, b + (0.015 if b > 0.46 else -0.015)) for a, b in pod])], "Trim", cx=x)
         # An open intake at the front with a spinner in it, a nozzle round the exhaust.
         body.tube((x, 0.46, -0.9), (x, 0.46, -1.04), 0.19, 0.15, "Trim", sides=12, outer_b=0.215, inner_b=0.19)
-        body.cylinder((x, 0.46, -0.95), (x, 0.46, -0.965), 0.155, "Dark", sides=12)
+        body.cylinder((x, 0.46, -0.95), (x, 0.46, -0.965), 0.155, "Dark", sides=sides)
         body.cylinder((x, 0.46, -0.96), (x, 0.46, -1.06), 0.06, "Trim", sides=8, radius_b=0.012)
         body.tube((x, 0.46, 1.4), (x, 0.46, 1.54), 0.21, 0.16, "Dark", sides=10, outer_b=0.18, inner_b=0.15)
         body.cylinder((x, 0.46, 1.44), (x, 0.46, 1.47), 0.155, "TeamGlow", sides=10)
@@ -359,7 +359,7 @@ def tank(spec):
         (pz + 1.15, [(0.72, base + 0.04), (0.92, py - 0.10), (0.52, roof - 0.18)]),
     ]
     turret.hull([(z, [(px + x, y) for x, y in p]) for z, p in t_sections], "PaintGraphite")
-    turret.cylinder((px, base - 0.25, pz), (px, base + 0.02, pz), 0.98, "Dark", sides=12)
+    turret.cylinder((px, base - 0.25, pz), (px, base + 0.02, pz), 0.98, "Dark", sides=sides)
     turret.mirror_x(lambda s: turret.strip([(px + s * (p[1][0] + 0.01), p[1][1], z) for z, p in t_sections], 0.02, 0.025, "TeamGlow"))
     shifted = [(z, [(x, y) for x, y in p]) for z, p in t_sections]
     for s in (-1, 1):
@@ -406,109 +406,222 @@ def tank(spec):
 
 
 def buggy(spec):
-    """A two-seat hover buggy, in the tank's language: a slim wedge tub between two hover
-    nacelles, an open cockpit behind a low screen, a swept hoop, and a sunken rear deck for a
-    standing gunner. Light lines in the crew's colour along its edges."""
+    """The buggy: a hover jeep. A lift fan at each corner (over the pads the physics hovers it on),
+    under an angular mudguard and held out from the body on struts where a jeep's wheels would be; a
+    sloping bonnet with a bull bar and lamps; a cut-down cab with two seats, a footwell and a raked
+    screen; a roll hoop behind each seat, kept low so the deck gun fires over them; and a pickup bed
+    where its gunner stands, between side intakes and a pair of thrusters. Light in its crew's colour
+    at the fans, the bonnet's edges and the tail."""
     hx, hy, hz = spec["half"]
-    gx, gy, gz = spec["weapons"]
-    body = Part("Buggy")
-    deck = 0.2  # the cockpit floor / seat level
-    step = gz - 0.6  # where the rear deck drops to the gunner's feet
-    sections = [
-        (-hz - 0.1, [(0.42, -0.30), (0.52, -0.23), (0.38, -0.17)]),
-        (-hz + 0.7, [(0.60, -0.36), (0.80, -0.12), (0.55, 0.08)]),
-        (-0.9, [(0.65, -0.36), (0.85, -0.06), (0.72, deck)]),
-        (step, [(0.65, -0.36), (0.85, -0.06), (0.72, deck)]),
-        (step + 0.04, [(0.65, -0.36), (0.85, gy - 0.1), (0.82, gy)]),
-        (hz - 0.15, [(0.62, -0.34), (0.82, gy - 0.1), (0.78, gy)]),
-        (hz + 0.05, [(0.55, -0.26), (0.72, gy - 0.1), (0.66, gy - 0.02)]),
-    ]
-    body.hull(sections, "PaintSlate")
-    body.mirror_x(lambda s: body.strip([(s * p[2][0], p[2][1] + 0.005, z) for z, p in sections[:4]], 0.025, 0.02, "TeamGlow"))
-    # Hover nacelles over the pads.
-    pad_x = max(p[0] for p in spec["pads"])
-    body.mirror_x(lambda s: nacelle(body, s * pad_x, -hy, -hz, hz, 0.19, 0.42, "PanelSlate"))
-    # Cowl rising to a low windscreen; a dash with a display and a yoke.
-    body.hull(
-        [
-            (-hz + 0.5, [(0.40, 0.0), (0.42, 0.02)]),
-            (-1.0, [(0.74, deck - 0.02), (0.62, 0.46)]),
-            (-0.85, [(0.74, deck - 0.02), (0.60, 0.44)]),
-        ],
-        "PaintSlate",
-    )
-    body.box((0, 0.56, -0.9), (1.15, 0.3, 0.03), "Glass", xform=rot_x(-35))
+    gx, gy, gz = spec["weapons"]  # the gunner's feet, on the bed
     dx, dy, dz = spec["driver"]
-    body.box((dx, 0.4, -0.82), (0.3, 0.1, 0.03), "Glow")
-    # The wheel, on its column (the "drive" pose in soldier.py has its hands on it).
+    pivot = spec["mount"]["pivot"]
+    px, py, pz = pivot
+    body = Part("Buggy", grid=1.0)
+    paint, panel = "PaintSlate", "PanelSlate"
+    foot = -0.28  # the cab's floor
+    fan_x, fan_z = 0.98, 1.50
+
+    # Sections: keel, chine, shoulder, rim, then over the top or down inside to a floor.
+    def sides(w, keel, rim):
+        return [(w * 0.6, keel), (w * 0.94, keel + 0.13), (w, keel + 0.13 + (rim - keel - 0.13) * 0.55), (w * 0.94, rim)]
+
+    def deck(z, w, keel, rim, crown):
+        return (z, sides(w, keel, rim) + [(w * 0.62, rim + crown * 0.85), (w * 0.2, rim + crown)])
+
+    def pit(z, w, keel, rim, floor):
+        return (z, sides(w, keel, rim) + [(w * 0.94 - 0.05, rim), (w * 0.94 - 0.065, floor)])
+
+    sections = [
+        deck(-hz - 0.10, 0.42, -0.24, -0.02, 0.03),
+        deck(-hz + 0.08, 0.50, -0.34, 0.07, 0.06),
+        deck(-1.14, 0.54, -0.40, 0.26, 0.09),
+        deck(-1.03, 0.90, -0.40, 0.33, 0.14),
+        pit(-1.00, 0.92, -0.40, 0.34, foot),
+        pit(-0.55, 0.95, -0.40, 0.24, foot),
+        pit(-0.05, 0.95, -0.40, 0.24, foot),
+        pit(0.33, 0.95, -0.40, 0.38, foot),
+        deck(0.35, 0.95, -0.40, 0.38, 0.06),
+        deck(0.48, 0.95, -0.40, 0.38, 0.04),
+        pit(0.50, 0.95, -0.40, 0.36, gy),
+        pit(1.02, 0.90, -0.40, 0.24, gy),
+        pit(1.13, 0.56, -0.38, 0.22, gy),
+        pit(hz - 0.04, 0.56, -0.30, 0.18, gy),
+        deck(hz - 0.02, 0.56, -0.30, 0.18, 0.01),
+        deck(hz + 0.05, 0.53, -0.26, 0.15, 0.01),
+    ]
+    body.hull(sections, paint)
+    # A skid pan under the cab (the crew's boots are down in it).
+    body.hull([(-1.12, [(0.55, -0.42), (0.68, -0.38)]), (-0.95, [(0.66, -0.58), (0.80, -0.38)]), (-0.1, [(0.66, -0.58), (0.80, -0.38)]), (0.25, [(0.50, -0.42), (0.62, -0.38)])], "Dark")
+
+    # -- lift fans
+    def corner(s, z):
+        x, y0, y1 = s * fan_x, -hy, -0.15
+        body.cylinder((x, y0, z), (x, y1, z), 0.31, "Dark", sides=10, radius_b=0.35)
+        body.cylinder((x, y0 + 0.065, z), (x, y0 + 0.10, z), 0.35, "TeamGlow", sides=10)
+        body.cylinder((x, y0 + 0.15, z), (x, y0 + 0.23, z), 0.37, "Trim", sides=10)
+        body.cylinder((x, y0 - 0.012, z), (x, y0 + 0.02, z), 0.24, "TeamGlow", sides=10)
+        # The mudguard: a folded plate over the fan, with its intake let into the top.
+        guard = [(-0.55, -0.27), (-0.36, -0.06), (-0.2, 0.0), (0.2, 0.0), (0.36, -0.06), (0.55, -0.27)]
+        body.limb([((x, y, z + dz_), 0.33, 0.028) for dz_, y in guard], paint, chamfer=0.2)
+        body.limb([((x + s * 0.325, y - 0.015, z + dz_), 0.03, 0.05) for dz_, y in guard], panel, chamfer=0.2)  # its lip
+        fan(body, (x, 0.035, z), 0.205, sides=10)
+        # An arm to the body, and a damper.
+        body.limb([((s * 0.44, -0.18, z), 0.13, 0.035), ((s * 0.68, -0.25, z), 0.10, 0.035)], "Trim")
+        body.cylinder((s * 0.50, 0.04, z), (s * 0.70, -0.14, z), 0.035, "Hazard", sides=6)
+
+    for s in (-1, 1):
+        for z in (-fan_z, fan_z):
+            corner(s, z)
+
+    # -- the bonnet: a raised centre with vents, lit edges
+    body.hull([(-hz + 0.02, [(0.20, 0.08), (0.25, 0.10), (0.20, 0.145)]), (-1.32, [(0.27, 0.24), (0.32, 0.27), (0.26, 0.355)]), (-1.08, [(0.28, 0.32), (0.34, 0.35), (0.27, 0.43)])], panel)
+    for i in range(4):
+        z = -1.62 + i * 0.12
+        body.box((0, 0.262 + i * 0.048, z), (0.34, 0.025, 0.05), "Dark", xform=rot_x(-6))
+    body.box((0, 0.135, -hz + 0.012), (0.32, 0.055, 0.03), "Dark", chamfer=0.01)  # its scoop
+    for s in (-1, 1):
+        body.strip([(s * (p[3][0] + 0.004), p[3][1] + 0.006, z) for z, p in sections[1:3]], 0.012, 0.014, "TeamGlow")
+        # Armour on the bonnet's and the cab's sides.
+        plate(body, side_face(sections, 1, 2, s), (0.08, 0.92), (0.12, 0.88), panel, 0.018)
+        plate(body, side_face(sections, 4, 2, s), (0.12, 1.0), (0.08, 0.84), panel, 0.022)
+        plate(body, side_face(sections, 5, 2, s), (0.02, 0.98), (0.08, 0.84), panel, 0.022)
+        plate(body, side_face(sections, 5, 1, s), (0.05, 0.95), (0.15, 0.85), "Trim", 0.018)
+        plate(body, side_face(sections, 4, 1, s), (0.15, 0.95), (0.15, 0.85), "Trim", 0.018)
+        body.box((s * 0.972, -0.02, -0.30), (0.02, 0.035, 0.14), "Dark", chamfer=0.006)  # door handle
+        body.box((s * 0.972, 0.045, 0.02), (0.018, 0.05, 0.12), "Hazard")
+        # A tube step along each side, between the fans.
+        body.limb([((s * 0.84, -0.30, -0.98), 0.028, 0.028), ((s * 1.06, -0.36, -0.82), 0.028, 0.028), ((s * 1.06, -0.36, 0.72), 0.028, 0.028), ((s * 0.84, -0.30, 0.92), 0.028, 0.028)], "Dark")
+        for z in (-0.4, 0.3):
+            body.limb([((s * 0.86, -0.31, z), 0.022, 0.022), ((s * 1.05, -0.36, z), 0.022, 0.022)], "Dark")
+
+    # -- the front: a sunk grille between lamps, under a bull bar and a winch
+    z = -hz - 0.10
+    body.box((0, -0.12, z - 0.005), (0.44, 0.13, 0.03), "Dark", chamfer=0.02)
+    for i in range(5):
+        body.box((-0.16 + i * 0.08, -0.12, z - 0.02), (0.022, 0.12, 0.02), "Trim")
+    for s in (-1, 1):
+        body.box((s * 0.315, -0.09, z + 0.005), (0.15, 0.11, 0.06), "Dark", chamfer=0.02)
+        body.box((s * 0.315, -0.075, z - 0.028), (0.115, 0.04, 0.012), "Light")
+        body.limb([((s * 0.40, -0.28, z + 0.08), 0.03, 0.03), ((s * 0.36, -0.27, z - 0.13), 0.03, 0.03), ((s * 0.30, 0.03, z - 0.10), 0.026, 0.026), ((s * 0.27, 0.10, z + 0.12), 0.022, 0.022)], "Trim", up=(1, 0, 0))
+    body.limb([((-0.60, -0.25, z + 0.06), 0.035, 0.05), ((-0.36, -0.27, z - 0.13), 0.035, 0.05), ((0.36, -0.27, z - 0.13), 0.035, 0.05), ((0.60, -0.25, z + 0.06), 0.035, 0.05)], "Trim")
+    body.limb([((-0.30, 0.03, z - 0.10), 0.022, 0.022), ((0.30, 0.03, z - 0.10), 0.022, 0.022)], "Trim")
+    body.cylinder((-0.13, -0.225, z - 0.05), (0.13, -0.225, z - 0.05), 0.05, "Dark", sides=8)
+
+    # -- the cab: dash, wheel (the "drive" pose in soldier.py has its hands on it), seats, screen
+    body.box((0, 0.36, -0.96), (1.62, 0.18, 0.13), "Dark", chamfer=0.03)
+    body.box((dx, 0.405, -0.888), (0.30, 0.09, 0.015), "Glow", xform=rot_x(-12))
+    body.box((-dx, 0.37, -0.89), (0.44, 0.10, 0.02), "Trim", chamfer=0.01)
     wheel = (dx, dy + 1.06, dz - 0.44)
     body.box(wheel, (0.36, 0.045, 0.045), "Rubber")
     body.mirror_x(lambda s: body.limb([((dx + s * 0.17, wheel[1] - 0.05, wheel[2] + 0.02), 0.022, 0.022), ((dx + s * 0.17, wheel[1] + 0.07, wheel[2] - 0.02), 0.022, 0.022)], "Rubber", up=(0, 0, 1)))
-    body.cylinder(wheel, (dx, 0.36, -0.9), 0.025, "Dark", sides=6)
-    body.mirror_x(lambda s: body.box((s * 0.3, -0.2, -hz - 0.11), (0.22, 0.04, 0.03), "Light"))
-    # Seats: the driver's (left) and a passenger's.
+    body.cylinder(wheel, (dx, 0.38, -0.95), 0.025, "Dark", sides=6)
     for x in (dx, -dx):
-        body.box((x, deck - 0.02, dz + 0.1), (0.5, 0.12, 0.5), "Fabric", chamfer=0.03)
-        body.box((x, deck + 0.32, dz + 0.4), (0.5, 0.6, 0.12), "Fabric", chamfer=0.04, xform=rot_x(-12))
-    for x in (dx, -dx):  # bolsters, headrest, harness
-        body.mirror_x(lambda s: body.box((x + s * 0.22, deck + 0.3, dz + 0.36), (0.08, 0.46, 0.16), "Rubber", chamfer=0.03, xform=rot_x(-12)))
-        body.box((x, deck + 0.68, dz + 0.5), (0.28, 0.16, 0.1), "Rubber", chamfer=0.03, xform=rot_x(-12))
-        body.mirror_x(lambda s: body.box((x + s * 0.09, deck + 0.36, dz + 0.335), (0.04, 0.5, 0.01), "Hazard", xform=rot_x(-12)))
-    # The roll cage behind the seats: two raked tubes a side, braced, under a flat bar lit along
-    # its back.
+        body.box((x, 0.0, dz + 0.10), (0.44, 0.44, 0.42), "Dark", chamfer=0.03)
+        body.box((x, 0.25, dz + 0.06), (0.50, 0.12, 0.54), "Fabric", chamfer=0.03)
+        body.box((x, 0.56, dz + 0.42), (0.48, 0.62, 0.11), "Fabric", chamfer=0.04, xform=rot_x(-10))
+        body.mirror_x(lambda s: body.box((x + s * 0.22, 0.54, dz + 0.37), (0.075, 0.5, 0.15), "Rubber", chamfer=0.03, xform=rot_x(-10)))
+        body.box((x, 0.90, dz + 0.49), (0.27, 0.15, 0.09), "Rubber", chamfer=0.03, xform=rot_x(-10))
+        # The hoop behind it, braced back to the bed's sides, with a crash pad on top.
+        s = 1 if x > 0 else -1
+        a, b = x - 0.27, x + 0.27
+        hoop = [(a, 0.38, 0.40), (a + 0.02, 0.86, 0.32), (a + 0.09, 1.02, 0.30), (b - 0.09, 1.02, 0.30), (b - 0.02, 0.86, 0.32), (b, 0.38, 0.40)]
+        body.limb([(p, 0.033, 0.033) for p in hoop], "Trim", up=(0, 0.2, 1))
+        body.box((x, 1.025, 0.30), (0.30, 0.085, 0.085), "Rubber", chamfer=0.02)
+        body.limb([((x + s * 0.23, 0.88, 0.33), 0.026, 0.026), ((s * 0.80, 0.30, 0.94), 0.026, 0.026)], "Trim")
+    body.box((0, 0.02, dz + 0.02), (0.2, 0.36, 0.9), "Trim", chamfer=0.03)  # console between the seats
+    body.box((0, 0.21, dz - 0.18), (0.12, 0.03, 0.2), "Dark", chamfer=0.01)
+    # The screen: two raked panes and side wings in a frame, with a lamp at each end.
+    z = -1.02
+    foot_ = [V(-0.86, 0.36, z + 0.24), V(-0.70, 0.45, z), V(0.0, 0.47, z - 0.04), V(0.70, 0.45, z), V(0.86, 0.36, z + 0.24)]
+    head = [V(-0.80, 0.64, z + 0.38), V(-0.64, 0.80, z + 0.25), V(0.0, 0.82, z + 0.21), V(0.64, 0.80, z + 0.25), V(0.80, 0.64, z + 0.38)]
+    for k in range(4):
+        a, b, c, d = foot_[k], foot_[k + 1], head[k + 1], head[k]
+        back = (b - a).cross(d - a).normalized() * 0.012
+        body.ring_strip([[a, b, c, d], [p + back for p in (a, b, c, d)]], "Glass")
+    body.limb([(p, 0.024, 0.024) for p in foot_], "Dark")
+    body.limb([(p, 0.02, 0.02) for p in head], "Dark")
+    for a, b in zip(foot_, head):
+        body.limb([(a, 0.018, 0.018), (b, 0.018, 0.018)], "Dark", up=(0, 0, 1))
     for s in (-1, 1):
-        foot, head = (s * 0.74, deck - 0.02, step - 0.08), (s * 0.62, 1.27, 0.16)
-        body.limb([(foot, 0.038, 0.038), (head, 0.034, 0.034)], "Dark", up=(0, 0, 1))
-        front = (s * 0.76, deck - 0.02, -0.62)
-        body.limb([(front, 0.032, 0.032), ((s * 0.71, 0.86, -0.25), 0.03, 0.03), ((s * 0.62, 1.265, 0.08), 0.03, 0.03)], "Dark", up=(1, 0, 0))
-        body.limb([((s * 0.725, 0.74, -0.35), 0.022, 0.022), ((s * 0.69, 0.72, step - 0.04), 0.022, 0.022)], "Dark")
-        for at in (foot, front):
-            body.box((at[0], deck + 0.015, at[2]), (0.13, 0.05, 0.14), "Trim", chamfer=0.015)
-        body.box((s * 0.6, 1.33, 0.1), (0.13, 0.08, 0.1), "Dark", chamfer=0.02)  # roof lamps
-        body.box((s * 0.6, 1.33, 0.046), (0.095, 0.05, 0.008), "Light")
-        # Hull armour, a vent on the cowl, and kit strapped to the side rails.
-        plates(body, side_face(sections, 1, 1, s), 1, (0.2, 0.82), "PanelSlate")
-        plates(body, side_face(sections, 2, 1, s), 2, (0.2, 0.82), "PanelSlate")
-        body.box((s * 0.68, gy + 0.13, gz + 0.35), (0.14, 0.24, 0.32), "Olive" if s < 0 else "Canvas", chamfer=0.03)
-        body.box((s * 0.68, gy + 0.13, gz + 0.35), (0.15, 0.05, 0.33), "Strap", chamfer=0.03)
-        body.box((s * 0.36, -0.22, hz + 0.06), (0.26, 0.13, 0.05), "Dark", chamfer=0.02)
-    plate(body, deck_face(sections, 1), (0.1, 0.42), (0.2, 0.8), "PanelSlate")
-    body.limb([((-0.5, -0.2, -hz - 0.02), 0.03, 0.03), ((-0.36, -0.2, -hz - 0.17), 0.03, 0.03), ((0.36, -0.2, -hz - 0.17), 0.03, 0.03), ((0.5, -0.2, -hz - 0.02), 0.03, 0.03)], "Dark")  # bumper
-    body.box((0, 0.47, -0.87), (1.24, 0.05, 0.08), "Dark", chamfer=0.015)  # screen frame
-    body.box((0, 1.28, 0.13), (1.36, 0.05, 0.24), "Dark", chamfer=0.02)
-    body.box((0, 1.28, 0.29), (1.2, 0.03, 0.02), "TeamGlow")
-    # The gunner's deck: low side rails to brace against, and a light bar across the tail.
-    body.mirror_x(lambda s: body.hull([(step + 0.1, [(0.03, gy), (0.03, gy + 0.3)]), (hz - 0.1, [(0.03, gy), (0.03, gy + 0.1)])], "Dark", cx=s * 0.78))
-    body.box((0, gy + 0.005, gz + 0.1), (1.2, 0.01, 0.9), "Trim")
-    for i in range(6):  # tread strips
-        body.box((0, gy + 0.014, gz - 0.25 + i * 0.14), (1.0, 0.014, 0.035), "Dark")
-    body.box((0, -0.2, hz + 0.06), (1.1, 0.07, 0.03), "TeamGlow")
+        body.cylinder((s * 0.76, 0.50, z - 0.09), (s * 0.76, 0.50, z + 0.02), 0.06, "Dark", sides=8, radius_b=0.045)
+        body.cylinder((s * 0.76, 0.50, z - 0.10), (s * 0.76, 0.50, z - 0.088), 0.048, "Light", sides=8)
+        # Side intakes behind the doors.
+        body.loft([(0.42, s * 0.955, 0.12, 0.085, 0.17, 0.04), (0.55, s * 0.95, 0.12, 0.10, 0.175, 0.04), (1.00, s * 0.90, 0.06, 0.04, 0.12, 0.02)], panel)
+        body.box((s * 0.955, 0.12, 0.415), (0.12, 0.27, 0.02), "Dark", chamfer=0.03)
+        for i in range(3):
+            body.box((s * 0.955, 0.04 + i * 0.08, 0.402), (0.12, 0.018, 0.02), "Trim")
+
+    # -- the bed: treads, a turntable for the gun, rails, stowage
+    body.box((0, gy + 0.006, 1.22), (0.9, 0.012, 1.26), "Trim")
+    for i in range(6):
+        body.box((0, gy + 0.016, 1.0 + i * 0.15), (0.8, 0.014, 0.03), "Dark")
+    for s in (-1, 1):
+        body.limb([((s * 0.52, 0.18, 1.18), 0.022, 0.022), ((s * 0.55, 0.38, 1.26), 0.022, 0.022), ((s * 0.55, 0.38, hz - 0.18), 0.022, 0.022), ((s * 0.52, 0.16, hz - 0.06), 0.022, 0.022)], "Dark", up=(1, 0, 0))
+        body.limb([((s * 0.525, 0.18, 1.52), 0.016, 0.016), ((s * 0.55, 0.38, 1.52), 0.016, 0.016)], "Dark", up=(1, 0, 0))
+    body.box((-0.68, 0.03, 0.72), (0.26, 0.26, 0.34), "Olive", chamfer=0.03)
+    body.box((-0.68, 0.03, 0.72), (0.27, 0.05, 0.35), "Strap", chamfer=0.03)
+    body.box((0.68, 0.05, 0.62), (0.20, 0.30, 0.13), "Hazard", chamfer=0.03)  # a can
+    body.box((0.68, 0.05, 0.80), (0.20, 0.30, 0.13), "Olive", chamfer=0.03)
+    body.cylinder((0.68, 0.19, 0.62), (0.68, 0.23, 0.62), 0.03, "Dark", sides=6)
+
+    # -- the tail: a gate with a light bar, two thrusters, a canvas roll and a whip aerial
+    z = hz + 0.05
+    body.box((0, 0.02, z + 0.012), (0.62, 0.20, 0.03), panel, chamfer=0.02)
+    body.box((0, 0.10, z + 0.032), (0.50, 0.025, 0.012), "TeamGlow")
+    body.box((0, -0.01, z + 0.03), (0.22, 0.05, 0.014), "Dark")
+    body.cylinder((-0.40, 0.235, hz - 0.02), (0.40, 0.235, hz - 0.02), 0.075, "Canvas", sides=8)
+    for s in (-1, 1):
+        body.cylinder((s * 0.24, 0.235, hz - 0.02), (s * 0.29, 0.235, hz - 0.02), 0.082, "Strap", sides=8)
+        body.tube((s * 0.33, -0.21, z - 0.12), (s * 0.33, -0.21, z + 0.16), 0.115, 0.08, "Dark", sides=10, outer_b=0.13, inner_b=0.105)
+        body.tube((s * 0.33, -0.21, z + 0.02), (s * 0.33, -0.21, z + 0.07), 0.137, 0.11, "Trim", sides=10)
+        body.cylinder((s * 0.33, -0.21, z + 0.05), (s * 0.33, -0.21, z + 0.07), 0.10, "TeamGlow", sides=10)
+        body.box((s * 0.47, 0.06, z + 0.012), (0.06, 0.12, 0.03), "Light", chamfer=0.01)
+    body.cylinder((-0.52, 0.16, hz - 0.12), (-0.52, 0.24, hz - 0.12), 0.03, "Dark", sides=6)
+    body.limb([((-0.52, 0.22, hz - 0.12), 0.009, 0.009), ((-0.53, 0.85, hz - 0.08), 0.007, 0.007), ((-0.55, 1.35, hz + 0.04), 0.004, 0.004)], "Dark", up=(1, 0, 0))
     obj = body.to_object()
 
     # The deck gun, on a post in front of whoever stands at it: "Turret" turns, "Barrel" tilts.
-    pivot = spec["mount"]["pivot"]
-    px, py, pz = pivot
     length = spec["mount"]["barrel"]
     turret = Part("Turret")
-    turret.cylinder((px, gy, pz), (px, py - 0.12, pz), 0.045, "Dark", sides=8)
-    turret.cylinder((px, gy, pz), (px, gy + 0.05, pz), 0.2, "Trim", sides=12)
-    turret.cylinder((px, gy + 0.05, pz), (px, gy + 0.34, pz), 0.085, "Trim", sides=8, radius_b=0.055)
-    turret.cylinder((px, py - 0.34, pz), (px, py - 0.22, pz), 0.062, "Trim", sides=8)
-    turret.mirror_x(lambda s: turret.box((px + s * 0.095, py - 0.03, pz), (0.025, 0.14, 0.12), "Dark", chamfer=0.005))  # yoke
-    turret.box((px, py - 0.1, pz), (0.2, 0.08, 0.16), "Trim", chamfer=0.02)
+    turret.cylinder((px, gy, pz), (px, gy + 0.05, pz), 0.21, "Trim", sides=12)
+    turret.cylinder((px, gy + 0.05, pz), (px, gy + 0.09, pz), 0.17, "Dark", sides=12)
+    turret.cylinder((px, gy + 0.08, pz), (px, gy + 0.55, pz), 0.095, "Trim", sides=8, radius_b=0.06)
+    turret.cylinder((px, gy + 0.5, pz), (px, py - 0.12, pz), 0.045, "Dark", sides=8)
+    for i in range(3):  # braces round the foot
+        a = 2 * math.pi * i / 3 + math.pi / 2
+        turret.limb([((px + 0.17 * math.cos(a), gy + 0.08, pz + 0.17 * math.sin(a)), 0.018, 0.018), ((px + 0.06 * math.cos(a), gy + 0.38, pz + 0.06 * math.sin(a)), 0.018, 0.018)], "Dark", up=(math.cos(a), 0, math.sin(a)))
+    turret.cylinder((px, py - 0.30, pz), (px, py - 0.18, pz), 0.07, "Trim", sides=8)
+    turret.mirror_x(lambda s: turret.limb([((px, py - 0.17, pz), 0.03, 0.05), ((px + s * 0.12, py - 0.13, pz), 0.03, 0.05), ((px + s * 0.125, py + 0.03, pz), 0.02, 0.045)], "Dark", up=(0, 0, 1)))  # yoke
     t_obj = turret.to_object(origin=pivot, parent=obj)
     barrel = Part("Barrel")
-    barrel.box((px, py, pz - 0.05), (0.13, 0.15, 0.5), "Dark", chamfer=0.03)
-    barrel.cylinder((px, py + 0.01, pz - 0.3), (px, py + 0.01, pz - length), 0.03, "Dark", sides=6)
-    barrel.box((px, py + 0.01, pz - length + 0.06), (0.08, 0.08, 0.12), "Trim", chamfer=0.02)
-    barrel.tube((px, py + 0.01, pz - 0.3), (px, py + 0.01, pz - length * 0.72), 0.052, 0.036, "Dark", sides=8)  # sleeve
+    barrel.loft([(pz - 0.30, px, py, 0.055, 0.065, 0.02), (pz - 0.20, px, py, 0.075, 0.085, 0.025), (pz + 0.14, px, py, 0.075, 0.085, 0.025), (pz + 0.22, px, py - 0.01, 0.05, 0.06, 0.02)], "Dark")
+    barrel.box((px, py + 0.088, pz - 0.04), (0.10, 0.03, 0.30), "Trim", chamfer=0.01)
+    barrel.box((px, py + 0.106, pz - 0.04), (0.035, 0.014, 0.24), "TeamGlow")
+    # A finned jacket, the barrel, and a slotted brake.
+    barrel.tube((px, py, pz - 0.28), (px, py, pz - length * 0.70), 0.052, 0.036, "Trim", sides=8)
     for i in range(3):
-        barrel.cylinder((px, py + 0.01, pz - 0.36 - i * 0.09), (px, py + 0.01, pz - 0.375 - i * 0.09), 0.06, "Trim", sides=8)
-    # A low gun shield either side of the barrel.
-    barrel.mirror_x(lambda s: barrel.limb([((px + s * 0.07, py - 0.04, pz - 0.27), 0.012, 0.1), ((px + s * 0.3, py - 0.05, pz - 0.17), 0.012, 0.08)], "PanelSlate"))
-    barrel.box((px - 0.14, py - 0.05, pz - 0.05), (0.14, 0.16, 0.22), "Trim", chamfer=0.02)  # ammo
-    barrel.box((px, py + 0.085, pz - 0.05), (0.05, 0.02, 0.3), "TeamGlow")
-    barrel.mirror_x(lambda s: barrel.cylinder((px + s * 0.09, py - 0.02, pz + 0.2), (px + s * 0.09, py - 0.02, pz + 0.36), 0.02, "Rubber", sides=6))
+        z = pz - 0.33 - i * 0.11
+        barrel.cylinder((px, py, z), (px, py, z - 0.02), 0.066, "Dark", sides=8)
+    barrel.cylinder((px, py, pz - 0.3), (px, py, pz - length + 0.02), 0.028, "Dark", sides=8)
+    barrel.tube((px, py, pz - length + 0.12), (px, py, pz - length), 0.048, 0.026, "Dark", sides=8)
+    barrel.box((px, py, pz - length + 0.07), (0.115, 0.03, 0.04), "Dark", chamfer=0.008)
+    # A shield of two swept plates either side, low enough to see over.
+    def shield(s):
+        lo, hi = -0.15, 0.10
+        inner, bend, outer = 0.085, 0.25, 0.40
+        pts = lambda t: [V(px + s * inner, py + lo, pz - 0.24 - t), V(px + s * bend, py + lo, pz - 0.20 - t), V(px + s * outer, py + lo + 0.05, pz - 0.08 - t), V(px + s * outer, py + hi - 0.05, pz - 0.08 - t), V(px + s * bend, py + hi, pz - 0.20 - t), V(px + s * inner, py + hi, pz - 0.24 - t)]
+        a, b = pts(0.0), pts(0.022)
+        for quad in ((0, 1, 4, 5), (1, 2, 3, 4)):
+            barrel.ring_strip([[a[i] for i in quad], [b[i] for i in quad]], panel)
+        barrel.box((px + s * 0.21, py - 0.02, pz - 0.235), (0.09, 0.04, 0.012), "Hazard")
+        # Spade grips.
+        barrel.limb([((px + s * 0.05, py - 0.02, pz + 0.18), 0.014, 0.014), ((px + s * 0.10, py - 0.02, pz + 0.30), 0.014, 0.014)], "Dark")
+        barrel.cylinder((px + s * 0.10, py - 0.08, pz + 0.30), (px + s * 0.10, py + 0.05, pz + 0.30), 0.021, "Rubber", sides=6)
+    barrel.mirror_x(shield)
+    barrel.box((px - 0.17, py - 0.06, pz - 0.02), (0.15, 0.20, 0.24), "Olive", chamfer=0.02)  # ammo, and its feed
+    barrel.box((px - 0.17, py + 0.045, pz - 0.02), (0.16, 0.02, 0.25), "Trim", chamfer=0.008)
+    barrel.limb([((px - 0.17, py + 0.05, pz - 0.05), 0.045, 0.012), ((px - 0.11, py + 0.075, pz - 0.05), 0.045, 0.012), ((px - 0.06, py + 0.05, pz - 0.05), 0.045, 0.012)], "Brass", up=(0, 1, 0))
     barrel.to_object(origin=pivot, parent=t_obj)
     return obj
 
