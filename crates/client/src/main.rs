@@ -48,6 +48,7 @@ mod world;
 mod ground;
 mod model_material;
 mod effects;
+mod explosions;
 mod mapsync;
 
 use bevy::prelude::*;
@@ -223,7 +224,7 @@ fn main() {
             world::WorldPlugin,
             water::WaterPlugin,
             (sky::SkyPlugin, block::BlockMaterialPlugin, ground::GroundPlugin, model_material::ModelMaterialPlugin),
-            effects::EffectsPlugin,
+            (effects::EffectsPlugin, explosions::ExplosionsPlugin),
             warmup::WarmupPlugin,
             player::PlayerViewPlugin,
             combat::CombatPlugin,

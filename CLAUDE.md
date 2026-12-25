@@ -97,6 +97,12 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   `effects::facet`, since the mesh's flat triangles differ from `terrain::height`), dust from
   hover vehicles and low aircraft, scorch marks, and short-lived point lights (`effects::flash`)
   for explosions, heavy guns and your muzzle. Decals need `Msaa::Off` and the depth prepass.
+- **Explosions' look** (`explosions.rs` + `puff.wesl`, cosmetic): a burst of small lumps (core,
+  fire, smoke, sparks, and dirt or spray depending on the `Surface`), sized by the radius.
+  One material for all; each piece's heat, how far it's broken up, seed and stuff are packed in
+  its `MeshTag`, so they batch. They fade by dropping pixels (no blending, no prepass). `burst`
+  decides the pieces; `MAX_PUFFS` caps them. To judge a change, `explode` a row of them a quarter
+  of a second apart with the dev API and take one screenshot: it shows every stage.
 - **Graphics setting** (`settings::Graphics`, the menu's Graphics button, `--graphics
   low|medium|high`): `world::apply_graphics` sets the sun's shadow cascades (4 / 2 / none), bloom
   and SMAA (medium and high; never MSAA, which the decals can't have) at startup and when it

@@ -1,4 +1,4 @@
-//! Client-side vehicles: the buggy's model, which timeline each vehicle is on, and explosions.
+//! Client-side vehicles: their models, and which timeline each vehicle is on.
 //!
 //! Vehicles arrive interpolated (smooth, slightly in the past). The one you're *driving* is
 //! switched to the predicted timeline, so it reacts to your input immediately, and back again when
@@ -12,7 +12,6 @@ use bevy::prelude::*;
 use lightyear::frame_interpolation::FrameInterpolate;
 use lightyear::prediction::switch::TimelineSwitch;
 use lightyear::prelude::*;
-use shared::protocol::Exploded;
 use shared::vehicle::*;
 
 /// Vehicle physics bodies and which timeline each vehicle is on. Runs headless too.
@@ -24,13 +23,12 @@ impl Plugin for VehiclesPlugin {
     }
 }
 
-/// Vehicle models and explosions. Windowed clients only.
+/// Vehicle models. Windowed clients only.
 pub struct VehicleViewPlugin;
 
 impl Plugin for VehicleViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, init_assets)
-            .add_systems(Update, (spawn_explosions, fade_explosions, aim_turrets, tint_vehicles))
+        app.add_systems(Update, (aim_turrets, tint_vehicles))
             .add_observer(add_vehicle_model)
             .add_observer(find_gun_parts);
     }
@@ -53,63 +51,6 @@ fn add_vehicle_physics(trigger: On<Add<Vehicle>>, kinds: Query<&Vehicle>, mut co
 /// The timeline we last asked for, so we only request a switch once per change.
 #[derive(Component)]
 struct WantPredicted(bool);
-
-#[derive(Resource)]
-struct VehicleAssets {
-    explosion: Handle<Mesh>,
-    fire: Handle<StandardMaterial>,
-    core: Handle<StandardMaterial>,
-    smoke: Handle<StandardMaterial>,
-}
-
-/// One part of an explosion effect: a glowing fireball (with a white-hot core), then a dark puff of
-/// smoke that rises and lingers after it.
-#[derive(Component)]
-struct Explosion {
-    age: f32,
-    radius: f32,
-    part: Part,
-}
-
-#[derive(Clone, Copy)]
-enum Part {
-    Fire,
-    Core,
-    Smoke,
-}
-
-impl Part {
-    fn secs(self) -> f32 {
-        match self {
-            Part::Fire => 0.7,
-            Part::Core => 0.35,
-            Part::Smoke => 1.4,
-        }
-    }
-}
-
-fn init_assets(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    commands.insert_resource(VehicleAssets {
-        // Low-poly on purpose: the facets suit the look.
-        explosion: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
-        // Not `unlit`: an unlit material ignores `emissive`, and the emissive is what blooms.
-        fire: materials.add(StandardMaterial {
-            base_color: Color::srgb(1.0, 0.5, 0.15),
-            emissive: LinearRgba::rgb(18.0, 4.5, 0.5),
-            ..default()
-        }),
-        core: materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            emissive: LinearRgba::rgb(60.0, 50.0, 30.0),
-            ..default()
-        }),
-        smoke: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.32, 0.31, 0.30),
-            perceptual_roughness: 1.0,
-            ..default()
-        }),
-    });
-}
 
 /// Give a vehicle its model (see `models.rs`).
 fn add_vehicle_model(
@@ -255,82 +196,5 @@ fn body_policy(
         if *body != wanted {
             commands.entity(entity).insert(wanted);
         }
-    }
-}
-
-fn spawn_explosions(
-    mut receivers: Query<&mut MessageReceiver<Exploded>, With<Client>>,
-    assets: Res<VehicleAssets>,
-    mut sfx: MessageWriter<crate::sound::PlaySfx>,
-    camera: Query<&GlobalTransform, With<crate::player::FpsCamera>>,
-    mut shake: Option<ResMut<crate::player::Shake>>,
-    effects: Option<Res<crate::effects::EffectAssets>>,
-    scorches: crate::effects::ScorchQuery,
-    flashes: crate::effects::FlashQuery,
-    mut commands: Commands,
-) {
-    let (mut scorch_count, mut flash_count) = (scorches.iter().count(), flashes.iter().count());
-    for mut r in &mut receivers {
-        for e in r.receive() {
-            // A flash of light, and a scorch mark if it was on the ground.
-            crate::effects::flash(
-                &mut commands,
-                e.at + Vec3::Y * 0.5,
-                Color::srgb(1.0, 0.62, 0.3),
-                e.radius * e.radius * 60_000.0,
-                e.radius * 5.0,
-                0.45,
-                flash_count,
-            );
-            flash_count += 1;
-            if let Some(effects) = &effects {
-                crate::effects::scorch(&mut commands, effects, e.at, e.radius, scorch_count);
-                scorch_count += 1;
-            }
-            // Close enough, it rattles the view.
-            if let (Some(shake), Ok(eye)) = (&mut shake, camera.single()) {
-                shake.blast(e.at, e.radius, eye.translation());
-            }
-            // Smaller blasts (grenades, mines) sound a little higher and lighter.
-            sfx.write(
-                crate::sound::PlaySfx::at(crate::sound::Sfx::Explosion, e.at)
-                    .speed((7.0 / e.radius).clamp(0.85, 1.25))
-                    .volume((e.radius / 6.0).clamp(0.7, 1.3)),
-            );
-            for (part, material) in
-                [(Part::Smoke, &assets.smoke), (Part::Fire, &assets.fire), (Part::Core, &assets.core)]
-            {
-                commands.spawn((
-                    Explosion { age: 0.0, radius: e.radius, part },
-                    Mesh3d(assets.explosion.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_translation(e.at).with_scale(Vec3::ZERO),
-                    bevy::light::NotShadowCaster,
-                ));
-            }
-        }
-    }
-}
-
-fn fade_explosions(time: Res<Time>, mut q: Query<(Entity, &mut Explosion, &mut Transform)>, mut commands: Commands) {
-    let dt = time.delta_secs();
-    for (entity, mut e, mut t) in &mut q {
-        e.age += dt;
-        let k = e.age / e.part.secs();
-        if k >= 1.0 {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        let size = match e.part {
-            // A fast fireball that grows to about the blast radius, then collapses.
-            Part::Fire => 0.7 * (k * 6.0).min(1.0) * (1.0 - k * k),
-            Part::Core => 0.4 * (k * 8.0).min(1.0) * (1.0 - k),
-            // Smoke billows out a little later and drifts upwards as it thins.
-            Part::Smoke => {
-                t.translation.y += dt * 2.5;
-                0.55 * (k * 3.0).min(1.0) * (1.0 - k * k * k)
-            }
-        };
-        t.scale = Vec3::splat(e.radius * size);
     }
 }

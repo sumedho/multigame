@@ -25,6 +25,7 @@ impl Plugin for WarmupPlugin {
                     warm::<crate::water::WaterMaterial>,
                     warm::<crate::model_material::ModelMaterial>,
                     warm::<crate::ground::GroundMaterial>,
+                    warm::<crate::explosions::PuffMaterial>,
                     warm_decals,
                 ),
                 clear_specks,
