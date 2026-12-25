@@ -61,7 +61,7 @@ struct MapPing(usize);
 #[derive(Component)]
 struct North;
 
-/// The map, top-down: ground shaded by height and slope, water, and the buildings.
+/// The map, top-down: ground shaded by height and slope, roads, water, and the buildings.
 fn picture() -> Image {
     let g = shared::terrain::grid();
     let half = shared::map::arena_half();
@@ -78,6 +78,15 @@ fn picture() -> Image {
             let shade = 0.75 + 0.45 * normal.dot(Vec3::new(-0.5, 0.8, -0.5).normalize()).max(0.0);
             let [r, gr, b, _] = crate::world::ground_color(h, normal.y, 0.0);
             let mut c = Color::linear_rgb(r * shade, gr * shade, b * shade).to_srgba();
+            // Roads, as painted on the ground (`ground.rs`).
+            let on_road = shared::map::map().features.iter().any(|f| match f {
+                shared::map::Feature::Road { points, width } => shared::terrain::path_distance(points, x, z).0 < width * 0.45,
+                _ => false,
+            });
+            if on_road {
+                let road = crate::look::look().road * shade;
+                c = Srgba::rgb(road.x, road.y, road.z);
+            }
             let depth = g.water_depth(x, z);
             if depth > 0.0 {
                 let water = Srgba::new(0.15, 0.42, 0.6, 1.0).mix(&Srgba::new(0.05, 0.2, 0.38, 1.0), (depth / 2.5).min(1.0));

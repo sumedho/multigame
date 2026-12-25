@@ -9,6 +9,9 @@ pub struct Look {
     pub high_grass: Vec3,
     pub rock: [Vec3; 2],
     pub sand: Vec3,
+    /// Worn earth, and the roads.
+    pub dirt: Vec3,
+    pub road: Vec3,
     /// How much the ground's facets differ from each other.
     pub facets: f32,
     /// What the ground's colour is multiplied by in its lush and dry patches (linear).
@@ -50,9 +53,11 @@ const fn v(x: f32, y: f32, z: f32) -> Vec3 {
 const GOLDEN: Look = Look {
     grass: v(0.34, 0.38, 0.25),
     high_grass: v(0.45, 0.42, 0.29),
-    rock: [v(0.53, 0.45, 0.38), v(0.43, 0.39, 0.37)],
+    rock: [v(0.51, 0.455, 0.40), v(0.41, 0.385, 0.37)],
     sand: v(0.60, 0.55, 0.43),
-    facets: 0.028,
+    dirt: v(0.42, 0.37, 0.295),
+    road: v(0.52, 0.475, 0.395),
+    facets: 0.02,
     lush: v(0.82, 0.98, 0.84),
     dry: v(1.26, 1.03, 0.82),
     zenith: Color::srgb(0.27, 0.48, 0.66),
@@ -77,6 +82,8 @@ const OVERCAST: Look = Look {
     grass: v(0.29, 0.35, 0.26),
     high_grass: v(0.37, 0.39, 0.30),
     rock: [v(0.45, 0.44, 0.43), v(0.36, 0.37, 0.39)],
+    dirt: v(0.36, 0.33, 0.28),
+    road: v(0.43, 0.41, 0.37),
     lush: v(0.84, 0.97, 0.90),
     dry: v(1.28, 1.08, 0.88),
     zenith: Color::srgb(0.42, 0.50, 0.60),

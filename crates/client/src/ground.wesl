@@ -1,14 +1,18 @@
-// The terrain (see ground.rs): the standard PBR material, coloured by the mesh's vertex colours
-// (sand / grass / rock by height and steepness, one colour per facet), with per-pixel detail:
+// The terrain (see ground.rs): the standard PBR material, painted like Battlefield 1942's ground.
+// One soft, coarse picture of the whole map, and a fine repeating grain over it that fades out
+// with distance. From the bottom up:
 //
-// - grass: broad lush and dry patches tens of metres across, and fine speckle that fades out with
-//   distance (no shimmer);
-// - rock: faint streaks running down the slope;
-// - damp, darker and glossier ground along the water;
+// - grass (or the sea bed's sand), coloured by the mesh's vertex colours, with broad lush and dry
+//   patches;
+// - sand, then damp ground, along the water;
+// - bare earth where it's worn: round buildings and flags, and thinly here and there;
+// - roads: pale, packed earth with two wheel ruts and a grassy crown, ragged at the edges;
+// - scree, then rock in layers, by how steep it is;
 // - contact shadow round the feet of the level's blocks (also taken off the ambient light).
 //
-// The damp and contact-shadow amounts come from a map baked at startup. Then the standard lighting,
-// fog and tonemapping.
+// Every edge is broken up with noise, so nothing has a clean outline. Then the standard lighting,
+// fog and tonemapping. All the texture reads are at the top, outside any branch: browsers' WebGPU
+// rejects them in non-uniform control flow.
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -22,6 +26,11 @@ struct GroundSettings {
     // rgb: what the colour's multiplied by in the lush and the dry patches.
     lush: vec4<f32>,
     dry: vec4<f32>,
+    // rgb: linear colours.
+    dirt: vec4<f32>,
+    road: vec4<f32>,
+    sand: vec4<f32>,
+    rock: array<vec4<f32>, 2>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -30,20 +39,14 @@ var<uniform> ground: GroundSettings;
 var ground_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
 var ground_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var grain_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104)
+var grain_sampler: sampler;
 
-fn hash2(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(0.1031, 0.1030));
-    let r = q + dot(q, q.yx + 33.33);
-    return fract((r.x + r.y) * r.x);
-}
-
-// Smooth value noise, 0..1.
-fn noise2(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x),
-               mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
+// Turned, so the grain's repeats don't line up with the map's axes or each other.
+fn turn(p: vec2<f32>, c: f32, s: f32) -> vec2<f32> {
+    return vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
 }
 
 @fragment
@@ -54,31 +57,58 @@ fn fragment(
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let p = in.world_position.xyz;
     let n = normalize(in.world_normal);
+
+    // The paint, and the grain at several sizes: close up, a few steps away, and as blotches
+    // several and tens of metres across. (`cliff`: laid on the slope instead of the ground.)
+    let paint = textureSample(ground_map, ground_sampler, (p.xz - ground.area.xy) * ground.area.z);
+    let near = textureSample(grain_map, grain_sampler, turn(p.xz, 0.8, 0.6) / 4.0);
+    let mid = textureSample(grain_map, grain_sampler, turn(p.xz, 0.6, -0.8) / 14.7);
+    let blotch = textureSample(grain_map, grain_sampler, turn(p.xz, 0.28, 0.96) / 41.0).a - 0.5;
+    let broad = textureSample(grain_map, grain_sampler, turn(p.xz, 0.96, -0.28) / 167.0).a - 0.5;
+    let cliff = textureSample(grain_map, grain_sampler, vec2<f32>(p.x + p.z, p.y * 1.3) / 9.0);
+    let open = paint.r;
+    // Raggedness for the paint's edges, about -1..1.
+    let ragged = blotch * 1.6 + (mid.a - 0.5) * 1.1 + (near.g - 0.5) * 0.5;
+
+    // Grass, in lush and dry patches.
     var color = pbr_input.material.base_color.rgb;
+    let dry = smoothstep(-0.32, 0.32, broad * 1.3 + blotch * 0.6);
+    color *= mix(ground.lush.rgb, ground.dry.rgb, dry);
+    color *= 1.0 + 0.7 * (near.r - 0.5) + 0.5 * (mid.r - 0.5) + 0.35 * blotch;
 
-    let baked = textureSample(ground_map, ground_sampler, (p.xz - ground.area.xy) * ground.area.z);
-    let open = baked.r;
-    let damp = baked.g;
+    // Sand along the water. (The pebbles are only in the close-up grain: at the larger size they
+    // came out as pale blobs.)
+    let earth_grain = 1.0 + 0.55 * (near.g - 0.5) + 0.4 * (mid.a - 0.5) + 0.25 * blotch;
+    let sand = smoothstep(0.35, 0.62, paint.g + ragged * 0.22);
+    color = mix(color, ground.sand.rgb * earth_grain, sand);
 
-    // Grass (flattish ground): broad lush / dry patches, and smaller clumps.
-    let grass = smoothstep(0.66, 0.82, n.y);
-    let broad = noise2(p.xz / 47.0 + 3.1) * 0.65 + noise2(p.xz / 13.0 + 17.3) * 0.35;
-    let dry = smoothstep(0.38, 0.72, broad);
-    let tint = mix(ground.lush.rgb, ground.dry.rgb, dry);
-    color *= mix(vec3<f32>(1.0), tint, grass);
-    color *= 1.0 + grass * 0.3 * (noise2(p.xz / 4.3 + 41.0) - 0.5);
+    // Worn to bare earth, and thin patches out in the open where it's driest.
+    let thin = smoothstep(0.30, 0.62, blotch + broad * 0.7) * 0.55;
+    let worn = max(smoothstep(0.28, 0.72, paint.b + ragged * 0.38 * step(0.004, paint.b)), thin);
+    color = mix(color, ground.dirt.rgb * earth_grain, worn * 0.92);
 
-    // Fine speckle, fading out once it's down to a pixel or two.
-    let fine = p.xz * 1.9;
-    let fade = 1.0 - clamp(length(fwidth(fine)) * 1.4, 0.0, 1.0);
-    color *= 1.0 + fade * (0.24 * (noise2(fine) - 0.5) + 0.14 * (noise2(fine * 3.3 + 7.0) - 0.5));
+    // Roads. `along` is 1 on the centre line and 0 where the paint ends.
+    let along = paint.a;
+    let road = smoothstep(0.14, 0.42, along + ragged * 0.2) * step(0.004, along);
+    let rut = 1.0 - smoothstep(0.05, 0.13, abs(along - 0.76 + (mid.a - 0.5) * 0.05));
+    let crown = smoothstep(0.86, 0.97, along + ragged * 0.1);
+    var track = ground.road.rgb * earth_grain;
+    track *= 1.0 - 0.24 * rut;
+    track = mix(track, color, crown * 0.55);
+    color = mix(color, track, road * 0.95);
 
-    // Rock: streaks running down the slope.
-    let rock = 1.0 - grass;
-    let streak = noise2(vec2<f32>((p.x + p.z) * 0.7, p.y * 0.18));
-    color *= 1.0 + rock * 0.18 * (streak - 0.5);
+    // Scree, then rock, as it gets steeper.
+    let up = n.y + ragged * 0.05;
+    let scree = 1.0 - smoothstep(0.80, 0.90, up);
+    let bare = 1.0 - smoothstep(0.66, 0.78, up);
+    let layer = smoothstep(0.35, 0.65, abs(fract(p.y / 3.4 + blotch * 0.9) - 0.5) * 2.0);
+    let stone = mix(ground.rock[0].rgb, ground.rock[1].rgb, layer);
+    let stone_grain = 1.0 + 0.75 * (cliff.b - 0.5) + 0.4 * (near.b - 0.5);
+    color = mix(color, mix(stone, ground.dirt.rgb, 0.45) * earth_grain, scree * 0.8);
+    color = mix(color, stone * stone_grain, bare);
 
-    // Damp ground along the water: darker, a little glossy.
+    // Damp right by the water: darker, a little glossy.
+    let damp = smoothstep(0.72, 0.95, paint.g);
     color *= mix(1.0, 0.62, damp);
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.5, damp);
 
@@ -87,7 +117,7 @@ fn fragment(
     color *= mix(1.0, open, 0.5);
     pbr_input.diffuse_occlusion *= open;
 
-    pbr_input.material.base_color = vec4<f32>(color, 1.0);
+    pbr_input.material.base_color = vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

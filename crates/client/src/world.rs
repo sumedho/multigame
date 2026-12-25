@@ -420,28 +420,36 @@ pub fn fog() -> DistanceFog {
 
 /// A flat-shaded (every triangle its own vertices) mesh of the terrain grid, coloured by height
 /// and steepness: sandy hollows, grassy slopes, rocky peaks and banks.
+/// The terrain. Its normals are partway between flat facets and smooth slopes: the low-poly shapes
+/// still read, but flat ground isn't a checkerboard. (Rock, roads and worn earth are painted by the
+/// material, `ground.rs`.)
 fn terrain_mesh() -> Mesh {
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::{Indices, PrimitiveTopology};
     let g = shared::terrain::grid();
+    let last = g.n - 1;
     let p = |ix: usize, iz: usize| Vec3::new(g.origin + ix as f32 * g.cell, g.at(ix, iz), g.origin + iz as f32 * g.cell);
-    let cells = g.n - 1;
-    let mut positions = Vec::with_capacity(cells * cells * 6);
-    let mut normals = Vec::with_capacity(cells * cells * 6);
-    let mut colors = Vec::with_capacity(cells * cells * 6);
-    for ix in 0..cells {
-        for iz in 0..cells {
-            let (a, b, c, d) = (p(ix, iz), p(ix + 1, iz), p(ix, iz + 1), p(ix + 1, iz + 1));
+    let smooth = |ix: usize, iz: usize| {
+        let (x0, x1, z0, z1) = (p(ix.saturating_sub(1), iz), p((ix + 1).min(last), iz), p(ix, iz.saturating_sub(1)), p(ix, (iz + 1).min(last)));
+        (z1 - z0).cross(x1 - x0).normalize()
+    };
+    let mut positions = Vec::with_capacity(last * last * 6);
+    let mut normals = Vec::with_capacity(last * last * 6);
+    let mut colors = Vec::with_capacity(last * last * 6);
+    for ix in 0..last {
+        for iz in 0..last {
+            let (a, b, c, d) = ((ix, iz), (ix + 1, iz), (ix, iz + 1), (ix + 1, iz + 1));
             for tri in [[a, c, b], [b, c, d]] {
-                let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize();
-                let centre = (tri[0] + tri[1] + tri[2]) / 3.0;
+                let [q0, q1, q2] = tri.map(|(x, z)| p(x, z));
+                let flat = (q1 - q0).cross(q2 - q0).normalize();
+                let centre = (q0 + q1 + q2) / 3.0;
                 // A little per-triangle variation, so the low-poly facets read.
                 let jitter = (((centre.x * 12.9898 + centre.z * 78.233).sin() * 43758.547).fract() - 0.5) * look().facets;
-                let color = ground_color(centre.y, n.y, jitter);
-                for v in tri {
+                for (x, z) in tri {
+                    let v = p(x, z);
                     positions.push(v.to_array());
-                    normals.push(n.to_array());
-                    colors.push(color);
+                    normals.push(smooth(x, z).lerp(flat, 0.35).normalize().to_array());
+                    colors.push(ground_color(v.y, 1.0, jitter));
                 }
             }
         }
@@ -454,6 +462,7 @@ fn terrain_mesh() -> Mesh {
         .with_inserted_indices(Indices::U32((0..count).collect()))
 }
 
+/// The ground's colour from its height and slope alone (`up`: its normal's y), linear.
 pub fn ground_color(height: f32, up: f32, jitter: f32) -> [f32; 4] {
     let &crate::look::Look { sand, grass, high_grass, rock, .. } = look();
     // Rock in layers: warm and cool strata a few metres thick, the way low-poly cliffs are drawn.

@@ -89,8 +89,11 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   an environment map made in code (`sky_light`: sky blue above, ground below) as its ambient
   light, so shaded sides keep their colour (the `GlobalAmbientLight` is only a little fill), plus
   a colour grade and a light vignette. The terrain's material (`ground.rs` +
-  `ground.wesl`) adds lush / dry patches and speckle on grass, streaks on rock, damp banks, and a
-  contact shadow round blocks' feet, from a map baked at startup (not updated as blocks fall).
+  `ground.wesl`) is painted like Battlefield 1942's: a soft picture of the whole map baked at
+  startup (contact shadow, nearness to water, worn earth round buildings / flags / vehicle spots,
+  roads; not updated as blocks fall) with a fine repeating grain texture over it, made in code
+  with mipmaps. Roads come from the map's `road` features, so the paint follows the map file.
+  The terrain mesh's normals are part flat, part smooth (`world::terrain_mesh`).
   Models (vehicles, guns, soldiers) get `model_material.rs` + `model.wesl` (panel seams in the
   mesh's own space, mottling, a rim of sky light), swapped in for the glTF's materials in
   `models::on_model_ready` (glowing and see-through parts keep theirs; team paint is one too).
