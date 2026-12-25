@@ -35,6 +35,7 @@ fn main() {
         .collect();
     let out = serde_json::json!({
         "vehicles": vehicles,
+        "pad_radius": shared::supply::PAD_RADIUS,
         "player": {"half": v(PLAYER_HALF_EXTENTS), "eye": EYE_HEIGHT},
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());

@@ -131,7 +131,7 @@ fn add_vehicle_model(
 }
 
 /// The colour of an empty vehicle's light lines: a dim standby grey.
-pub const UNCREWED: Color = Color::srgb(0.22, 0.25, 0.27);
+pub const UNCREWED: Color = crate::models::UNLIT;
 
 /// A vehicle's light lines take the colour of the team crewing it, so you can tell whose it is
 /// from a distance; they dim when it's empty.

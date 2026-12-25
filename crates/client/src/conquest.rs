@@ -1,5 +1,6 @@
 //! Client side of conquest: choosing where to respawn, switching team, and drawing control points.
 
+use crate::models::{Models, Prop, TeamTint, UNLIT};
 use crate::player::LocalPlayer;
 use bevy::prelude::*;
 use lightyear::connection::client::Connected;
@@ -108,8 +109,6 @@ impl Plugin for ConquestViewPlugin {
 
 #[derive(Resource)]
 struct FlagAssets {
-    neutral: Handle<StandardMaterial>,
-    team: [Handle<StandardMaterial>; 2],
     team_glow: [Handle<StandardMaterial>; 2],
     neutral_glow: Handle<StandardMaterial>,
     marker_mesh: Handle<Mesh>,
@@ -118,6 +117,8 @@ struct FlagAssets {
 #[derive(Component)]
 struct Banner;
 #[derive(Component)]
+struct Mast;
+#[derive(Component)]
 struct ZoneRing;
 /// A glowing ball on top of the pole in the owner's colour, visible from across the map.
 #[derive(Component)]
@@ -125,61 +126,45 @@ struct Beacon;
 #[derive(Component)]
 struct TeammateMarker;
 
+/// (As in art/props.py.)
 const POLE_HEIGHT: f32 = 7.0;
+/// The banner of a point nobody's ahead on.
+const NEUTRAL: Color = Color::srgb(0.85, 0.85, 0.85);
 
 fn init_assets(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let solid = |m: &mut Assets<StandardMaterial>, c: Color| m.add(StandardMaterial { base_color: c, perceptual_roughness: 0.7, ..default() });
     let glow = |m: &mut Assets<StandardMaterial>, c: Color| {
         let l = LinearRgba::from(c);
         m.add(StandardMaterial { base_color: c, emissive: l * 3.0, unlit: true, ..default() })
     };
-    let neutral = Color::srgb(0.85, 0.85, 0.85);
     commands.insert_resource(FlagAssets {
-        neutral: solid(&mut materials, neutral),
-        team: [solid(&mut materials, Team::Cobalt.color()), solid(&mut materials, Team::Ember.color())],
         team_glow: [glow(&mut materials, Team::Cobalt.color()), glow(&mut materials, Team::Ember.color())],
-        neutral_glow: glow(&mut materials, neutral),
+        neutral_glow: glow(&mut materials, NEUTRAL),
         marker_mesh: meshes.add(Sphere::new(0.12).mesh().ico(0).unwrap()),
     });
 }
 
 /// A control point: a pole with a banner that rises as its team's hold grows, a ring marking the
-/// zone, and a letter-sized block at the base.
+/// zone, and a base that lights up for its owner.
 fn build_flag(
     trigger: On<Add<ControlPoint>>,
     points: Query<&ControlPoint>,
     assets: Res<FlagAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    models: Res<Models>,
     mut commands: Commands,
 ) {
     let Ok(cp) = points.get(trigger.entity) else {
         return;
     };
     let def = cp.def();
-    let pole = materials.add(StandardMaterial { base_color: Color::srgb(0.2, 0.22, 0.25), metallic: 0.5, ..default() });
     // Flags stand on the ground, or on top of something (the tower's roof) if the map says so.
     let base_y = def.flag_height;
     commands
         .entity(trigger.entity)
         .insert((Transform::from_translation(def.pos + Vec3::Y * base_y), Visibility::default()))
         .with_children(|p| {
-            p.spawn((
-                Mesh3d(meshes.add(Cylinder::new(0.12, POLE_HEIGHT))),
-                MeshMaterial3d(pole.clone()),
-                Transform::from_xyz(0.0, POLE_HEIGHT / 2.0, 0.0),
-            ));
-            p.spawn((
-                Mesh3d(meshes.add(Cuboid::new(0.6, 0.3, 0.6))),
-                MeshMaterial3d(pole),
-                Transform::from_xyz(0.0, 0.15, 0.0),
-            ));
-            p.spawn((
-                Banner,
-                Mesh3d(meshes.add(Cuboid::new(2.4, 1.4, 0.06))),
-                MeshMaterial3d(assets.neutral.clone()),
-                Transform::from_xyz(1.25, POLE_HEIGHT - 0.8, 0.0),
-            ));
+            p.spawn((Mast, models.prop(Prop::Flag), TeamTint(UNLIT), Transform::default()));
+            p.spawn((Banner, models.prop(Prop::Banner), TeamTint(NEUTRAL), Transform::from_xyz(0.0, POLE_HEIGHT - 0.8, 0.0)));
             p.spawn((
                 Beacon,
                 Mesh3d(meshes.add(Sphere::new(0.45).mesh().ico(1).unwrap())),
@@ -191,7 +176,7 @@ fn build_flag(
     commands.spawn((
         ZoneRing,
         ChildOf(trigger.entity),
-        Mesh3d(meshes.add(Torus::new(def.radius - 0.12, def.radius))),
+        Mesh3d(meshes.add(Torus::new(def.radius - 0.12, def.radius).mesh().major_resolution(96).minor_resolution(8))),
         MeshMaterial3d(assets.neutral_glow.clone()),
         Transform::from_xyz(0.0, 0.03 - base_y, 0.0),
     ));
@@ -199,8 +184,9 @@ fn build_flag(
 
 fn update_flags(
     points: Query<(&PointState, &Children), Changed<PointState>>,
-    mut banners: Query<(&mut Transform, &mut MeshMaterial3d<StandardMaterial>), (With<Banner>, Without<ZoneRing>)>,
-    mut rings: Query<&mut MeshMaterial3d<StandardMaterial>, (Or<(With<ZoneRing>, With<Beacon>)>, Without<Banner>)>,
+    mut banners: Query<(&mut Transform, &mut TeamTint), With<Banner>>,
+    mut masts: Query<&mut TeamTint, (With<Mast>, Without<Banner>)>,
+    mut rings: Query<&mut MeshMaterial3d<StandardMaterial>, Or<(With<ZoneRing>, With<Beacon>)>>,
     assets: Res<FlagAssets>,
 ) {
     for (state, children) in &points {
@@ -208,9 +194,12 @@ fn update_flags(
         let leader = if state.capture < 0.0 { Some(Team::Cobalt) } else if state.capture > 0.0 { Some(Team::Ember) } else { None };
         let height = 1.2 + (POLE_HEIGHT - 2.0) * state.capture.abs();
         for child in children.iter() {
-            if let Ok((mut t, mut mat)) = banners.get_mut(child) {
+            if let Ok((mut t, mut tint)) = banners.get_mut(child) {
                 t.translation.y = height;
-                mat.0 = leader.map_or(assets.neutral.clone(), |l| assets.team[l.index()].clone());
+                tint.set_if_neq(TeamTint(leader.map_or(NEUTRAL, |l| l.color())));
+            }
+            if let Ok(mut tint) = masts.get_mut(child) {
+                tint.set_if_neq(TeamTint(state.owner.map_or(UNLIT, |o| o.color())));
             }
             if let Ok(mut mat) = rings.get_mut(child) {
                 mat.0 = state.owner.map_or(assets.neutral_glow.clone(), |o| assets.team_glow[o.index()].clone());

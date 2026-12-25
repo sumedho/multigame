@@ -9,9 +9,10 @@ The game relies on a few measurements, so keep them when reshaping a gun:
 - the pistol grip at the origin and something to hold about 0.32 m ahead of it (the soldier's
   hands are placed there: `soldier.HAND_TARGETS`).
 
-Built from a few shared pieces (`_receiver`, `_fire_group`, `_cell`, `_rail`, `_barrel`): a
-two-tone receiver (machined `GunMetal` upper, `Polymer` lower and furniture), a slotted rail, a
-trigger and guard, and an energy cell for a magazine with a glowing window.
+Built from a few shared pieces (`_fire_group`, `_cell`, `_rail`, `_barrel`): painted covers
+over a machined `GunMetal` core, `Polymer` furniture, a slotted rail, a trigger and guard, and an
+energy cell for a magazine with a glowing window. `HANDS` are your own hands on each, for first
+person.
 """
 
 from mathutils import Vector
@@ -23,43 +24,6 @@ METAL, POLY = "GunMetal", "Polymer"
 
 def _gun(name):
     return Part(name, bevel=0.0022, ao=0.035, grid=0.12)
-
-
-def _receiver(p, front, back, height=0.11, width=0.075):
-    """The body, from `front` ahead of the grip to `back` behind it, its flat top at height / 2:
-    a metal upper with a narrowed nose and a sloped tail over a shorter polymer lower, with an
-    ejection port on the right, a charging handle on the left, a seam line and charge pips."""
-    top, w = height / 2, width / 2
-    uh = height * 0.3  # the upper's half height
-    p.loft(
-        [
-            (-front, 0, top - uh, w * 0.84, uh - 0.003, 0.012),
-            (-front + 0.035, 0, top - uh, w, uh, 0.014),
-            (back - 0.06, 0, top - uh, w, uh, 0.014),
-            (back, 0, top - uh - 0.008, w * 0.9, uh - 0.008, 0.012),
-        ],
-        METAL,
-    )
-    lh = height * 0.22
-    low = -height / 2 + lh
-    p.loft(
-        [
-            (-front * 0.82, 0, low + 0.012, w - 0.006, lh - 0.008, 0.008),
-            (-front * 0.82 + 0.04, 0, low, w - 0.004, lh + 0.004, 0.01),
-            (back * 0.8 - 0.03, 0, low, w - 0.004, lh + 0.004, 0.01),
-            (back * 0.8, 0, low + 0.01, w - 0.008, lh - 0.006, 0.008),
-        ],
-        POLY,
-    )
-    p.box((w + 0.0005, top - uh * 0.75, -0.035), (0.003, uh * 0.8, 0.075), "Dark")  # ejection port
-    p.box((-w - 0.006, top - uh * 0.7, 0.03), (0.014, 0.012, 0.022), "Dark")  # charging handle
-    p.box((-w - 0.0005, top - uh * 0.7, -0.03), (0.003, 0.006, 0.1), "Dark")  # ...and its slot
-    seam = top - uh * 2 + 0.004
-    p.mirror_x(lambda s: p.box((s * (w + 0.0005), seam, (back - front) / 2), (0.003, 0.004, (front + back) * 0.8), "Trim"))
-    # Charge pips along both flanks, and a selector mark.
-    for i in range(3):
-        p.mirror_x(lambda s, i=i: p.box((s * (w + 0.001), seam + 0.016, back * 0.5 - i * 0.022), (0.003, 0.008, 0.014), "Glow"))
-    p.box((-w - 0.001, seam + 0.014, back * 0.5 + 0.03), (0.003, 0.01, 0.01), "Hazard")
 
 
 def _fire_group(p, height=0.11):
@@ -193,11 +157,45 @@ def rifle():
     return obj
 
 
-def hands_rifle():
-    """Your own hands and forearms on the rifle, for first person: the right on the grip, the left
-    under the handguard. In the gun's own frame, so they move with it."""
-    p = Part("Hands", bevel=0.003, ao=0.04, grid=0.12)
-    # Left: palm under the handguard, fingers curling up its far side, thumb along the near one.
+def _hands(left, grip=(0, 0, 0)):
+    """Your own hands and forearms on a gun, for first person, in the gun's own frame so they move
+    with it. The right is on the pistol grip (moved by `grip` from its usual place). `left` is
+    ("under", y, half_w, z): cradling a handguard whose underside is at y, at z; or
+    ("fist", y, z): round an upright foregrip centred there."""
+    def new():
+        return Part("Hands", bevel=0.003, ao=0.04, grid=0.12)
+
+    p = new()
+
+    def add(q, scale=(1, 1, 1), shift=(0, 0, 0), about=(0, 0, 0)):
+        q.reshape(about, scale, shift)
+        p.shells += q.shells
+
+    if left[0] == "under":
+        _, y, half_w, z = left
+        shift = (0, y + 0.047, z + 0.375)
+        q = new()
+        _cradle(q)
+        add(q, scale=(half_w / 0.035, 1, 1), shift=shift)
+        wrist = (-0.026 * half_w / 0.035, -0.09 + shift[1], -0.312 + shift[2])
+    else:
+        _, y, z = left
+        q = new()
+        _fist(q, trigger=False)
+        # The right hand's, mirrored, a little tighter, and moved onto the foregrip.
+        add(q, scale=(-0.85, 0.95, 0.85), shift=(0, y + 0.11, z - 0.06), about=(0, -0.11, 0.06))
+        wrist = (-0.02, y + 0.0, z + 0.055)
+    _sleeve(p, wrist, (wrist[0] - 0.174, wrist[1] - 0.18, wrist[2] + 0.252))
+    q = new()
+    _fist(q, trigger=True)
+    _sleeve(q, (0.022, -0.105, 0.12), (0.1, -0.24, 0.38))
+    add(q, shift=grip)
+    return p.to_object()
+
+
+def _cradle(p):
+    """The left hand's palm under the rifle's handguard, fingers curling up its far side, thumb
+    along the near one."""
     p.limb([((-0.022, -0.083, -0.318), 0.03, 0.017), ((-0.008, -0.066, -0.36), 0.036, 0.015), ((-0.004, -0.06, -0.41), 0.034, 0.012)], "Glove")
     p.limb([((-0.02, -0.098, -0.33), 0.024, 0.006), ((-0.006, -0.08, -0.4), 0.026, 0.006)], "Armor")  # back plate
     for i in range(4):
@@ -205,17 +203,20 @@ def hands_rifle():
         p.limb([((0.018, -0.064, z), 0.0098, 0.0095), ((0.043, -0.046, z - 0.002), 0.0098, 0.0095)], "Glove", up=(0.6, -1, 0))
         p.limb([((0.041, -0.05, z - 0.002), 0.0092, 0.0085), ((0.047, -0.02, z - 0.001), 0.009, 0.008), ((0.039, 0.0, z + 0.002), 0.008, 0.007)], "Rubber", up=(1, 0.2, 0))
     p.limb([((-0.036, -0.074, -0.33), 0.0125, 0.012), ((-0.046, -0.04, -0.355), 0.0115, 0.011), ((-0.041, -0.012, -0.385), 0.0095, 0.009)], "Glove", up=(1, 0, 0))
-    _sleeve(p, (-0.026, -0.09, -0.312), (-0.2, -0.27, -0.06))
-    # Right: palm behind the grip, fingers round its front, one along the trigger, thumb across.
+
+
+def _fist(p, trigger):
+    """The right hand round the pistol grip: palm behind it, fingers round its front, thumb across,
+    and the first finger along the `trigger` (or round the grip with the others)."""
     p.limb([((0.026, -0.058, 0.088), 0.019, 0.028), ((0.026, -0.12, 0.1), 0.019, 0.03)], "Glove", up=(0, 0, 1))
     p.limb([((0.004, -0.05, 0.1), 0.026, 0.012), ((0.006, -0.12, 0.117), 0.024, 0.011)], "Glove", up=(0, 0, 1))
-    for i in range(3):
-        y, z = -0.082 - i * 0.021, 0.024 + i * 0.006
+    p.limb([((0.047, -0.062, 0.088), 0.004, 0.02), ((0.047, -0.112, 0.098), 0.004, 0.021)], "Armor", up=(0, 0, 1))  # back plate
+    for i in range(3 if trigger else 4):
+        y, z = -0.082 - i * 0.021 + (0 if trigger else 0.021), 0.024 + i * 0.006
         p.limb([((0.036, y, z + 0.04), 0.0095, 0.01), ((0.03, y, z + 0.002), 0.0095, 0.009), ((0.0, y, z - 0.004), 0.0095, 0.009), ((-0.03, y, z + 0.012), 0.009, 0.008)], "Glove", up=(0, 1, 0))
-    p.limb([((0.039, -0.06, 0.07), 0.0095, 0.0095), ((0.038, -0.056, 0.02), 0.009, 0.009), ((0.026, -0.066, -0.004), 0.008, 0.008)], "Glove")
+    if trigger:
+        p.limb([((0.039, -0.06, 0.07), 0.0095, 0.0095), ((0.038, -0.056, 0.02), 0.009, 0.009), ((0.026, -0.066, -0.004), 0.008, 0.008)], "Glove")
     p.limb([((0.0, -0.046, 0.1), 0.011, 0.011), ((-0.034, -0.052, 0.075), 0.01, 0.01), ((-0.037, -0.058, 0.035), 0.009, 0.009)], "Glove")
-    _sleeve(p, (0.022, -0.105, 0.12), (0.1, -0.24, 0.38))
-    return p.to_object()
 
 
 def _sleeve(p, wrist, elbow):
@@ -231,21 +232,42 @@ def _sleeve(p, wrist, elbow):
 
 
 def carbine():
+    """The medic's and engineer's carbine: a bullpup, its magazine behind the grip, so it's short
+    and all of a piece: one smooth painted shell from the butt to the foregrip. Iron sights,
+    sight line y = 0.085."""
     p = _gun("Carbine")
-    _receiver(p, 0.22, 0.16, height=0.1)
+    p.loft(
+        [
+            (-0.205, 0, 0.0, 0.023, 0.028, 0.009),
+            (-0.165, 0, 0.0, 0.032, 0.044, 0.014),
+            (0.05, 0, 0.0, 0.034, 0.047, 0.015),
+            (0.17, 0, -0.008, 0.033, 0.05, 0.015),
+            (0.262, 0, -0.018, 0.026, 0.046, 0.012),
+        ],
+        "GunPanel",
+    )
+    p.loft([(0.258, 0, -0.018, 0.027, 0.05, 0.012), (0.285, 0, -0.02, 0.024, 0.046, 0.012)], "Rubber")  # butt
+    p.loft([(-0.19, 0, 0.05, 0.014, 0.007, 0.003), (0.08, 0, 0.05, 0.016, 0.008, 0.003), (0.1, 0, 0.046, 0.014, 0.006, 0.003)], METAL)  # spine
+    p.loft([(0.105, 0, 0.044, 0.019, 0.007, 0.004), (0.125, 0, 0.045, 0.024, 0.011, 0.005), (0.24, 0, 0.032, 0.021, 0.01, 0.005)], POLY)  # cheek pad
+    for s in (-1, 1):
+        # A dark polymer flash raked across each flank, with the charge pips; bolts at the seams.
+        p.limb([((s * 0.0325, 0.018, -0.15), 0.0035, 0.014), ((s * 0.034, 0.006, 0.0), 0.0035, 0.017), ((s * 0.034, -0.016, 0.11), 0.0035, 0.013)], POLY)
+        for i in range(3):
+            p.box((s * 0.038, 0.014 - i * 0.0022, -0.045 + i * 0.02), (0.002, 0.008, 0.013), "Glow")
+        for y, z in ((0.027, 0.06), (0.024, 0.19), (-0.045, 0.225)):
+            p.cylinder((s * 0.028, y, z), (s * 0.0345, y, z), 0.0045, "Dark", sides=6)
+        p.box((s * 0.034, 0.012, 0.03), (0.007, 0.007, 0.02), "Hazard")
+    p.box((0.034, 0.012, 0.145), (0.004, 0.022, 0.06), "Dark")  # ejection port, at the back
+    p.box((-0.022, 0.05, -0.1), (0.026, 0.01, 0.022), "Dark", chamfer=0.003)  # cocking handle
     _fire_group(p, height=0.1)
-    _cell(p, height=0.1)
-    _rail(p, 0.072, -0.17, 0.07)
-    _handguard(p, -0.008, -0.215, -0.33, 0.031, 0.037, vents=2)
+    _cell(p, height=0.1, z=0.168)
+    _rail(p, 0.07, -0.185, 0.04)
+    _handguard(p, -0.008, -0.2, -0.33, 0.031, 0.037, vents=2, mat=POLY)
+    p.mirror_x(lambda s: p.box((s * 0.0275, -0.03, -0.265), (0.006, 0.006, 0.09), "Glow"))
     p.box((0, -0.09, -0.27), (0.035, 0.1, 0.035), "Rubber", chamfer=0.008, xform=rot_x(8))  # foregrip
     p.box((0, -0.143, -0.262), (0.039, 0.01, 0.039), POLY, xform=rot_x(8))
-    _barrel(p, 0.0, -0.33, -0.44, radius=0.014, fins=(-0.35,), device=0.05, device_radius=0.021)
-    # Folding stock: a hinge, two struts and a butt plate.
-    p.box((0, -0.005, 0.17), (0.04, 0.05, 0.024), "Dark", chamfer=0.006)
-    p.box((0, 0.012, 0.225), (0.014, 0.014, 0.1), METAL)
-    p.box((0, -0.03, 0.225), (0.012, 0.012, 0.105), METAL, xform=rot_x(-14))
-    p.box((0, -0.012, 0.277), (0.036, 0.104, 0.014), "Rubber", chamfer=0.006)
-    # Iron sights on the rail: a rear aperture (two ears) and a front post. Sight line y = 0.085.
+    _barrel(p, 0.0, -0.33, -0.44, radius=0.014, fins=(-0.345, -0.357), device=0.05, device_radius=0.021)
+    # Iron sights on the rail: a rear aperture (two ears) and a front post.
     p.mirror_x(lambda s: p.box((s * 0.008, 0.08, 0.0), (0.005, 0.02, 0.012), "Dark"))
     p.box((0, 0.05, -0.25), (0.012, 0.052, 0.012), "Dark")  # front post, down onto the handguard
     p.box((0, 0.081, -0.25), (0.003, 0.01, 0.004), "Glow")  # its glowing tip
@@ -255,111 +277,173 @@ def carbine():
 
 
 def marksman():
+    """The recon's marksman rifle: a long olive chassis under a bare fluted barrel, a big scope, and
+    an open thumbhole stock. Sight line y = 0.105, through the scope."""
     p = _gun("Marksman")
-    _receiver(p, 0.36, 0.28, height=0.115)
+    p.loft([(-0.37, 0, 0.014, 0.021, 0.026, 0.008), (-0.32, 0, 0.014, 0.027, 0.034, 0.01), (0.11, 0, 0.014, 0.027, 0.034, 0.01), (0.2, 0, 0.006, 0.02, 0.024, 0.008)], METAL)
+    p.loft(  # the chassis
+        [
+            (-0.55, 0, -0.018, 0.018, 0.012, 0.006),
+            (-0.5, 0, -0.02, 0.029, 0.023, 0.01),
+            (-0.22, 0, -0.026, 0.031, 0.024, 0.01),
+            (0.1, 0, -0.032, 0.03, 0.022, 0.009),
+            (0.15, 0, -0.03, 0.022, 0.014, 0.006),
+        ],
+        "GunOlive",
+    )
+    for s in (-1, 1):
+        for z in (-0.47, -0.43, -0.39):  # lightening slots
+            p.box((s * 0.0295, -0.018, z), (0.004, 0.014, 0.024), "Dark", xform=rot_x(20))
+        for z in (-0.27, 0.07):
+            p.cylinder((s * 0.028, -0.024, z), (s * 0.0335, -0.024, z), 0.005, "Dark", sides=6)
+        for i in range(3):
+            p.box((s * 0.0275, 0.012, 0.03 + i * 0.02), (0.002, 0.007, 0.013), "Glow")
+        p.box((s * 0.0275, 0.012, -0.29), (0.002, 0.007, 0.03), "Hazard")
+    p.box((0.0275, 0.022, -0.09), (0.003, 0.022, 0.09), "Dark")  # ejection port
+    p.cylinder((0.024, 0.006, 0.045), (0.066, -0.012, 0.055), 0.006, METAL, sides=8)  # bolt handle
+    p.ball((0.068, -0.013, 0.055), 0.011, "Dark")
     _fire_group(p, height=0.115)
     _cell(p, height=0.115, length=0.06)
-    _rail(p, 0.0795, -0.2, 0.08)
-    _handguard(p, 0.0, -0.35, -0.55, 0.031, 0.04, vents=4)
-    # A heavy barrel stepping down to the muzzle brake (two baffles with glowing gaps).
-    p.cylinder((0, 0.01, -0.55), (0, 0.01, -0.68), 0.018, METAL, sides=8)
-    p.cylinder((0, 0.01, -0.68), (0, 0.01, -0.78), 0.014, METAL, sides=8)
+    _rail(p, 0.0665, -0.3, 0.09)
+    # A heavy barrel in a slotted sleeve, fluted, stepping down to a brake with glowing gaps.
+    p.cylinder((0, 0.014, -0.36), (0, 0.012, -0.5), 0.024, "Trim", sides=8)
+    for z in (-0.4, -0.43, -0.46):
+        p.mirror_x(lambda s, z=z: p.box((s * 0.022, 0.018, z), (0.006, 0.01, 0.018), "Dark"))
+    p.cylinder((0, 0.01, -0.5), (0, 0.01, -0.68), 0.0165, METAL, sides=8)
+    for x, y in ((0.0155, 0.01), (-0.0155, 0.01), (0, 0.0255)):  # flutes
+        p.box((x, y, -0.59), (0.004, 0.004, 0.14), "Dark")
+    p.cylinder((0, 0.01, -0.68), (0, 0.01, -0.78), 0.0135, METAL, sides=8)
     for z in (-0.785, -0.805, -0.825):
         p.box((0, 0.01, z), (0.044, 0.04, 0.012), "Dark", chamfer=0.008)
     for z in (-0.795, -0.815):
         p.box((0, 0.01, z), (0.03, 0.026, 0.008), "Glow")
     p.cylinder((0, 0.01, -0.831), (0, 0.01, -0.84), 0.012, "Dark", sides=8)
-    # Bipod, folded forward under the handguard.
-    p.box((0, -0.045, -0.5), (0.04, 0.016, 0.03), "Dark")
-    p.mirror_x(lambda s: p.box((s * 0.02, -0.052, -0.6), (0.01, 0.01, 0.2), METAL))
-    p.mirror_x(lambda s: p.box((s * 0.02, -0.052, -0.705), (0.014, 0.014, 0.02), "Rubber"))
-    # Precision stock: a strut, an adjustable cheek rest on two posts, a butt pad and a rear spike.
-    p.loft([(0.27, 0, 0.0, 0.024, 0.04, 0.008), (0.36, 0, -0.008, 0.024, 0.052, 0.008), (0.425, 0, -0.012, 0.026, 0.066, 0.008)], POLY)
-    p.box((0, 0.062, 0.3), (0.04, 0.024, 0.13), "Rubber", chamfer=0.008)  # cheek rest
-    p.mirror_x(lambda s: p.box((s * 0.0, 0.045, 0.3 + s * 0.04), (0.01, 0.02, 0.01), METAL))
-    p.box((0, -0.012, 0.44), (0.056, 0.146, 0.028), "Rubber", chamfer=0.012)
-    p.box((0, -0.085, 0.39), (0.014, 0.05, 0.014), METAL)  # rear monopod
-    p.mirror_x(lambda s: p.box((s * 0.0255, -0.012, 0.36), (0.002, 0.034, 0.07), "Dark"))
-    # Scope: tube, objective bell with a glowing lens, eyepiece, two mount rings and turrets.
-    p.cylinder((0, 0.105, 0.07), (0, 0.105, -0.2), 0.028, "Dark", sides=8)
-    p.cylinder((0, 0.105, -0.2), (0, 0.105, -0.25), 0.036, "Dark", sides=8)
-    p.cylinder((0, 0.105, -0.251), (0, 0.105, -0.254), 0.03, "Glow", sides=8)
-    p.cylinder((0, 0.105, 0.1), (0, 0.105, 0.065), 0.033, "Rubber", sides=8)  # eyepiece
-    for z in (0.02, -0.13):
-        p.box((0, 0.09, z), (0.066, 0.05, 0.022), "Trim", chamfer=0.012)  # mount ring
-    p.cylinder((0, 0.13, -0.055), (0, 0.15, -0.055), 0.014, "Trim", sides=8)  # elevation turret
-    p.cylinder((0.026, 0.105, -0.055), (0.046, 0.105, -0.055), 0.014, "Trim", sides=8)  # windage turret
+    # Bipod, folded forward.
+    p.box((0, -0.042, -0.51), (0.044, 0.018, 0.03), "Dark", chamfer=0.004)
+    p.mirror_x(lambda s: p.limb([((s * 0.02, -0.045, -0.51), 0.005, 0.005), ((s * 0.023, -0.038, -0.7), 0.004, 0.004)], METAL))
+    p.mirror_x(lambda s: p.box((s * 0.023, -0.038, -0.705), (0.013, 0.013, 0.022), "Rubber"))
+    # Thumbhole stock: a tube above, the chassis' tail sweeping up below, an adjustable cheek rest.
+    p.limb([((0, 0.004, 0.18), 0.0145, 0.0145), ((0, 0.0, 0.41), 0.0145, 0.0145)], METAL)
+    p.limb([((0, -0.03, 0.13), 0.019, 0.013), ((0, -0.062, 0.2), 0.017, 0.012), ((0, -0.074, 0.3), 0.017, 0.014), ((0, -0.066, 0.41), 0.019, 0.022)], "GunOlive")
+    p.limb([((0, -0.066, 0.315), 0.013, 0.012), ((0, -0.004, 0.36), 0.013, 0.012)], "GunOlive")
+    p.loft([(0.225, 0, 0.034, 0.014, 0.008, 0.004), (0.245, 0, 0.038, 0.021, 0.013, 0.006), (0.35, 0, 0.036, 0.021, 0.013, 0.006), (0.365, 0, 0.032, 0.016, 0.008, 0.004)], POLY)  # cheek rest
+    p.mirror_x(lambda s: p.cylinder((0, 0.01, 0.297 + s * 0.035), (0, 0.03, 0.297 + s * 0.035), 0.005, "Trim", sides=6))
+    p.loft([(0.4, 0, -0.03, 0.023, 0.062, 0.009), (0.42, 0, -0.032, 0.025, 0.07, 0.01)], "GunOlive")
+    p.loft([(0.42, 0, -0.032, 0.0245, 0.069, 0.01), (0.447, 0, -0.034, 0.021, 0.063, 0.01)], "Rubber")
+    p.box((0, -0.105, 0.38), (0.012, 0.05, 0.012), METAL)  # rear monopod
+    # Scope: tube, objective bell, turrets, mount rings, and an eyepiece you can see into.
+    y = 0.105
+    p.cylinder((0, y, 0.05), (0, y, -0.17), 0.0205, "Dark", sides=12)
+    p.cylinder((0, y, -0.17), (0, y, -0.205), 0.0205, "Dark", sides=12, radius_b=0.034)
+    p.tube((0, y, -0.205), (0, y, -0.265), 0.034, 0.029, "Dark", sides=12)
+    p.cylinder((0, y, -0.225), (0, y, -0.228), 0.03, "Glow", sides=12)
+    p.cylinder((0, y, 0.05), (0, y, 0.075), 0.0205, "Dark", sides=12, radius_b=0.029)
+    p.tube((0, y, 0.075), (0, y, 0.108), 0.029, 0.022, "Rubber", sides=12)
+    p.tube((0, y, 0.078), (0, y, 0.088), 0.0235, 0.018, "Trim", sides=12)
+    p.cylinder((0, y, 0.076), (0, y, 0.079), 0.0225, "Glass", sides=12)
+    for z in (0.015, -0.125):
+        p.box((0, 0.088, z), (0.05, 0.046, 0.022), "Trim", chamfer=0.01)  # mount ring
+        p.cylinder((0.024, 0.075, z), (0.03, 0.075, z), 0.005, "Dark", sides=6)
+    p.cylinder((0, y + 0.018, -0.055), (0, y + 0.04, -0.055), 0.013, "Trim", sides=10)  # elevation turret
+    p.cylinder((0, y + 0.04, -0.055), (0, y + 0.043, -0.055), 0.009, "Hazard", sides=10)
+    p.cylinder((0.018, y, -0.055), (0.04, y, -0.055), 0.013, "Trim", sides=10)  # windage turret
+    p.box((0, y, -0.055), (0.046, 0.046, 0.034), "Dark", chamfer=0.011)
     obj = p.to_object()
     empty("Muzzle", (0, 0.01, -0.84), parent=obj)
     return obj
 
 
 def launcher():
-    """The engineer's guided launcher: a shoulder tube over a pistol grip, with a guidance optic
-    on top (sight line y = 0.175) and a glowing seeker ring round the muzzle."""
+    """The engineer's guided launcher: an open shoulder tube with a rocket waiting in its mouth and a
+    flared nozzle at the back, over a pistol grip, with a guidance optic on top (sight line
+    y = 0.175)."""
     p = _gun("Launcher")
     y = 0.06  # tube axis
-    p.cylinder((0, y, 0.44), (0, y, -0.62), 0.072, "Trim", sides=10)
-    # The back: a venturi flaring out behind a collar, dark inside.
-    p.cylinder((0, y, 0.36), (0, y, 0.4), 0.08, "Dark", sides=10)
-    p.cylinder((0, y, 0.4), (0, y, 0.47), 0.076, METAL, sides=10, radius_b=0.094)
-    p.cylinder((0, y, 0.471), (0, y, 0.472), 0.08, "Rubber", sides=10)
-    # The front: a collar, the seeker ring, and a warning band behind them.
-    p.cylinder((0, y, -0.5), (0, y, -0.64), 0.084, "Dark", sides=10)
-    p.cylinder((0, y, -0.56), (0, y, -0.575), 0.088, METAL, sides=10)
-    p.cylinder((0, y, -0.64), (0, y, -0.645), 0.07, "Glow", sides=10)
-    p.cylinder((0, y, -0.38), (0, y, -0.42), 0.075, "Hazard", sides=10)
-    for z in (0.3, 0.1, -0.2):
-        p.cylinder((0, y, z), (0, y, z - 0.018), 0.076, METAL, sides=10)  # reinforcing bands
-    p.mirror_x(lambda s: p.box((s * 0.074, y, -0.05), (0.004, 0.02, 0.5), "Glow"))  # status strips
-    # Fire-control box on the left, with a little screen.
-    p.box((-0.085, y + 0.01, -0.1), (0.03, 0.07, 0.14), "Dark", chamfer=0.008)
-    p.box((-0.101, y + 0.015, -0.1), (0.002, 0.04, 0.08), "Glow")
-    p.box((-0.101, y - 0.018, -0.07), (0.003, 0.01, 0.014), "Hazard")
+    p.cylinder((0, y, 0.38), (0, y, -0.5), 0.07, "GunOlive", sides=12)
+    # The back: a collar and an open flared nozzle.
+    p.cylinder((0, y, 0.34), (0, y, 0.39), 0.079, "Dark", sides=12)
+    p.tube((0, y, 0.385), (0, y, 0.47), 0.072, 0.05, METAL, sides=12, outer_b=0.094, inner_b=0.084)
+    p.cylinder((0, y, 0.39), (0, y, 0.392), 0.055, "Rubber", sides=12)
+    # The front: a thick open mouth, a seeker ring inside it, and the rocket's nose.
+    p.tube((0, y, -0.48), (0, y, -0.645), 0.084, 0.068, "Dark", sides=12)
+    p.tube((0, y, -0.53), (0, y, -0.55), 0.09, 0.08, METAL, sides=12)
+    p.tube((0, y, -0.615), (0, y, -0.625), 0.0695, 0.0615, "Glow", sides=12)
+    p.cylinder((0, y, -0.5), (0, y, -0.56), 0.05, "ArmorLight", sides=10)
+    p.cylinder((0, y, -0.56), (0, y, -0.63), 0.05, "Hazard", sides=10, radius_b=0.012)
+    p.cylinder((0, y, -0.42), (0, y, -0.455), 0.074, "Hazard", sides=12)  # warning band
+    # A polymer sleeve to hold, ribbed, and an armoured saddle over the middle.
+    p.cylinder((0, y, -0.21), (0, y, -0.39), 0.077, POLY, sides=12)
+    for z in (-0.24, -0.275, -0.325, -0.36):
+        p.cylinder((0, y, z), (0, y, z - 0.012), 0.081, "Trim", sides=12)
+    p.loft([(-0.2, 0, y + 0.008, 0.07, 0.066, 0.03), (-0.17, 0, y + 0.01, 0.081, 0.074, 0.034), (0.1, 0, y + 0.01, 0.081, 0.074, 0.034), (0.14, 0, y + 0.006, 0.07, 0.066, 0.03)], "GunPanel")
+    p.cylinder((0, y, 0.2), (0, y, 0.215), 0.076, METAL, sides=12)
+    for s in (-1, 1):
+        p.box((s * 0.082, y + 0.015, 0.02), (0.004, 0.008, 0.12), "Glow")  # status strips
+        for z in (-0.15, 0.08):
+            p.cylinder((s * 0.076, y - 0.02, z), (s * 0.084, y - 0.02, z), 0.007, "Dark", sides=6)
+    # Fire-control box on the left, its screen turned back towards the shooter.
+    p.box((-0.1, y + 0.012, -0.095), (0.034, 0.066, 0.11), "Dark", chamfer=0.008)
+    p.box((-0.1, y + 0.014, -0.0385), (0.024, 0.04, 0.003), "Trim")
+    for i in range(3):
+        p.box((-0.1, y + 0.028 - i * 0.013, -0.0365), (0.018 - i * 0.004, 0.007, 0.002), "Glow")
+    p.box((-0.118, y + 0.02, -0.11), (0.004, 0.012, 0.02), "Hazard")
     # Grip, trigger and guard; foregrip; shoulder rest.
     p.box((0, -0.07, 0.02), (0.05, 0.14, 0.06), "Rubber", chamfer=0.012, xform=rot_x(-12))
-    p.box((0, -0.035, -0.06), (0.04, 0.03, 0.12), "Dark", chamfer=0.006)  # trigger housing
-    p.box((0, -0.082, -0.045), (0.012, 0.006, 0.075), POLY)  # guard
-    p.box((0, -0.062, -0.035), (0.008, 0.03, 0.008), "Dark", xform=rot_x(18))  # trigger
-    p.box((0, -0.07, -0.3), (0.04, 0.11, 0.045), "Rubber", chamfer=0.01, xform=rot_x(6))
-    p.box((0, -0.018, -0.3), (0.05, 0.02, 0.07), "Dark")  # foregrip clamp
-    p.box((0, -0.005, 0.25), (0.066, 0.085, 0.13), "Rubber", chamfer=0.016)
-    p.box((0, -0.05, 0.27), (0.05, 0.02, 0.08), POLY)
+    p.box((0, -0.143, 0.036), (0.054, 0.012, 0.064), POLY, chamfer=0.004, xform=rot_x(-12))
+    p.box((0, -0.025, -0.05), (0.044, 0.034, 0.16), "Dark", chamfer=0.006)  # trigger housing
+    p.box((0, -0.088, -0.045), (0.012, 0.006, 0.08), POLY)  # guard
+    p.box((0, -0.066, -0.083), (0.012, 0.045, 0.006), POLY)
+    p.box((0, -0.058, -0.03), (0.008, 0.03, 0.008), "Dark", xform=rot_x(18))  # trigger
+    p.box((0, -0.075, -0.3), (0.038, 0.115, 0.042), "Rubber", chamfer=0.01, xform=rot_x(6))
+    p.box((0, -0.018, -0.3), (0.05, 0.02, 0.075), "Dark", chamfer=0.005)  # foregrip clamp
+    p.loft([(0.17, 0, -0.012, 0.026, 0.02, 0.008), (0.2, 0, -0.024, 0.032, 0.032, 0.01), (0.31, 0, -0.03, 0.032, 0.036, 0.01), (0.33, 0, -0.018, 0.026, 0.022, 0.008)], "Rubber")  # shoulder rest
     # Guidance optic on a riser: a hooded housing with a lens in front and an eyecup behind.
-    p.box((0, 0.14, -0.06), (0.03, 0.03, 0.06), "Dark")
-    p.box((0, 0.175, -0.06), (0.06, 0.05, 0.16), "Dark", chamfer=0.01)
+    p.box((0, 0.143, -0.06), (0.034, 0.03, 0.08), "Dark", chamfer=0.004)
+    p.loft([(-0.14, 0, 0.175, 0.031, 0.026, 0.008), (-0.03, 0, 0.175, 0.031, 0.026, 0.008), (0.01, 0, 0.175, 0.022, 0.021, 0.007)], "GunPanel")
     p.box((0, 0.175, -0.141), (0.045, 0.035, 0.003), "Glow")  # front lens
-    p.box((0, 0.203, -0.125), (0.064, 0.006, 0.05), "Trim")  # hood
-    p.box((0, 0.175, 0.03), (0.046, 0.04, 0.03), "Rubber", chamfer=0.008)  # eyecup
-    p.box((0.032, 0.175, -0.05), (0.006, 0.02, 0.05), "Trim")  # focus slider
+    p.box((0, 0.204, -0.13), (0.064, 0.005, 0.056), "Dark")  # hood
+    p.tube((0, 0.175, 0.008), (0, 0.175, 0.04), 0.024, 0.017, "Rubber", sides=10)  # eyecup
+    p.cylinder((0, 0.175, 0.01), (0, 0.175, 0.014), 0.018, "Glass", sides=10)
+    p.cylinder((0.028, 0.175, -0.08), (0.04, 0.175, -0.08), 0.014, "Dark", sides=8)  # focus wheel
     obj = p.to_object()
     empty("Muzzle", (0, y, -0.645), parent=obj)
     return obj
 
 
 def smg():
-    """The recon's submachine gun: stubby, with a vented barrel shroud, a long energy cell, a
-    foregrip and a wire stock. Iron sights, sight line y = 0.08."""
+    """The recon's submachine gun: stubby and front-heavy, a deep housing round a long energy cell
+    ahead of the grip, a slotted barrel shroud and a wire stock. Iron sights, sight line
+    y = 0.08."""
     p = _gun("Smg")
-    _receiver(p, 0.16, 0.1, height=0.095, width=0.07)
+    p.loft([(-0.17, 0, 0.004, 0.024, 0.03, 0.01), (-0.13, 0, 0.002, 0.031, 0.041, 0.012), (0.05, 0, 0.002, 0.031, 0.041, 0.012), (0.1, 0, 0.0, 0.023, 0.031, 0.01)], "GunOlive")
+    p.loft([(-0.14, 0, 0.044, 0.013, 0.007, 0.003), (0.07, 0, 0.044, 0.013, 0.007, 0.003)], METAL)
+    p.loft_y([(-0.125, 0, -0.105, 0.0275, 0.04, 0.008), (-0.06, 0, -0.105, 0.03, 0.052, 0.01), (-0.028, 0, -0.1, 0.03, 0.062, 0.01)], POLY)  # the housing
+    for s in (-1, 1):
+        p.limb([((s * 0.031, 0.014, -0.12), 0.003, 0.012), ((s * 0.031, 0.006, 0.06), 0.003, 0.018)], POLY)
+        for i in range(3):
+            p.box((s * 0.0345, 0.01, 0.0 + i * 0.018), (0.002, 0.007, 0.012), "Glow")
+        p.cylinder((s * 0.028, -0.085, -0.13), (s * 0.0315, -0.085, -0.13), 0.005, "Dark", sides=6)
+        p.box((s * 0.0305, -0.075, -0.09), (0.002, 0.008, 0.03), "Hazard")
+    p.box((0.034, 0.014, -0.06), (0.004, 0.02, 0.05), "Dark")  # ejection port
+    p.box((-0.036, 0.02, -0.08), (0.014, 0.01, 0.016), "Dark", chamfer=0.003)  # cocking handle
     _fire_group(p, height=0.095)
-    _cell(p, height=0.095, length=0.13)
-    _rail(p, 0.0695, -0.14, 0.06)
-    # Barrel shroud: eight-sided, with glowing vents, and a stub of barrel with a flash hider.
-    p.loft([(-0.155, 0, -0.005, 0.031, 0.036, 0.014), (-0.3, 0, -0.005, 0.029, 0.033, 0.013)], "Trim")
-    for z in (-0.19, -0.23, -0.27):
-        p.mirror_x(lambda s, z=z: p.box((s * 0.0305, 0.0, z), (0.003, 0.03, 0.018), "Glow"))  # vents
-    p.box((0, 0.027, -0.23), (0.02, 0.008, 0.12), "Dark")  # top strap
+    _cell(p, height=0.095, length=0.12, z=-0.105)
+    _rail(p, 0.0635, -0.135, 0.065)
+    # Barrel shroud with slanted slots, lit from inside, and a stub of barrel with a flash hider.
+    p.loft([(-0.16, 0, -0.003, 0.029, 0.034, 0.013), (-0.285, 0, -0.003, 0.027, 0.031, 0.012), (-0.305, 0, -0.002, 0.02, 0.022, 0.009)], "Trim")
+    for z in (-0.19, -0.22, -0.25):
+        p.mirror_x(lambda s, z=z: p.box((s * 0.0275, 0.002, z), (0.004, 0.03, 0.011), "Dark", xform=rot_x(24)))
+        p.mirror_x(lambda s, z=z: p.box((s * 0.0287, 0.002, z), (0.003, 0.022, 0.004), "Glow", xform=rot_x(24)))
     _barrel(p, 0.0, -0.3, -0.36, radius=0.012, device=0.04, device_radius=0.018)
-    p.box((0, -0.085, -0.2), (0.032, 0.09, 0.032), "Rubber", chamfer=0.008, xform=rot_x(6))  # foregrip
-    p.box((0, -0.132, -0.195), (0.036, 0.008, 0.036), POLY, xform=rot_x(6))
-    # Wire stock: a hinge block, two rails and a butt plate.
+    p.box((0, -0.085, -0.215), (0.032, 0.09, 0.032), "Rubber", chamfer=0.008, xform=rot_x(6))  # foregrip
+    p.box((0, -0.132, -0.21), (0.036, 0.008, 0.036), POLY, xform=rot_x(6))
+    p.box((0, -0.036, -0.21), (0.038, 0.014, 0.07), POLY, chamfer=0.004)
+    # Wire stock: a hinge block, two rods and a butt plate.
     p.box((0, 0.0, 0.1), (0.056, 0.04, 0.02), "Dark", chamfer=0.006)
-    p.mirror_x(lambda s: p.box((s * 0.022, 0.0, 0.17), (0.008, 0.012, 0.16), METAL))
-    p.box((0, -0.02, 0.25), (0.05, 0.09, 0.012), "Rubber", chamfer=0.005)
-    p.box((0, -0.02, 0.243), (0.056, 0.03, 0.006), METAL)
+    p.mirror_x(lambda s: p.limb([((s * 0.022, 0.006, 0.1), 0.004, 0.005), ((s * 0.022, 0.002, 0.24), 0.004, 0.005), ((s * 0.018, -0.05, 0.248), 0.004, 0.005)], METAL))
+    p.box((0, -0.018, 0.25), (0.052, 0.085, 0.012), "Rubber", chamfer=0.006)
     # Iron sights: rear aperture ears, front post with a glowing tip.
-    p.mirror_x(lambda s: p.box((s * 0.008, 0.075, 0.02), (0.005, 0.018, 0.012), "Dark"))
+    p.mirror_x(lambda s: p.box((s * 0.008, 0.0735, 0.02), (0.005, 0.021, 0.012), "Dark"))
     p.box((0, 0.05, -0.2), (0.012, 0.042, 0.012), "Dark")  # front post, down onto the shroud
     p.box((0, 0.076, -0.2), (0.003, 0.009, 0.004), "Glow")
     obj = p.to_object()
@@ -377,9 +461,10 @@ def grenade_launcher():
     # The launcher: a ribbed tube under the barrel, a ring at its muzzle, a band, and the breech
     # and trigger housing behind it, in front of the magazine.
     y = -0.07
-    p.cylinder((0, y, -0.14), (0, y, -0.5), 0.04, "Trim", sides=10)
-    p.cylinder((0, y, -0.48), (0, y, -0.51), 0.045, "Dark", sides=10)
-    p.cylinder((0, y, -0.51), (0, y, -0.513), 0.034, "Glow", sides=10)
+    p.cylinder((0, y, -0.14), (0, y, -0.475), 0.04, "GunPanel", sides=10)
+    p.tube((0, y, -0.46), (0, y, -0.513), 0.046, 0.034, "Dark", sides=10)  # open mouth...
+    p.cylinder((0, y, -0.49), (0, y, -0.503), 0.03, "Hazard", sides=10, radius_b=0.016)  # ...and the grenade in it
+    p.cylinder((0, y, -0.478), (0, y, -0.49), 0.0335, "Glow", sides=10)
     p.cylinder((0, y, -0.3), (0, y, -0.33), 0.043, "Hazard", sides=10)
     for z in (-0.37, -0.4, -0.43):
         p.cylinder((0, y, z), (0, y, z - 0.012), 0.043, METAL, sides=10)  # grip ribs
@@ -401,4 +486,15 @@ def grenade_launcher():
     return obj
 
 
-BUILDERS = {"rifle": rifle, "hands_rifle": hands_rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher, "smg": smg, "grenade_launcher": grenade_launcher}
+BUILDERS = {"rifle": rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher, "smg": smg, "grenade_launcher": grenade_launcher}
+
+# How the hands hold each gun (see `_hands`).
+HANDS = {
+    "rifle": (("under", -0.047, 0.035, -0.375),),
+    "carbine": (("fist", -0.09, -0.27),),
+    "marksman": (("under", -0.045, 0.033, -0.4),),
+    "launcher": (("fist", -0.075, -0.3), (0, 0.035, -0.035)),
+    "smg": (("fist", -0.085, -0.215),),
+    "grenade_launcher": (("under", -0.114, 0.044, -0.4),),
+}
+BUILDERS.update({f"hands_{gun}": (lambda how=how: _hands(*how)) for gun, how in HANDS.items()})

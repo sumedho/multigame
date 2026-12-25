@@ -31,10 +31,24 @@ impl Plugin for ModelsPlugin {
         embedded_asset!(app, "models/smg.glb");
         embedded_asset!(app, "models/grenade_launcher.glb");
         embedded_asset!(app, "models/hands_rifle.glb");
+        embedded_asset!(app, "models/hands_carbine.glb");
+        embedded_asset!(app, "models/hands_marksman.glb");
+        embedded_asset!(app, "models/hands_launcher.glb");
+        embedded_asset!(app, "models/hands_smg.glb");
+        embedded_asset!(app, "models/hands_grenade_launcher.glb");
         embedded_asset!(app, "models/soldier_assault.glb");
         embedded_asset!(app, "models/soldier_engineer.glb");
         embedded_asset!(app, "models/soldier_medic.glb");
         embedded_asset!(app, "models/soldier_recon.glb");
+        embedded_asset!(app, "models/grenade.glb");
+        embedded_asset!(app, "models/charge.glb");
+        embedded_asset!(app, "models/rocket.glb");
+        embedded_asset!(app, "models/pouch.glb");
+        embedded_asset!(app, "models/ammo_crate.glb");
+        embedded_asset!(app, "models/medkit.glb");
+        embedded_asset!(app, "models/pad.glb");
+        embedded_asset!(app, "models/flag.glb");
+        embedded_asset!(app, "models/banner.glb");
         app.init_resource::<TintMaterials>()
             .init_resource::<DetailMaterials>()
             .add_systems(PreStartup, load_models)
@@ -42,6 +56,37 @@ impl Plugin for ModelsPlugin {
             .add_systems(Update, retint);
     }
 }
+
+/// The small things (made by art/props.py, which says where each one's origin is).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prop {
+    Grenade,
+    Charge,
+    Rocket,
+    Pouch,
+    AmmoCrate,
+    Medkit,
+    Pad,
+    Flag,
+    Banner,
+}
+
+impl Prop {
+    const ALL: [(Prop, &str); 9] = [
+        (Prop::Grenade, "grenade"),
+        (Prop::Charge, "charge"),
+        (Prop::Rocket, "rocket"),
+        (Prop::Pouch, "pouch"),
+        (Prop::AmmoCrate, "ammo_crate"),
+        (Prop::Medkit, "medkit"),
+        (Prop::Pad, "pad"),
+        (Prop::Flag, "flag"),
+        (Prop::Banner, "banner"),
+    ];
+}
+
+/// The light lines of something no team has: hardly lit.
+pub const UNLIT: Color = Color::srgb(0.22, 0.25, 0.27);
 
 #[derive(Resource)]
 pub struct Models {
@@ -55,7 +100,10 @@ pub struct Models {
     launcher: Handle<WorldAsset>,
     smg: Handle<WorldAsset>,
     grenade_launcher: Handle<WorldAsset>,
-    hands_rifle: Handle<WorldAsset>,
+    /// In the order of [`Prop::ALL`].
+    props: [Handle<WorldAsset>; 9],
+    /// In the order of [`GUNS`].
+    hands: [Handle<WorldAsset>; 6],
     /// In the order of [`Class::ALL`].
     soldiers: [Handle<WorldAsset>; 4],
     /// The assault soldier's file as a whole, for the animations (every class plays them: they
@@ -96,14 +144,20 @@ impl Models {
         WorldAssetRoot(self.soldiers[class_index(class)].clone())
     }
 
+    pub fn prop(&self, prop: Prop) -> WorldAssetRoot {
+        let i = Prop::ALL.iter().position(|(p, _)| *p == prop).unwrap_or(0);
+        WorldAssetRoot(self.props[i].clone())
+    }
+
     /// Your own hands holding this gun, for first person (in the gun's own frame).
-    pub fn hands(&self, kind: WeaponKind) -> Option<WorldAssetRoot> {
-        (kind == WeaponKind::Rifle).then(|| WorldAssetRoot(self.hands_rifle.clone()))
+    pub fn hands(&self, kind: WeaponKind) -> WorldAssetRoot {
+        let i = GUNS.iter().position(|(gun, _)| *gun == kind).unwrap_or(0);
+        WorldAssetRoot(self.hands[i].clone())
     }
 
     /// How a model's surfaces are detailed (see `model_material.rs`).
     fn detail(&self, asset: &Handle<WorldAsset>) -> Detail {
-        if self.soldiers.contains(asset) || asset == &self.hands_rifle {
+        if self.soldiers.contains(asset) || self.hands.contains(asset) || self.props.contains(asset) {
             Detail::SOLDIER
         } else if [&self.buggy, &self.tank, &self.gunship, &self.wasp].contains(&asset) {
             Detail::VEHICLE
@@ -158,6 +212,16 @@ pub fn has_scope(kind: WeaponKind) -> bool {
     matches!(kind, WeaponKind::Marksman | WeaponKind::Launcher)
 }
 
+/// Every gun, with its model's name.
+const GUNS: [(WeaponKind, &str); 6] = [
+    (WeaponKind::Rifle, "rifle"),
+    (WeaponKind::Carbine, "carbine"),
+    (WeaponKind::Marksman, "marksman"),
+    (WeaponKind::Launcher, "launcher"),
+    (WeaponKind::Smg, "smg"),
+    (WeaponKind::GrenadeLauncher, "grenade_launcher"),
+];
+
 fn class_index(class: Class) -> usize {
     Class::ALL.iter().position(|c| *c == class).unwrap_or(0)
 }
@@ -179,7 +243,8 @@ fn load_models(assets: Res<AssetServer>, mut commands: Commands) {
         launcher: scene("launcher"),
         smg: scene("smg"),
         grenade_launcher: scene("grenade_launcher"),
-        hands_rifle: scene("hands_rifle"),
+        props: Prop::ALL.map(|(_, name)| scene(name)),
+        hands: GUNS.map(|(_, name)| scene(&format!("hands_{name}"))),
         soldiers: Class::ALL.map(|c| scene(&format!("soldier_{}", c.name().to_lowercase()))),
         soldier_gltf: assets.load(path("soldier_assault")),
     });

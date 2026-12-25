@@ -37,7 +37,8 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   example), so rebuild the art after changing a vehicle's size, seats or gun pivot. Each class has its
   own soldier model on one skeleton (`Models::soldier`; `soldier::change_class` swaps the body), all
   playing the assault's animations. Colour, crevice shading and edge wear are vertex colours. Your
-  own hands are a separate model beside the gun (`Models::hands`). Remote players
+  own hands are a separate model beside the gun (`Models::hands`, one per gun). Grenades, charges,
+  rockets, pouches, supplies and flags are `Models::prop`; a `TeamTint` colours their team parts. Remote players
   are animated in `soldier.rs` from their movement, look, seat and health. Every vehicle's
   light lines (`TeamGlow` material) take the colour of the team crewing them and dim when empty
   (`vehicles.rs`, `tint_vehicles`).

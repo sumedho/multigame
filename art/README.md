@@ -16,18 +16,21 @@ game doesn't need Blender.
 ## Files
 
 - `lib.py`: the palette, a `Part` mesh builder (boxes, lofted hulls, faceted `hull` profiles, light
-  `strip`s, cylinders, wings, upright `loft_y`s, `limb`s in any direction, `ball` joints) working in
+  `strip`s, cylinders, open `tube`s, wings, upright `loft_y`s, `limb`s in any direction, `ball` joints) working in
   **game coordinates** (metres, +Y up, forward is -Z, right is +X), named empties, export.
 - `vehicles.py`: gunship, tank, buggy, Wasp. Built around the real collision boxes, seats, hover pads and
   gun pivots, which `build-art.sh` dumps from the Rust specs (`cargo run -p shared --example
   dump_specs`). Change a spec in `shared/src/vehicle.rs` and rebuild the art.
 - `weapons.py`: rifle, carbine, marksman rifle, SMG, grenade launcher and the guided launcher,
-  built from shared pieces (two-tone receiver, slotted rail, trigger group, energy-cell magazine,
-  finned barrel, vented handguard). Origin at the grip; a `Muzzle` empty at the end of the
+  each with its own outline, sharing small pieces (slotted rail, trigger group, energy-cell
+  magazine, finned barrel). Origin at the grip; a `Muzzle` empty at the end of the
   barrel (keep `models::muzzle` in the client in step; a test checks). Keep each gun's sight
   line (`models::sight_eye`) clear and something to hold 0.32 m ahead of the grip.
-  `hands_rifle` is your own hands and forearms for first person, in the gun's frame
-  (`Models::hands`; only the rifle has them so far).
+  `hands_<gun>` is your own hands and forearms for first person, in the gun's frame
+  (`Models::hands`; the grips are in `HANDS`).
+- `props.py`: grenade, charge, rocket, ammo pouch, ammo crate, health pack, vehicle pad, and the
+  control points' mast and banner (`Models::prop`). The top of the file says where each one's
+  origin is. `POLE_HEIGHT` must match the one in `client/src/conquest.rs`.
 - `soldier.py`: the soldiers, one model per class (`soldier_<class>`) on one skeleton: a shared
   body (`plates`) plus each class's helmet, shoulders and kit (`_kit`). The assault's file has
   the animations everyone plays; the others only need `idle`. Rigid pieces attached to bones (no
@@ -52,11 +55,12 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
   vents, hatches). No cartoon proportions.
 - **The Wasp**: an open canoe-like hull with two cockpits in tandem on a ground-effect wing
   (straight leading edge, trailing edges running back to the tail, tips drooped to hover
-  skids), no tail. The cockpit openings are placed from the seat positions in the spec.
+  skids), winglets, twin nozzles, no tail. The cockpit openings are placed from the seat positions in the spec.
 - **Hover vehicles** (tank, buggy): low and sleek. One faceted wedge hull (`Part.hull`) slung
   between two full-length hover nacelles (`vehicles.nacelle`), dark paint, and thin light lines
-  (`TeamGlow`) tracing the edges, the nacelles' undersides and the tail. No skirts, grilles or
-  other tracked-tank furniture. The gunship shares the paint and light lines, with an attack
+  (`TeamGlow`) tracing the edges, the nacelles' undersides and the tail. Raised armour
+  plates (`plates` on a hull's `side_face`), fans, vents, lamps and stowage break up the big faces
+  and give the scale; no skirts, wheels or tracks. The gunship shares the paint and light lines, with an attack
   helicopter's tandem stepped cockpit (gunner's canopy low in the nose, pilot's behind and
   above), a nose sensor, and missile racks under the stub wings (at `MISSILE_PYLONS`).
 - **Palette** (`lib.SURFACES` and `lib.MATERIALS`, no textures): dark paint (graphite tank and gunship, slate
@@ -73,8 +77,8 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
   colours: they read as a team (a yellow helmet did).
 - **Guns**: `GunMetal` (receivers, barrels) and `Polymer` (lower receivers, stocks) with `Dark`
   and `Trim` details, `Glow` charge pips, cell windows and muzzle emitters, a `Hazard` selector mark.
-- **Budget**: about 2,000 to 5,000 triangles for a gun, 5,000 for a soldier, 2,000 to 5,000 for a
-  vehicle; 100 to 450 KB per file. Check `scripts/bench.sh` when adding much.
+- **Budget**: about 2,000 to 5,000 triangles for a gun, 5,000 for a soldier, 5,000 to 11,000
+  for a vehicle, 600 to 3,000 for a prop. Check `scripts/bench.sh` when adding much.
 
 ## Names the game relies on
 
@@ -84,6 +88,6 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
 | guns     | `Muzzle`                         | where shots and flashes start                |
 | soldier  | `hips`, `spine`, `WeaponSocket`  | leg yaw, aim pitch, the held gun             |
 | soldier_assault | animations `idle run sprint jump sit ride death facedown` | animation state       |
-| any      | materials `Team`, `TeamGlow`     | team colours (players; vehicles' light lines) |
+| any      | materials `Team`, `TeamGlow`     | team colours (players; vehicles' light lines; props) |
 
 `cargo test -p client` checks these are present.

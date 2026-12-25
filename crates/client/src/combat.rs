@@ -3,7 +3,7 @@
 //! None of this decides anything. The server owns hits and damage; these are cosmetic bolts that
 //! fly the same ballistic path as the server's projectiles, so they look right.
 
-use crate::models::TeamTint;
+use crate::models::{Models, Prop, TeamTint};
 use crate::player::{FpsCamera, LocalPlayer};
 use avian3d::prelude as av;
 use bevy::prelude::*;
@@ -62,14 +62,8 @@ struct CombatAssets {
     heavy_bolt: Handle<StandardMaterial>,
     wasp_bolt: Handle<StandardMaterial>,
     shell_bolt: Handle<StandardMaterial>,
-    grenade: Handle<Mesh>,
-    grenade_material: Handle<StandardMaterial>,
-    charge: Handle<Mesh>,
-    charge_materials: [Handle<StandardMaterial>; 2],
     impact: Handle<Mesh>,
     impact_material: Handle<StandardMaterial>,
-    rocket_body: Handle<Mesh>,
-    rocket_material: Handle<StandardMaterial>,
     rocket_flame: Handle<Mesh>,
     smoke: Handle<Mesh>,
     smoke_material: Handle<StandardMaterial>,
@@ -159,21 +153,8 @@ fn init_assets(
         wasp_bolt: materials.add(glow(LinearRgba::rgb(2.4, 0.75, 0.08))),
         // White-hot with a red-orange edge to the glow: the tank's shell.
         shell_bolt: materials.add(glow(LinearRgba::rgb(3.0, 1.2, 0.35))),
-        grenade: meshes.add(Sphere::new(0.12).mesh().ico(1).unwrap()),
-        grenade_material: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.15, 0.15, 0.15),
-            emissive: LinearRgba::rgb(3.0, 0.4, 0.1),
-            ..default()
-        }),
-        charge: meshes.add(Cuboid::new(0.32, 0.2, 0.32)),
-        charge_materials: [
-            materials.add(StandardMaterial { base_color: shared::conquest::Team::Cobalt.color(), emissive: LinearRgba::rgb(0.2, 0.5, 2.0), ..default() }),
-            materials.add(StandardMaterial { base_color: shared::conquest::Team::Ember.color(), emissive: LinearRgba::rgb(2.0, 0.6, 0.1), ..default() }),
-        ],
         impact: meshes.add(Sphere::new(0.18).mesh().ico(1).unwrap()),
         impact_material: materials.add(glow(LinearRgba::rgb(1.0, 0.85, 0.5))),
-        rocket_body: meshes.add(Cylinder::new(0.075, 0.75).mesh().resolution(8)),
-        rocket_material: materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.33, 0.3), perceptual_roughness: 0.6, ..default() }),
         rocket_flame: meshes.add(Sphere::new(0.16).mesh().ico(1).unwrap()),
         smoke: meshes.add(Sphere::new(0.5).mesh().ico(1).unwrap()),
         smoke_material: materials.add(StandardMaterial {
@@ -188,6 +169,7 @@ fn init_assets(
 fn spawn_tracer(
     commands: &mut Commands,
     assets: &CombatAssets,
+    models: &Models,
     origin: Vec3,
     velocity: Vec3,
     offset: Vec3,
@@ -208,8 +190,8 @@ fn spawn_tracer(
         // A glowing grenade you can follow round its arc (with a thin smoke trail).
         commands.spawn((
             tracer,
-            Mesh3d(assets.grenade.clone()),
-            MeshMaterial3d(assets.grenade_material.clone()),
+            models.prop(Prop::Grenade),
+            Visibility::default(),
             Transform::from_translation(origin + offset).with_scale(Vec3::splat(0.6)),
         ));
         return;
@@ -241,6 +223,7 @@ fn spawn_local_tracers(
     camera: Single<&GlobalTransform, With<FpsCamera>>,
     local: Query<&PlayerId, With<LocalPlayer>>,
     assets: Res<CombatAssets>,
+    models: Res<Models>,
     mut recoil: ResMut<Recoil>,
     mut sfx: MessageWriter<crate::sound::PlaySfx>,
     mut shake: Option<ResMut<crate::player::Shake>>,
@@ -273,13 +256,14 @@ fn spawn_local_tracers(
             ShotKind::Grenade => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::GrenadeLauncher)),
             ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile | ShotKind::Pulse => Vec3::ZERO,
         };
-        spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, me, true, shot.kind);
+        spawn_tracer(&mut commands, &assets, &models, shot.origin, shot.velocity, offset, me, true, shot.kind);
     }
 }
 
 fn spawn_remote_tracers(
     mut receivers: Query<&mut MessageReceiver<ShotFired>, With<Client>>,
     assets: Res<CombatAssets>,
+    models: Res<Models>,
     mut sfx: MessageWriter<crate::sound::PlaySfx>,
     mut recent: ResMut<crate::hud::pings::RecentShots>,
     flashes: crate::effects::FlashQuery,
@@ -305,7 +289,7 @@ fn spawn_remote_tracers(
             let dir = shot.velocity.normalize_or(Vec3::NEG_Z);
             let right = dir.cross(Vec3::Y).normalize_or(Vec3::X);
             let offset = right * 0.3 - Vec3::Y * 0.35;
-            spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, Some(shot.shooter), false, shot.kind);
+            spawn_tracer(&mut commands, &assets, &models, shot.origin, shot.velocity, offset, Some(shot.shooter), false, shot.kind);
         }
     }
 }
@@ -407,6 +391,7 @@ fn fly_tracers(
         let converge = (1.0 - t.age / CONVERGE_SECS).max(0.0);
         if t.kind == ShotKind::Grenade {
             transform.translation = t.pos + t.offset * converge;
+            transform.rotate_local_x(9.0 * dt); // tumbling
             continue;
         }
         *transform = bolt_transform(t.pos + t.offset * converge, t.vel, t.age * t.vel.length(), t.kind);
@@ -476,7 +461,7 @@ fn swap_viewmodel_gun(
     mut hands: Query<(Entity, &mut TeamTint), With<ViewmodelHands>>,
     current: Query<(Entity, &ViewmodelGun)>,
     mut flash: Single<&mut Transform, With<MuzzleFlash>>,
-    models: Res<crate::models::Models>,
+    models: Res<Models>,
     mut commands: Commands,
 ) {
     let (kind, tint) = local.single().map_or((WeaponKind::Rifle, TeamTint(Color::WHITE)), |(w, c)| (w.kind, TeamTint(c.0)));
@@ -490,9 +475,7 @@ fn swap_viewmodel_gun(
         commands.entity(e).despawn();
     }
     commands.spawn((ViewmodelGun(kind), models.weapon(kind), Transform::default(), ChildOf(*viewmodel)));
-    if let Some(model) = models.hands(kind) {
-        commands.spawn((ViewmodelHands, model, tint, Transform::default(), ChildOf(*viewmodel)));
-    }
+    commands.spawn((ViewmodelHands, models.hands(kind), tint, Transform::default(), ChildOf(*viewmodel)));
     flash.translation = crate::models::muzzle(kind);
 }
 
@@ -565,22 +548,21 @@ pub fn drain_cosmetic_messages(
     exploded.iter_mut().for_each(|mut r| r.receive().for_each(drop));
 }
 
-fn grenade_model(trigger: On<Add<GrenadeMarker>>, assets: Res<CombatAssets>, mut commands: Commands) {
+fn grenade_model(trigger: On<Add<GrenadeMarker>>, models: Res<Models>, mut commands: Commands) {
     commands.entity(trigger.entity).insert((
-        Mesh3d(assets.grenade.clone()),
-        MeshMaterial3d(assets.grenade_material.clone()),
+        models.prop(Prop::Grenade),
         Transform::default(),
         Visibility::default(),
     ));
 }
 
-fn charge_model(trigger: On<Add<ChargeMarker>>, charges: Query<&ChargeMarker>, assets: Res<CombatAssets>, mut commands: Commands) {
+fn charge_model(trigger: On<Add<ChargeMarker>>, charges: Query<&ChargeMarker>, models: Res<Models>, mut commands: Commands) {
     let Ok(charge) = charges.get(trigger.entity) else {
         return;
     };
     commands.entity(trigger.entity).insert((
-        Mesh3d(assets.charge.clone()),
-        MeshMaterial3d(assets.charge_materials[charge.0.index()].clone()),
+        models.prop(Prop::Charge),
+        TeamTint(charge.0.color()),
         Transform::default(),
         Visibility::default(),
     ));
@@ -611,17 +593,13 @@ struct Smoke {
 
 const SMOKE_SECS: f32 = 1.1;
 
-fn rocket_model(trigger: On<Add<RocketMarker>>, assets: Res<CombatAssets>, mut commands: Commands) {
+fn rocket_model(trigger: On<Add<RocketMarker>>, assets: Res<CombatAssets>, models: Res<Models>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .insert((RocketView { last: None, smoke_in: 0.0 }, Transform::default(), Visibility::default()))
         .with_children(|r| {
             // The body lies along -Z (the way it flies), with a glowing exhaust at the back.
-            r.spawn((
-                Mesh3d(assets.rocket_body.clone()),
-                MeshMaterial3d(assets.rocket_material.clone()),
-                Transform::from_rotation(Quat::from_rotation_x(core::f32::consts::FRAC_PI_2)),
-            ));
+            r.spawn((models.prop(Prop::Rocket), Transform::default()));
             r.spawn((
                 Mesh3d(assets.rocket_flame.clone()),
                 MeshMaterial3d(assets.heavy_bolt.clone()),

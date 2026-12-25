@@ -20,6 +20,7 @@ import bpy  # noqa: E402
 from mathutils import Vector  # noqa: E402
 
 import lib  # noqa: E402
+import props  # noqa: E402
 import vehicles  # noqa: E402
 
 try:
@@ -34,6 +35,7 @@ except ImportError:
 
 def models(specs):
     out = {name: (lambda f=f, name=name: f(specs["vehicles"][name]), False) for name, f in vehicles.BUILDERS.items()}
+    out.update({name: (f, False) for name, f in props.builders(specs).items()})
     if weapons:
         out.update({name: (f, False) for name, f in weapons.BUILDERS.items()})
     if soldier:

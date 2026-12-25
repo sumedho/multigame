@@ -33,6 +33,8 @@ FINISHES = {
 SURFACES = {
     "PaintGraphite": ((0.15, 0.19, 0.25), "Painted", 0.7),  # tank, gunship
     "PaintSlate": ((0.23, 0.31, 0.38), "Painted", 0.6),  # buggy, Wasp
+    "PanelGraphite": ((0.21, 0.26, 0.33), "Painted", 0.7),  # armour plates over each paint
+    "PanelSlate": ((0.32, 0.41, 0.48), "Painted", 0.6),
     "Trim": ((0.27, 0.29, 0.32), "Painted", 0.6),  # secondary panels
     "Dark": ((0.11, 0.12, 0.13), "Metal", 0.5),  # metal, guns, intakes
     "Rubber": ((0.07, 0.07, 0.08), "Matte", 0.25),
@@ -42,6 +44,8 @@ SURFACES = {
     "GunMetal": ((0.21, 0.23, 0.26), "Metal", 0.8),
     "Polymer": ((0.10, 0.105, 0.115), "Matte", 0.4),
     "GunPanel": ((0.36, 0.39, 0.42), "Painted", 0.6),
+    "GunOlive": ((0.25, 0.29, 0.20), "Painted", 0.6),
+    "Brass": ((0.72, 0.55, 0.22), "Metal", 0.4),
     # Soldiers: armour plate, and each class's cloth and kit.
     "Armor": ((0.24, 0.27, 0.31), "Painted", 0.7),
     "ArmorLight": ((0.38, 0.41, 0.44), "Painted", 0.5),
@@ -62,6 +66,9 @@ MATERIALS = {
     "Glass": ((0.10, 0.16, 0.20), 0.08, 0.6, 0.0),
     "Glow": ((0.25, 0.90, 1.00), 0.4, 0.0, 6.0),  # engines, hover pads, energy cells
     "Light": ((1.00, 0.85, 0.55), 0.4, 0.0, 4.0),  # lamps
+    "Alert": ((1.00, 0.28, 0.06), 0.4, 0.0, 6.0),  # live explosives
+    "Heal": ((0.25, 1.00, 0.45), 0.4, 0.0, 4.0),  # health
+    "Ammo": ((1.00, 0.72, 0.18), 0.4, 0.0, 2.5),  # energy cells
     # "Team" pieces are recoloured in the game to the team colour: a player's plates, and the
     # light lines of the tank and buggy (which take their crew's colour).
     "Team": ((0.80, 0.80, 0.80), 0.6, 0.1, 0.0),
@@ -253,6 +260,17 @@ class Part:
             return [c + (u * math.cos(t) + w * math.sin(t)) * r for t in (2 * math.pi * i / sides for i in range(sides))]
 
         self.ring_strip([ring(a, radius), ring(b, rb)], mat)
+
+    def tube(self, a, b, outer, inner, mat, sides=10, outer_b=None, inner_b=None):
+        """An open pipe from a to b with walls: muzzles, nozzles, eyecups. It can flare towards b."""
+        a, b = Vector(a), Vector(b)
+        axis = (b - a).normalized()
+        helper = Vector((0, 1, 0)) if abs(axis.y) < 0.9 else Vector((1, 0, 0))
+        u = axis.cross(helper).normalized()
+        w = axis.cross(u)
+        ring = lambda c, r: [c + (u * math.cos(t) + w * math.sin(t)) * r for t in (2 * math.pi * i / sides for i in range(sides))]
+        out_b, in_b = outer_b or outer, inner_b or inner
+        self.ring_strip([ring(a, outer), ring(b, out_b), ring(b, in_b), ring(a, inner), ring(a, outer)], mat, cap_start=False, cap_end=False)
 
     def wing(self, root, tip, root_chord, tip_chord, thickness, mat, sweep=0.0, tip_thickness=None):
         """A tapered flat slab from `root` to `tip` (centres of the leading/trailing midline),
