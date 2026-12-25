@@ -20,7 +20,7 @@ use shared::conquest::{ControlPoint, MatchState, PointState, Team};
 use shared::level::{NO_RUBBLE, Rubble, yaw_towards_center};
 use shared::movement::step_player;
 use shared::protocol::*;
-use shared::vehicle::{Seated, Vehicle, VehicleHealth, vehicle_hit, vehicle_obstacles};
+use shared::vehicle::{MissileRack, Seat, Seated, Vehicle, VehicleHealth, vehicle_hit, vehicle_obstacles};
 use shared::classes::{Class, Gadget};
 use shared::lockon::{LOCK_GRACE, LOCK_RANGE, LOCK_TICKS, LockOn, MISSILE_SEEKER_CONE, MISSILE_TURN_RATE, MissileMarker, lock_cone, lockable};
 use shared::weapon::{self, RESPAWN_TICKS, ShotKind};
@@ -41,7 +41,7 @@ impl Plugin for CombatPlugin {
         app.init_resource::<DamageQueue>().init_resource::<Explosions>().init_resource::<BlockHealth>().add_systems(
             FixedUpdate,
             (
-                (update_locks, simulate_players, drown, record_history, guide_rockets, step_projectiles)
+                (update_locks, simulate_players, fire_missiles, drown, record_history, guide_rockets, step_projectiles)
                     .chain()
                     .in_set(CombatSystems),
                 (resolve_explosions, resolve_damage).chain().in_set(ResolveDamage),
@@ -122,10 +122,12 @@ pub struct Damage {
 #[derive(Resource, Default)]
 pub struct DamageQueue(pub Vec<Damage>);
 
-/// How far back lag compensation can rewind: about 310ms. Clients with a worse connection than
-/// that have to lead their targets a little; this stops a very laggy client from hitting people
-/// who have long since reached cover.
-const HISTORY_TICKS: usize = 20;
+/// How far back lag compensation can rewind: half a second. That has to cover how far in the
+/// past a client draws other players (the interpolation delay) plus its round trip to the server
+/// and back, so it's enough for a ping of 300 ms or so. Clients with a worse connection than that
+/// have to lead their targets a little; this stops a very laggy client from hitting people who
+/// have long since reached cover.
+const HISTORY_TICKS: usize = 32;
 
 /// Recent positions of a player, newest last, for lag compensation.
 #[derive(Component, Default)]
@@ -188,7 +190,7 @@ pub fn shot_cause(kind: ShotKind, headshot: bool) -> KillCause {
     match kind {
         ShotKind::Shell => KillCause::Shell,
         ShotKind::Autocannon => KillCause::Autocannon,
-        ShotKind::Rocket | ShotKind::Missile => KillCause::Rocket,
+        ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile => KillCause::Rocket,
         ShotKind::Grenade => KillCause::Grenade,
         ShotKind::Pulse => KillCause::Pulse,
         _ if headshot => KillCause::Headshot,
@@ -434,12 +436,70 @@ fn update_locks(
 
 type Target<'a> = (Entity, &'a Position, &'a PositionHistory, &'a Health, &'a Team, Option<&'a Seated>);
 
+type MissileCrew<'a> =
+    (Entity, &'a PlayerId, &'a Team, &'a Seated, &'a ActionState<PlayerInput>, Option<&'a ControlledBy>, &'a Health);
+
+/// The gunship's gunner (in its [`Seat::Weapons`]) sends a missile off the racks with each pull
+/// of the trigger, and steers it by keeping the trigger held (see `guide_rockets`). With nobody
+/// in that seat the racks stay full: the pilot only has the cannon.
+fn fire_missiles(
+    mut racks: Query<(Entity, &av::Position, &av::Rotation, &mut MissileRack)>,
+    gunners: Query<MissileCrew>,
+    links: Query<&InterpolationDelay, With<ClientOf>>,
+    matches: Query<&MatchState>,
+    mut sender: ServerMultiMessageSender,
+    server: Single<&Endpoint, With<Server>>,
+    mut commands: Commands,
+) {
+    let live = matches.iter().next().is_none_or(|m| m.live());
+    for (vehicle, vpos, vrot, mut rack) in &mut racks {
+        let gunner = gunners.iter().find(|g| g.3.vehicle == vehicle && g.3.seat == Seat::Weapons && g.6.is_alive());
+        let mut next = *rack;
+        let fired = next.step(live && gunner.is_some_and(|g| g.4.0.fire));
+        if next != *rack {
+            *rack = next;
+        }
+        let Some((shooter, id, team, _, input, controlled_by, _)) = gunner.filter(|_| fired) else {
+            continue;
+        };
+        let kind = ShotKind::WingMissile;
+        let (origin, velocity) = shared::vehicle::missile_shot(vpos.0, vrot.0, &input.0.look, next.ammo);
+        commands.spawn((
+            Projectile {
+                shooter,
+                shooter_vehicle: Some(vehicle),
+                team: *team,
+                kind,
+                pos: origin,
+                vel: velocity,
+                ticks_left: kind.spec().lifetime_ticks,
+                delay: controlled_by.and_then(|c| links.get(c.owner).ok()).copied().unwrap_or_default(),
+                guided: true,
+                homing: None,
+            },
+            // Steered, so replicated and drawn where the server says (like the engineer's rocket).
+            Name::new("Rocket"),
+            RocketMarker(id.0),
+            Position(origin),
+            Replicate::to_clients(NetworkTarget::All),
+            InterpolationTarget::to_clients(NetworkTarget::All),
+        ));
+        // Nobody predicts these, so everyone (the gunner too) hears it from this.
+        let msg = ShotFired { shooter: id.0, kind, origin, velocity };
+        if let Err(e) = sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::All) {
+            warn!("Failed to send ShotFired: {e:?}");
+        }
+    }
+}
+
 /// Guided rockets turn towards whatever their shooter is aiming at, while the shooter holds the
-/// trigger with the launcher out (alive, on foot). Letting go ends the guidance for good.
+/// trigger: the engineer with the launcher out (alive, on foot), or the gunship's gunner in their
+/// seat, looking through the nose sight. Letting go ends the guidance for good.
 fn guide_rockets(
     mut rockets: Query<(Entity, &mut Projectile)>,
     shooters: Query<(&Position, &Weapon, &Health, &ActionState<PlayerInput>, Option<&Seated>)>,
     targets: Query<(&av::Position, &av::LinearVelocity, Option<&shared::lockon::Flares>)>,
+    poses: Query<(&av::Position, &av::Rotation), With<Vehicle>>,
     rubble: Query<&Rubble>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<EventLog>,
@@ -475,15 +535,26 @@ fn guide_rockets(
         if !p.guided {
             continue;
         }
-        let guiding = shooters.get(p.shooter).ok().filter(|(_, w, h, input, seated)| {
-            h.is_alive() && seated.is_none() && input.0.fire && w.kind == weapon::WeaponKind::Launcher
-        });
-        let Some((pos, _, _, input, _)) = guiding else {
+        // Where the shooter is looking from, if they're still guiding it.
+        let guiding = shooters.get(p.shooter).ok().filter(|(_, _, h, input, _)| h.is_alive() && input.0.fire).and_then(
+            |(pos, w, _, input, seated)| {
+                let eye = match (p.kind, seated) {
+                    (ShotKind::WingMissile, Some(s)) if s.seat == Seat::Weapons && Some(s.vehicle) == p.shooter_vehicle => {
+                        poses.get(s.vehicle).ok().map(|(vpos, vrot)| shared::vehicle::weapons_eye(vpos.0, vrot.0))?
+                    }
+                    (ShotKind::Rocket, None) if w.kind == weapon::WeaponKind::Launcher => {
+                        pos.0 + Vec3::Y * shared::movement::EYE_HEIGHT
+                    }
+                    _ => return None,
+                };
+                Some((eye, input))
+            },
+        );
+        let Some((eye, input)) = guiding else {
             p.guided = false;
             continue;
         };
         // Where the crosshair is: the first thing along the aim, or far out along it.
-        let eye = pos.0 + Vec3::Y * shared::movement::EYE_HEIGHT;
         let far = eye + weapon::look_direction(&input.0.look) * weapon::ROCKET_GUIDE_RANGE;
         let target = weapon::level_hit(eye, far, rubble).map_or(far, |t| eye.lerp(far, t));
         let at = p.pos;
@@ -528,18 +599,23 @@ fn step_projectiles(
                 continue;
             }
             let feet = history.rewind(&p.delay, now, pos.0);
-            if let Some((t, head)) = weapon::player_hit(a, b, feet) {
+            // (Sitting in a vehicle: from the hips up.)
+            let sitting = seated.is_some_and(|s| vehicles.get(s.vehicle).is_ok_and(|v| v.1.seat_sits(s.seat)));
+            if let Some((t, head)) = weapon::player_hit_in(a, b, feet, sitting) {
                 let cause = if head { KillCause::Headshot } else { KillCause::Plasma };
                 consider(t, Some((DamageTarget::Player(target), cause)));
             }
         }
-        // Vehicles, also at their rewound poses.
+        // Vehicles, also at their rewound poses. (And how much more the hit does for where it
+        // lands: the tank's rear and top.)
+        let mut armor: Vec<(Entity, f32)> = Vec::new();
         for (vehicle, kind, pos, rot, history) in &vehicles {
             if Some(vehicle) == p.shooter_vehicle {
                 continue;
             }
             let (pos, rot) = history.rewind(&p.delay, now, (pos.0, rot.0));
             if let Some(t) = vehicle_hit(*kind, a, b, pos, rot) {
+                armor.push((vehicle, shared::vehicle::armor_factor(*kind, pos, rot, a.lerp(b, t), b - a)));
                 consider(t, Some((DamageTarget::Vehicle(vehicle), KillCause::Plasma)));
             }
         }
@@ -553,7 +629,10 @@ fn step_projectiles(
                 if let Some((target, cause)) = hit {
                     let amount = match (target, cause) {
                         _ if !armed => weapon::DUD_DAMAGE,
-                        (DamageTarget::Vehicle(_), _) => spec.vehicle_damage,
+                        (DamageTarget::Vehicle(v), _) => {
+                            let factor = armor.iter().find(|(e, _)| *e == v).map_or(1.0, |(_, f)| *f);
+                            (spec.vehicle_damage as f32 * factor).round() as u16
+                        }
                         (_, KillCause::Headshot) => spec.head_damage,
                         _ => spec.body_damage,
                     };
@@ -742,9 +821,16 @@ fn resolve_damage(
     server: Single<&Endpoint, With<Server>>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<EventLog>,
+    mut awards: ResMut<crate::score::Awards>,
+    mut assists: ResMut<crate::score::Assists>,
+    points: Query<(&ControlPoint, &PointState)>,
     mut commands: Commands,
 ) {
     let tick = timeline.tick();
+    // Whether a spot is on a point this team holds (kills there are "defence").
+    let held_by = |at: Vec3, team: Team| {
+        points.iter().any(|(cp, state)| state.owner == Some(team) && shared::conquest::in_zone(&cp.def(), at))
+    };
     let mut pending: Vec<Damage> = std::mem::take(&mut queue.0);
     // No damage between rounds.
     if matches.iter().next().is_some_and(|m| !m.live()) {
@@ -799,6 +885,13 @@ fn resolve_damage(
                     log.push(tick, GameEvent::VehicleDestroyed { vehicle: vehicle.to_bits(), kind, by: attacker_name.clone(), cause: d.cause });
                     commands.entity(vehicle).despawn();
                     send_reliable(&mut sender, &server, &Exploded { at, radius: 6.0 }, NetworkTarget::All);
+                    // Points for destroying one with the enemy in it.
+                    let enemy_aboard = players.iter().any(|(_, _, _, _, team, seated, ..)| {
+                        seated.is_some_and(|s| s.vehicle == vehicle) && attacker_team.is_some_and(|t| t != *team)
+                    });
+                    if enemy_aboard && !attacker_aboard {
+                        awards.0.push((d.attacker, ScoreReason::VehicleDestroyed));
+                    }
                     // Everyone inside goes with it.
                     for (occupant, _, _, _, _, seated, ..) in &players {
                         if seated.is_some_and(|s| s.vehicle == vehicle) {
@@ -845,6 +938,9 @@ fn resolve_damage(
                 let amount = if d.amount == u16::MAX { d.amount } else { ((d.amount as f32 * cover).round() as u16).max(1) };
                 health.hp = health.hp.saturating_sub(amount);
                 let kill = health.hp == 0;
+                if d.attacker != victim {
+                    assists.hurt(victim, d.attacker, amount, tick.0);
+                }
                 if kill {
                     health.respawn_in = RESPAWN_TICKS;
                     score.deaths += 1;
@@ -895,9 +991,19 @@ fn resolve_damage(
                         && let Ok((_, _, _, mut killer_score, ..)) = players.get_mut(d.attacker)
                     {
                         killer_score.kills += 1;
+                        awards.0.push((d.attacker, ScoreReason::Kill));
+                        // On a point their team holds (the killer, or the one they stopped).
+                        if let (Some(team), Some(from)) = (attacker_team, attacker_pos)
+                            && (held_by(victim_at, team) || held_by(from, team))
+                        {
+                            awards.0.push((d.attacker, ScoreReason::Defence));
+                        }
+                    }
+                    for helper in assists.on_kill(victim, d.attacker, tick.0) {
+                        awards.0.push((helper, ScoreReason::Assist));
                     }
                     info!("{killer:?} eliminated {victim_peer:?} ({:?})", d.cause);
-                    let feed = KillFeed { killer, victim: victim_peer, cause: d.cause };
+                    let feed = KillFeed { killer, victim: victim_peer, cause: d.cause, from: d.from };
                     send_reliable(&mut sender, &server, &feed, NetworkTarget::All);
                 }
             }

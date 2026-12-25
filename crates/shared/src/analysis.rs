@@ -95,12 +95,12 @@ mod tests {
     fn a_ridge_hides_what_is_behind_it() {
         let mut m = parse(DEFAULT_MAP_JSON).unwrap();
         // Somewhere with nothing else on the map.
-        m.features = vec![Feature::Ridge { points: vec![[80.0, 140.0], [120.0, 140.0]], width: 12.0, height: 6.0 }];
+        m.features = vec![Feature::Ridge { points: vec![[-120.0, 150.0], [-80.0, 150.0]], width: 12.0, height: 6.0 }];
         let grid = Grid::build(&m);
-        let a = Vec3::new(100.0, grid.height(100.0, 125.0), 125.0);
-        let b = Vec3::new(100.0, grid.height(100.0, 155.0), 155.0);
+        let a = Vec3::new(-100.0, grid.height(-100.0, 135.0), 135.0);
+        let b = Vec3::new(-100.0, grid.height(-100.0, 165.0), 165.0);
         assert!(!can_see(&grid, &[], a, b), "the ridge should block the view");
-        let c = Vec3::new(100.0, grid.height(100.0, 132.0), 132.0);
+        let c = Vec3::new(-100.0, grid.height(-100.0, 142.0), 142.0);
         assert!(can_see(&grid, &[], a, c), "same side of the ridge");
     }
 

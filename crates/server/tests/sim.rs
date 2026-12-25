@@ -8,7 +8,7 @@ use game_server::sim::Sim;
 use shared::classes::{Class, Gadget, JET_FUEL};
 use shared::conquest::{CAPTURE_SECS, Team, points};
 use shared::protocol::*;
-use shared::vehicle::{BUGGY_MAX_HEALTH, Seat, Vehicle};
+use shared::vehicle::{BUGGY_HALF, BUGGY_MAX_HEALTH, Seat, Vehicle};
 use shared::weapon::{BODY_DAMAGE, MAX_HEALTH, RESPAWN_TICKS, ShotKind};
 
 /// A spot in the open, away from blocks and vehicles: the map's flat test range.
@@ -187,11 +187,108 @@ fn second_player_in_becomes_gunner() {
     let gunner = sim.spawn_player_on(Team::Cobalt, sim.pos(driver) + Vec3::Z * 0.5);
     sim.interact(driver);
     sim.interact(gunner);
-    assert_eq!(sim.seat(gunner).map(|s| (s.vehicle, s.seat)), Some((v, Seat::Gunner)));
+    assert_eq!(sim.seat(gunner).map(|s| (s.vehicle, s.seat)), Some((v, Seat::Weapons)));
     // A third doesn't fit.
     let third = sim.spawn_player_on(Team::Cobalt, sim.pos(driver) - Vec3::Z * 0.5);
     sim.interact(third);
     assert!(sim.seat(third).is_none());
+}
+
+fn shots_of(sim: &mut Sim, kind: ShotKind) -> usize {
+    let world = sim.world();
+    world.query::<&game_server::combat::Projectile>().iter(world).filter(|p| p.kind == kind).count()
+}
+
+#[test]
+fn the_buggys_gunner_fires_its_deck_gun_until_it_overheats() {
+    let mut sim = Sim::new();
+    let (driver, v) = crewed(&mut sim, Vehicle::Buggy, Team::Cobalt, OPEN_(), 0.0);
+    // The driver has no gun.
+    sim.hold(driver, PlayerInput { fire: true, ..default() }, 20);
+    assert_eq!(shots_of(&mut sim, ShotKind::Mounted), 0);
+    let gunner = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::X * 2.5);
+    sim.interact(gunner);
+    sim.step(2);
+    assert_eq!(sim.seat(gunner).map(|s| s.seat), Some(Seat::Weapons));
+    // Up and away, so the rounds are still in the air to count.
+    let up = Look { yaw: 0.0, pitch: 0.6 };
+    sim.hold(gunner, PlayerInput { fire: true, look: up, ..default() }, 60);
+    let fired = shots_of(&mut sim, ShotKind::Mounted);
+    assert!((9..=11).contains(&fired), "about ten rounds a second: {fired}");
+    // Their own weapon stays put.
+    let own = sim.get::<Weapon>(gunner).kind.spec().shot;
+    assert_eq!(shots_of(&mut sim, own), 0);
+    sim.hold(gunner, PlayerInput { fire: true, look: up, ..default() }, 64 * 5);
+    assert!(sim.get::<shared::vehicle::MountedGun>(v).overheated, "five seconds of holding it down overheats it");
+}
+
+#[test]
+fn c_changes_seats_when_the_other_is_free() {
+    let mut sim = Sim::new();
+    let (driver, v) = crewed(&mut sim, Vehicle::Buggy, Team::Cobalt, OPEN_(), 0.0);
+    let press = |sim: &mut Sim, p: Entity| {
+        sim.hold(p, PlayerInput { switch_seat: true, ..default() }, 2);
+        sim.hold(p, PlayerInput::default(), 2);
+    };
+    press(&mut sim, driver);
+    assert_eq!(sim.seat(driver).map(|s| (s.vehicle, s.seat)), Some((v, Seat::Weapons)));
+    // Not straight back again...
+    press(&mut sim, driver);
+    assert_eq!(sim.seat(driver).map(|s| s.seat), Some(Seat::Weapons));
+    // ...but after a moment.
+    sim.step(shared::vehicle::SEAT_SWITCH_TICKS as u32);
+    press(&mut sim, driver);
+    assert_eq!(sim.seat(driver).map(|s| s.seat), Some(Seat::Driver));
+    // And not into a seat someone's in.
+    let mate = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::X * 2.5);
+    sim.interact(mate);
+    sim.step(shared::vehicle::SEAT_SWITCH_TICKS as u32);
+    press(&mut sim, driver);
+    assert_eq!(sim.seat(driver).map(|s| s.seat), Some(Seat::Driver));
+    assert_eq!(sim.seat(mate).map(|s| s.seat), Some(Seat::Weapons));
+}
+
+#[test]
+fn a_tanks_rear_is_its_weak_spot() {
+    // The same rocket into the front, and into the back.
+    let hit = |from_behind: bool| {
+        let mut sim = Sim::new();
+        // The tank faces -Z; the engineer is in front of it, or behind.
+        let (_, tank) = crewed(&mut sim, Vehicle::Tank, Team::Ember, OPEN_(), 0.0);
+        let eng = engineer_with_launcher(&mut sim, OPEN_() + Vec3::Z * if from_behind { 25.0 } else { -25.0 });
+        let full = sim.hull(tank);
+        for _ in 0..120 {
+            let look = sim.aim_at(eng, sim.vehicle_pose(tank).0);
+            sim.set_input(eng, PlayerInput { slot: 2, fire: true, look, ..default() });
+            sim.step(1);
+            if sim.hull(tank) < full {
+                break;
+            }
+        }
+        full - sim.hull(tank)
+    };
+    let rocket = ShotKind::Rocket.spec().vehicle_damage;
+    assert_eq!(hit(false), rocket);
+    assert_eq!(hit(true), (rocket as f32 * Vehicle::Tank.spec().rear_armor).round() as u16);
+}
+
+#[test]
+fn a_tanks_turret_takes_a_moment_to_come_round() {
+    let mut sim = Sim::new();
+    let (driver, tank) = crewed(&mut sim, Vehicle::Tank, Team::Cobalt, OPEN_(), 0.0);
+    // Looking ahead, then suddenly off to the left, firing at once: the shell leaves along where
+    // the gun still points (hardly turned), not along the view.
+    sim.hold(driver, PlayerInput { look: Look { yaw: 0.0, pitch: 0.1 }, ..default() }, 64);
+    let left = Look { yaw: 1.5, pitch: 0.1 };
+    sim.hold(driver, PlayerInput { fire: true, look: left, ..default() }, 2);
+    let world = sim.world();
+    let vel = world.query::<&game_server::combat::Projectile>().iter(world).find(|p| p.kind == ShotKind::Shell).map(|p| p.vel).expect("a shell");
+    let yaw = (-vel.x).atan2(-vel.z);
+    assert!(yaw > 0.0 && yaw < 0.2, "the gun has barely started round: {yaw}");
+    // A second later it's there.
+    sim.hold(driver, PlayerInput { look: left, ..default() }, 70);
+    let aim = sim.get::<shared::vehicle::VehicleWeapon>(tank).aim_yaw;
+    assert!((aim - 1.5).abs() < 1e-3, "{aim}");
 }
 
 #[test]
@@ -298,6 +395,86 @@ fn standing_on_a_point_captures_it() {
         sim.events_where(|e| matches!(e, GameEvent::PointCaptured { point: 'C', team: Team::Ember })).len(),
         1
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Score
+// ---------------------------------------------------------------------------------------------
+
+fn scored(sim: &Sim, who: Entity) -> Vec<ScoreReason> {
+    let peer = game_server::events::peer_name(sim.get::<PlayerId>(who).0);
+    sim.events_where(|e| matches!(e, GameEvent::Scored { peer: p, .. } if *p == peer))
+        .into_iter()
+        .filter_map(|e| if let GameEvent::Scored { reason, .. } = e { Some(reason) } else { None })
+        .collect()
+}
+
+#[test]
+fn taking_a_point_scores_for_everyone_on_it() {
+    let mut sim = Sim::new();
+    let c = points()[2];
+    let on = sim.spawn_player_on(Team::Ember, c.pos + Vec3::new(6.0, 0.0, -2.0));
+    let off = sim.spawn_player_on(Team::Ember, OPEN_());
+    sim.step_secs(CAPTURE_SECS + 0.5);
+    assert_eq!(scored(&sim, on), [ScoreReason::Capture]);
+    assert_eq!(sim.get::<Score>(on).points, ScoreReason::Capture.points());
+    assert_eq!(sim.get::<Score>(off).points, 0, "not for those elsewhere");
+}
+
+#[test]
+fn kills_and_assists_score() {
+    let mut sim = Sim::new();
+    let victim = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -15.0));
+    let helper = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(-4.0, 0.0, 0.0));
+    let killer = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(4.0, 0.0, 0.0));
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 2);
+    let chest = |sim: &Sim| sim.pos(victim) + Vec3::Y * 1.0;
+    // The helper does about half the work, then the killer finishes it.
+    while sim.health(victim).hp > 50 {
+        shoot_at(&mut sim, helper, chest, 1);
+    }
+    sim.set_input(helper, PlayerInput::default());
+    sim.step(20);
+    while sim.health(victim).is_alive() {
+        shoot_at(&mut sim, killer, chest, 1);
+    }
+    sim.step(2);
+    assert_eq!(scored(&sim, killer), [ScoreReason::Kill]);
+    assert_eq!(scored(&sim, helper), [ScoreReason::Assist]);
+    let s = sim.get::<Score>(killer);
+    assert_eq!((s.kills, s.points), (1, ScoreReason::Kill.points()));
+    assert_eq!(sim.get::<Score>(helper).kills, 0);
+}
+
+#[test]
+fn a_kill_on_your_own_point_is_also_defence() {
+    let mut sim = Sim::new();
+    let c = points()[2];
+    sim.set_point('C', Some(Team::Cobalt));
+    // Two clear spots on the point, 4 m apart, with a clear line between them (there's a house
+    // and sandbags at C).
+    let chest = Vec3::Y * 1.0;
+    let clear = |p: Vec3| shared::conquest::in_zone(&c, p) && !shared::movement::collides_with_level(p, &shared::level::NO_RUBBLE);
+    let ground = |x: f32, z: f32| Vec3::new(x, shared::terrain::height(x, z), z);
+    let (from, spot) = (-8..=8)
+        .flat_map(|i| (-8..=8).map(move |k| (i as f32 * 1.5, k as f32 * 1.5)))
+        .map(|(dx, dz)| (ground(c.pos.x + dx, c.pos.z + dz), ground(c.pos.x + dx + 4.0, c.pos.z + dz)))
+        .find(|(a, b)| {
+            clear(*a) && clear(*b) && shared::weapon::level_hit(*a + chest, *b + chest, &shared::level::NO_RUBBLE).is_none()
+        })
+        .expect("two clear spots on the point");
+    let defender = sim.spawn_player_on(Team::Cobalt, from);
+    let attacker = sim.spawn_player_on(Team::Ember, spot);
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 2);
+    for _ in 0..200 {
+        if !sim.health(attacker).is_alive() {
+            break;
+        }
+        shoot_at(&mut sim, defender, |sim| sim.pos(attacker) + Vec3::Y * 1.0, 1);
+    }
+    sim.step(2);
+    assert!(!sim.health(attacker).is_alive(), "attacker at {} hp {}, defender at {}", sim.pos(attacker), sim.health(attacker).hp, sim.pos(defender));
+    assert_eq!(scored(&sim, defender), [ScoreReason::Kill, ScoreReason::Defence]);
 }
 
 #[test]
@@ -525,6 +702,60 @@ fn recon_jetpack_flies() {
     assert!(sim.pos(p).y > OPEN_().y + 5.0, "should be flying: {}", sim.pos(p));
 }
 
+#[test]
+fn recon_jetpack_is_quick_and_fast() {
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.set_class(p, Class::Recon);
+    sim.step(4);
+    // Lifts off at once: well up within a quarter of a second.
+    let start = sim.pos(p);
+    sim.hold(p, PlayerInput { gadget: true, ..default() }, 16);
+    assert!(sim.pos(p).y > start.y + 0.6, "slow lift-off: {}", sim.pos(p).y - start.y);
+
+    // Carries you sideways faster than sprinting (9.5 m/s), without holding sprint.
+    sim.hold(p, PlayerInput::default(), 64);
+    sim.world().get_mut::<Gadget>(p).unwrap().fuel = JET_FUEL;
+    let start = sim.pos(p);
+    sim.hold(p, PlayerInput { gadget: true, forward: 1, ..default() }, 64);
+    let moved = (sim.pos(p) - start).with_y(0.0).length();
+    assert!(moved > 10.0, "jetted only {moved} m in a second");
+
+    // Catches a fall quickly: falling at 20 m/s, it's climbing again within 0.6 s.
+    sim.teleport(p, OPEN_() + Vec3::Y * 40.0);
+    sim.world().get_mut::<Velocity>(p).unwrap().0 = Vec3::NEG_Y * 20.0;
+    sim.world().get_mut::<Gadget>(p).unwrap().fuel = JET_FUEL;
+    sim.hold(p, PlayerInput { gadget: true, ..default() }, 38);
+    let vy = sim.get::<Velocity>(p).y;
+    assert!(vy > 0.0, "still falling at {vy} m/s");
+}
+
+#[test]
+fn recon_jetpack_flies_where_you_look() {
+    let mut sim = Sim::new();
+    let p = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.set_class(p, Class::Recon);
+    sim.step(4);
+    let fly = |sim: &mut Sim, pitch: f32, at: Vec3| {
+        sim.teleport(p, at);
+        sim.world().get_mut::<Velocity>(p).unwrap().0 = Vec3::ZERO;
+        sim.world().get_mut::<Gadget>(p).unwrap().fuel = JET_FUEL;
+        let look = Look { yaw: 0.0, pitch };
+        sim.hold(p, PlayerInput { gadget: true, forward: 1, look, ..default() }, 48);
+        sim.pos(p) - at
+    };
+    let high = OPEN_() + Vec3::Y * 30.0;
+    // Looking steeply up: mostly up.
+    let up = fly(&mut sim, 1.2, OPEN_());
+    assert!(up.y > 6.0 && up.y > -up.z * 1.5, "looking up went {up}");
+    // Looking level: forward (-Z), holding its height.
+    let level = fly(&mut sim, 0.0, high);
+    assert!(-level.z > 7.0 && level.y.abs() < 2.5, "looking level went {level}");
+    // Looking down: a dive.
+    let down = fly(&mut sim, -0.8, high);
+    assert!(down.y < -4.0 && -down.z > 4.0, "looking down went {down}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tank and gunship
 // ---------------------------------------------------------------------------------------------
@@ -562,6 +793,49 @@ fn the_tank_is_slower_than_the_buggy() {
     let buggy_moved = sim.vehicle_pose(buggy).0.distance(b0);
     assert!(tank_moved > 4.0, "tank should move: {tank_moved}");
     assert!(buggy_moved > tank_moved * 1.5, "buggy {buggy_moved} vs tank {tank_moved}");
+}
+
+#[test]
+fn the_buggy_is_fast() {
+    let mut sim = Sim::new();
+    let (driver, buggy) = crewed(&mut sim, Vehicle::Buggy, Team::Cobalt, OPEN_(), 0.0);
+    sim.hold(driver, PlayerInput { forward: 1, ..default() }, 128);
+    let speed = sim.vehicle_pose(buggy).2.with_y(0.0).length();
+    assert!(speed > 21.0, "only {speed} m/s after two seconds");
+}
+
+#[test]
+fn the_buggy_hops_over_a_building_then_floats_down() {
+    let mut sim = Sim::new();
+    let (driver, buggy) = crewed(&mut sim, Vehicle::Buggy, Team::Cobalt, OPEN_(), 0.0);
+    let rest = sim.vehicle_pose(buggy).0.y;
+    sim.hold(driver, PlayerInput { jump: true, ..default() }, 2);
+    sim.set_input(driver, PlayerInput::default());
+
+    // Up fast, high enough for its underside to clear a one-storey building (a hab is 3 m).
+    let (mut peak, mut peak_tick) = (rest, 0);
+    for t in 0..96 {
+        sim.step(1);
+        let y = sim.vehicle_pose(buggy).0.y;
+        if y > peak {
+            (peak, peak_tick) = (y, t);
+        }
+    }
+    let ground = shared::terrain::height_at(OPEN_());
+    let clearance = peak - BUGGY_HALF.y - ground;
+    assert!(clearance > 3.6, "underside only {clearance} m up");
+    assert!(peak_tick < 80, "took {peak_tick} ticks to get up there");
+
+    // Then floats down slowly: never faster than a few m/s, and takes a while.
+    let mut ticks = 0;
+    while sim.vehicle_pose(buggy).0.y > rest + 0.5 && ticks < 640 {
+        sim.step(1);
+        ticks += 1;
+        let vy = sim.vehicle_pose(buggy).2.y;
+        assert!(vy > -3.6, "dropping at {vy} m/s");
+    }
+    assert!(ticks > 96, "came down in {ticks} ticks");
+    assert!(ticks < 640, "never came down");
 }
 
 #[test]
@@ -1283,6 +1557,103 @@ fn holding_the_trigger_steers_the_rocket_and_letting_go_doesnt() {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The gunship's gunner and wing missiles
+// ---------------------------------------------------------------------------------------------
+
+fn wing_missiles(sim: &mut Sim) -> Vec<Vec3> {
+    let world = sim.world();
+    world.query::<&game_server::combat::Projectile>().iter(world).filter(|p| p.kind == ShotKind::WingMissile).map(|p| p.pos).collect()
+}
+
+/// A Cobalt gunship parked on the range facing -Z, with its pilot and a gunner in the front seat.
+fn gunship_with_gunner(sim: &mut Sim) -> (Entity, Entity, Entity) {
+    let (pilot, ship) = crewed(sim, Vehicle::Gunship, Team::Cobalt, OPEN_(), 0.0);
+    let gunner = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::X * 3.5);
+    sim.interact(gunner);
+    sim.step(2);
+    (pilot, gunner, ship)
+}
+
+/// Where the gunner has to look to put their crosshair on `target`.
+fn gunner_look(sim: &Sim, ship: Entity, target: Vec3) -> Look {
+    let (pos, rot, _) = sim.vehicle_pose(ship);
+    let d = (target - shared::vehicle::weapons_eye(pos, rot)).normalize();
+    Look { yaw: (-d.x).atan2(-d.z), pitch: d.y.asin() }
+}
+
+#[test]
+fn the_second_one_into_a_gunship_mans_its_missiles() {
+    let mut sim = Sim::new();
+    let (_, gunner, ship) = gunship_with_gunner(&mut sim);
+    assert_eq!(sim.seat(gunner).map(|s| (s.vehicle, s.seat)), Some((ship, Seat::Weapons)));
+    let rack = |sim: &Sim| sim.get::<shared::vehicle::MissileRack>(ship).ammo;
+    assert_eq!(rack(&sim), shared::vehicle::MISSILE_RACK);
+    let ahead = Look { yaw: 0.0, pitch: 0.0 };
+    // One pull of the trigger, one missile, however long it's held (holding steers it).
+    sim.hold(gunner, PlayerInput { fire: true, look: ahead, ..default() }, 20);
+    assert_eq!(wing_missiles(&mut sim).len(), 1);
+    sim.hold(gunner, PlayerInput { fire: true, look: ahead, ..default() }, 100);
+    assert_eq!(rack(&sim), shared::vehicle::MISSILE_RACK - 1);
+    // And not their own rifle.
+    let world = sim.world();
+    assert!(world.query::<&game_server::combat::Projectile>().iter(world).all(|p| p.kind == ShotKind::WingMissile));
+    // Let go and pull again: the next one.
+    sim.hold(gunner, PlayerInput { look: ahead, ..default() }, 2);
+    sim.hold(gunner, PlayerInput { fire: true, look: ahead, ..default() }, 2);
+    assert_eq!(rack(&sim), shared::vehicle::MISSILE_RACK - 2);
+}
+
+#[test]
+fn a_pilot_alone_has_no_missiles() {
+    let mut sim = Sim::new();
+    let (pilot, ship) = crewed(&mut sim, Vehicle::Gunship, Team::Cobalt, OPEN_(), 0.0);
+    sim.hold(pilot, PlayerInput { fire: true, ..default() }, 40);
+    assert!(wing_missiles(&mut sim).is_empty());
+    assert_eq!(sim.get::<shared::vehicle::MissileRack>(ship).ammo, shared::vehicle::MISSILE_RACK);
+}
+
+#[test]
+fn the_gunner_steers_a_missile_with_the_trigger_held() {
+    for steer in [true, false] {
+        let mut sim = Sim::new();
+        let (_, gunner, _) = gunship_with_gunner(&mut sim);
+        // Fire straight ahead (-Z) and a little up, then look 30 degrees to the right.
+        sim.hold(gunner, PlayerInput { fire: true, look: Look { yaw: 0.0, pitch: 0.1 }, ..default() }, 3);
+        let right = Look { yaw: -0.5, pitch: 0.1 };
+        sim.hold(gunner, PlayerInput { fire: steer, look: right, ..default() }, 28);
+        let m = wing_missiles(&mut sim);
+        assert_eq!(m.len(), 1, "one missile in flight");
+        let sideways = m[0].x - OPEN_().x;
+        // (It left from a wing rack, 1.55 m to one side.)
+        if steer {
+            assert!(sideways > 6.0, "a held trigger steers it right: {sideways}");
+        } else {
+            assert!(sideways.abs() < 2.5, "a released missile flies straight on: {sideways}");
+        }
+    }
+}
+
+#[test]
+fn a_steered_missile_hurts_an_enemy_tank() {
+    let mut sim = Sim::new();
+    let (_, tank) = crewed(&mut sim, Vehicle::Tank, Team::Ember, OPEN_() + Vec3::new(6.0, 0.0, -30.0), 0.0);
+    let (_, gunner, ship) = gunship_with_gunner(&mut sim);
+    let full = sim.hull(tank);
+    for _ in 0..120 {
+        let look = gunner_look(&sim, ship, sim.vehicle_pose(tank).0);
+        sim.set_input(gunner, PlayerInput { fire: true, look, ..default() });
+        sim.step(1);
+        if sim.hull(tank) < full {
+            break;
+        }
+    }
+    // (Into its rear: the gunship is behind it.)
+    let expected = (ShotKind::WingMissile.spec().vehicle_damage as f32 * Vehicle::Tank.spec().rear_armor).round() as u16;
+    assert_eq!(full - sim.hull(tank), expected, "one direct hit");
+    assert_eq!(sim.get::<shared::vehicle::MissileRack>(ship).ammo, shared::vehicle::MISSILE_RACK - 1);
+}
+
 #[test]
 fn a_rocket_wrecks_an_enemy_buggy_in_one_hit() {
     let mut sim = Sim::new();
@@ -1517,7 +1888,7 @@ fn the_wasp_keeps_its_speed_through_a_turn() {
 }
 
 #[test]
-fn the_wasp_has_one_seat() {
+fn the_wasp_seats_two_and_its_passenger_can_shoot() {
     let mut sim = Sim::new();
     sim.step_secs(1.0);
     let bike = sim.vehicle_near(Vehicle::Bike, Vec3::new(-150.0, 0.0, 8.0));
@@ -1533,7 +1904,22 @@ fn the_wasp_has_one_seat() {
     sim.interact(b);
     sim.step(10);
     assert_eq!(sim.seat(a).map(|s| (s.vehicle, s.seat)), Some((bike, Seat::Driver)));
-    assert!(sim.seat(b).is_none(), "no room for a second rider");
+    assert_eq!(sim.seat(b).map(|s| (s.vehicle, s.seat)), Some((bike, Seat::Gunner)), "a passenger behind the rider");
+    // The passenger fires their own weapon; the rider's trigger is the Wasp's gun.
+    let shots = |sim: &mut Sim, kind: ShotKind| {
+        let world = sim.world();
+        world.query::<&game_server::combat::Projectile>().iter(world).filter(|p| p.kind == kind).count()
+    };
+    sim.hold(b, PlayerInput { fire: true, look: Look { yaw: 1.0, pitch: 0.3 }, ..default() }, 3);
+    let own = sim.get::<Weapon>(b).kind.spec().shot;
+    assert!(shots(&mut sim, ShotKind::Pulse) == 0 && shots(&mut sim, own) > 0);
+    // And no room for a third.
+    let c = sim.spawn_player_on(Team::Cobalt, sim.vehicle_pose(bike).0 + Vec3::Z * 2.4);
+    let ground = shared::terrain::height_at(sim.pos(c));
+    sim.teleport(c, sim.pos(c).with_y(ground));
+    sim.interact(c);
+    sim.step(10);
+    assert!(sim.seat(c).is_none_or(|s| s.vehicle != bike), "no room for a third");
 }
 
 #[test]
@@ -1542,14 +1928,17 @@ fn one_rocket_downs_a_wasp_and_its_gun_fires_along_the_nose() {
     let (rider, bike) = wasp(&mut sim, -60.0, -150.0, 2.0, core::f32::consts::PI, 0.0);
     let ahead = Look { yaw: core::f32::consts::PI, pitch: 0.0 };
     sim.hold(rider, PlayerInput { look: ahead, ..default() }, 64);
-    // Look away to the side and fire straight away: the gun fires along the nose, not the view.
+    // Look away to the side and fire straight away: the gun fires along the nose (as near the
+    // view as its few degrees of play allow), not the view.
     sim.hold(rider, PlayerInput { fire: true, look: Look { yaw: core::f32::consts::PI + 0.5, pitch: 0.0 }, ..default() }, 2);
     let world = sim.world();
     let shots: Vec<Vec3> = world.query::<&game_server::combat::Projectile>().iter(world).filter(|p| p.kind == ShotKind::Pulse).map(|p| p.vel).collect();
     assert!(!shots.is_empty(), "it fired");
     let (_, rot, _) = sim.vehicle_pose(bike);
     let nose = rot * Vec3::NEG_Z;
-    assert!(shots[0].normalize().dot(nose) > 0.95, "along the nose");
+    let off = shots[0].normalize().angle_between(nose);
+    let gun = Vehicle::Bike.spec().gun.unwrap();
+    assert!(off < gun.gimbal + gun.spread + 0.01 && off > 0.05, "along the nose, pulled a little towards the view: {off}");
     // Hold the trigger: it overheats (after about 6 s).
     sim.hold(rider, PlayerInput { fire: true, ..default() }, 64 * 5);
     assert!(!sim.get::<shared::vehicle::VehicleWeapon>(bike).overheated, "not after 5 s");
@@ -1674,7 +2063,7 @@ fn a_gunship_with_a_gunner_aboard_still_takes_crash_damage() {
         let (_, ship) = crewed(&mut sim, Vehicle::Gunship, Team::Cobalt, OPEN_(), 0.0);
         if gunner {
             let g = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::X * 6.0);
-            sim.seat_in(g, ship, Seat::Gunner);
+            sim.seat_in(g, ship, Seat::Weapons);
             sim.step(2);
         }
         let before = sim.hull(ship);
@@ -1759,6 +2148,28 @@ fn the_recon_smg_shreds_up_close_but_fades_with_range() {
     assert_eq!(close, 6 * 9, "full damage up close");
     assert!(mid < close / 2, "much weaker at 30 m: {mid} vs {close}");
     assert_eq!(far, 0, "out of reach at 50 m");
+}
+
+/// The carbine hits as hard as ever up close and fades with range (to 60% by 55 m); the rifle
+/// doesn't, so it's the better gun further out.
+#[test]
+fn the_carbine_fades_with_range_and_the_rifle_doesnt() {
+    // Three rounds at a target `d` metres away: the damage done.
+    let burst = |class: Class, d: f32| {
+        let mut sim = Sim::new();
+        let p = sim.spawn_player_on(Team::Cobalt, OPEN_());
+        sim.set_class(p, class);
+        let target = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(0.0, 0.0, -d));
+        sim.step(SPAWN_SHIELD_TICKS as u32 + 1);
+        let interval = sim.get::<Weapon>(p).kind.spec().fire_interval as u32;
+        shoot_at(&mut sim, p, |s| s.pos(target) + Vec3::Y * 1.0, interval * 3 - 1);
+        sim.step(40);
+        MAX_HEALTH - sim.health(target).hp
+    };
+    assert_eq!(burst(Class::Medic, 15.0), 30, "full damage up close");
+    let far = burst(Class::Medic, 26.0 + 14.0);
+    assert!(far > 0 && far < 30, "weaker at 40 m: {far}");
+    assert_eq!(burst(Class::Assault, 15.0), burst(Class::Assault, 40.0), "the rifle doesn't fade");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1869,6 +2280,39 @@ fn assault_bots_lob_grenades_at_mid_range() {
     assert!(lobbed, "should have fired the grenade launcher");
 }
 
+/// Whether a bot of `class` on the test range opens fire on someone standing `dist` metres off.
+fn bot_fires_at(class: Class, dist: f32) -> bool {
+    let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 0, shoot: true, ..default() });
+    let bot = game_server::bots::spawn_bot(sim.world(), Some(OPEN_()));
+    sim.set_class(bot, class);
+    let team = sim.team(bot);
+    // In front of it (bots face the middle of the map), up on a stand so the ground between
+    // can't hide them.
+    let ahead = (Vec3::ZERO - OPEN_()).with_y(0.0).normalize() * dist;
+    let enemy = sim.spawn_player_on(team.other(), OPEN_() + ahead);
+    for _ in 0..64 * 6 {
+        let at = OPEN_() + ahead;
+        sim.teleport(enemy, at.with_y(shared::terrain::height_at(at).max(OPEN_().y) + 6.0));
+        sim.set_input(enemy, PlayerInput::default());
+        sim.step(1);
+        let world = sim.world();
+        if world.query::<&game_server::combat::Projectile>().iter(world).next().is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Bots notice people as far off as their weapon is good for: a recon with a marksman rifle
+/// takes on someone 90 m away, a medic with a carbine leaves them be (but not at 50 m).
+#[test]
+fn bots_see_as_far_as_their_weapon_reaches() {
+    assert!(bot_fires_at(Class::Recon, 90.0), "the marksman should take the shot");
+    assert!(!bot_fires_at(Class::Medic, 90.0), "too far for a carbine");
+    assert!(bot_fires_at(Class::Medic, 50.0), "a carbine's range");
+    assert!(bot_fires_at(Class::Assault, 72.0), "a rifle's range");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Anti-aircraft: lock-on and flares
 // ---------------------------------------------------------------------------------------------
@@ -1955,4 +2399,228 @@ fn flares_break_the_lock_and_shake_off_the_missile() {
     let flares = sim.events_where(|e| matches!(e, GameEvent::FlaresDropped { .. })).len();
     sim.hold(pilot, PlayerInput { flares: true, ..default() }, 4);
     assert_eq!(sim.events_where(|e| matches!(e, GameEvent::FlaresDropped { .. })).len(), flares);
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Navigation, walked for real
+// ---------------------------------------------------------------------------------------------
+
+/// Walk `p` with the real movement code along the navigation grid's way to `to` (a control point's
+/// flow field, or a searched path to a spot), jumping where it says; true if it gets there in
+/// `secs`.
+fn walk_nav(sim: &mut Sim, p: Entity, to: Option<usize>, spot: Vec3, secs: f32) -> bool {
+    let nav = shared::nav::nav();
+    let path: Vec<(Vec3, bool)> = match to {
+        Some(_) => Vec::new(),
+        None => {
+            let (a, b) = (nav.node_at(sim.pos(p)).unwrap(), nav.node_at(spot).unwrap());
+            let nodes = nav.path(a, b, 200_000).expect("a path");
+            nodes.windows(2).map(|w| (nav.nodes[w[1] as usize].pos, nav.is_jump(w[0], w[1]))).collect()
+        }
+    };
+    let mut k = 0;
+    for _ in 0..(secs * 64.0) as u32 {
+        let pos = sim.pos(p);
+        // (A control point's goal is the ground round its middle, which may be in a house.)
+        let arrived = match to {
+            Some(i) => nav.node_at(pos).is_some_and(|n| shared::nav::fields().direct[i].dist[n as usize] == 0.0),
+            None => (pos - spot).xz().length() < 1.5 && (pos.y - spot.y).abs() < 1.0,
+        };
+        if arrived {
+            return true;
+        }
+        let (target, jump) = match to {
+            Some(i) => nav.waypoint(&shared::nav::fields().direct[i], pos, 3).unwrap(),
+            None => {
+                while k + 1 < path.len() && (path[k].0 - pos).xz().length() < 0.8 && (path[k].0.y - pos.y).abs() < 1.0 {
+                    k += 1;
+                }
+                path[k]
+            }
+        };
+        let d = (target - pos).with_y(0.0);
+        let look = Look { yaw: (-d.x).atan2(-d.z), pitch: 0.0 };
+        sim.set_input(p, PlayerInput { forward: 1, jump, look, ..default() });
+        sim.step(1);
+    }
+    false
+}
+
+#[test]
+fn soldiers_can_walk_the_navigation_routes() {
+    let mut sim = Sim::new();
+    let points = shared::conquest::points();
+    // From Cobalt's base to C, over the river by the bridge.
+    let p = sim.spawn_player_on(Team::Cobalt, points[0].pos);
+    assert!(walk_nav(&mut sim, p, Some(2), points[2].pos, 60.0), "didn't get to C: at {}", sim.pos(p));
+    // Up the comms mast's stair to its lookout.
+    let mast = shared::map::map().structures.iter().find(|s| s.kind == "mast").unwrap();
+    let g = shared::terrain::height(mast.x, mast.z);
+    let top = Vec3::new(mast.x, g, mast.z) + shared::level::turned(Vec3::new(-2.0, 12.0, -2.0), mast.rot);
+    sim.teleport(p, Vec3::new(mast.x + 8.0, shared::terrain::height(mast.x + 8.0, mast.z), mast.z));
+    assert!(walk_nav(&mut sim, p, None, top, 40.0), "didn't get up the mast: at {}", sim.pos(p));
+    // Onto a hangar catwalk.
+    let hangar = shared::map::map().structures.iter().find(|s| s.kind == "hangar").unwrap();
+    let g = shared::terrain::height(hangar.x, hangar.z);
+    let walk = Vec3::new(hangar.x, g, hangar.z) + shared::level::turned(Vec3::new(4.0, 4.0, 7.8), hangar.rot);
+    sim.teleport(p, Vec3::new(hangar.x, g, hangar.z) + shared::level::turned(Vec3::new(-16.0, 0.0, 0.0), hangar.rot));
+    assert!(walk_nav(&mut sim, p, None, walk, 40.0), "didn't get onto the catwalk: at {}", sim.pos(p));
+}
+
+#[test]
+fn the_buggy_hops_over_a_hab() {
+    // The hab south-east of the middle point: a one-storey prefab (3 m), x 6..18 at z = -26.
+    // Come at it along +X and hop 12 m short of it.
+    let mut sim = Sim::new();
+    let (near, far, z) = (6.0, 18.0, -26.0);
+    let start = Vec3::new(-30.0, 0.0, z);
+    let start = start.with_y(shared::terrain::height(start.x, start.z) + 1.0);
+    let east = -std::f32::consts::FRAC_PI_2;
+    let (driver, buggy) = crewed(&mut sim, Vehicle::Buggy, Team::Cobalt, start, east);
+    let go = PlayerInput { forward: 1, sprint: true, look: Look { yaw: east, pitch: 0.0 }, ..default() };
+    for _ in 0..640 {
+        sim.set_input(driver, go.clone());
+        sim.step(1);
+        if sim.vehicle_pose(buggy).0.x > near - 12.0 {
+            break;
+        }
+    }
+    // Its roof (it has doors in both ends on this line: the buggy must go over, not through).
+    let roof = shared::level::blocks()
+        .into_iter()
+        .filter(|b| (b.center.x - 12.0).abs() < 6.0 && (b.center.z - z).abs() < 3.0)
+        .map(|b| b.center.y + b.half_size.y)
+        .fold(f32::MIN, f32::max);
+    sim.hold(driver, PlayerInput { jump: true, ..go.clone() }, 2);
+    let mut lowest = f32::MAX;
+    for _ in 0..192 {
+        sim.set_input(driver, PlayerInput { forward: 0, ..go.clone() });
+        sim.step(1);
+        let p = sim.vehicle_pose(buggy).0;
+        if (near..=far).contains(&p.x) {
+            lowest = lowest.min(p.y - BUGGY_HALF.y - roof);
+        }
+    }
+    let (pos, _, _) = sim.vehicle_pose(buggy);
+    assert!(lowest > 0.3, "went through, not over: {lowest} m above the roof");
+    assert!(pos.x > far + 2.0, "didn't get over the hab: {pos}");
+    assert!((pos.z - z).abs() < 4.0, "knocked sideways: {pos}");
+}
+
+// --- The admin page's controls (game_server::admin) ---
+
+fn bots_per_team(sim: &mut Sim) -> [usize; 2] {
+    let mut q = sim.world().query_filtered::<&Team, With<game_server::bots::Bot>>();
+    let mut n = [0; 2];
+    for t in q.iter(sim.world()) {
+        n[t.index()] += 1;
+    }
+    n
+}
+
+#[test]
+fn the_admin_adds_and_removes_bots_keeping_the_teams_even() {
+    let mut sim = Sim::new();
+    let me = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    game_server::admin::set_bot_count(sim.world(), 7);
+    sim.step(64);
+    // 7 bots and one person: four a side.
+    assert_eq!(bots_per_team(&mut sim), [3, 4]);
+
+    game_server::admin::set_bot_count(sim.world(), 3);
+    // One person and three bots: two a side, so the bots go 1 - 2.
+    assert_eq!(bots_per_team(&mut sim), [1, 2]);
+    assert!(sim.exists(me));
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::PlayerLeft { .. })).len(), 4);
+    // The game carries on without the ones taken away (nothing still pointing at them).
+    sim.step_secs(10.0);
+    game_server::admin::set_bot_count(sim.world(), 0);
+    sim.step_secs(2.0);
+    assert_eq!(bots_per_team(&mut sim), [0, 0]);
+}
+
+#[test]
+fn the_admin_changes_bot_settings_and_rejects_bad_values() {
+    use serde_json::json;
+    let mut sim = Sim::new();
+    let ok = game_server::admin::apply_settings(
+        sim.world(),
+        &json!({"bots": 2, "bot_skill": 5, "bots_shoot": true, "bots_move": "strafe", "tickets": 40}),
+    );
+    assert_eq!(ok, Ok(()));
+    let s = sim.world().resource::<game_server::bots::BotSettings>().clone();
+    assert_eq!((s.count, s.skill, s.shoot, s.strafe_only), (2, 5, true, true));
+    assert_eq!(sim.world().resource::<game_server::conquest::ConquestSettings>().tickets, 40);
+    assert_eq!(bots_per_team(&mut sim), [1, 1]);
+
+    for bad in [json!({"bot_skill": 9}), json!({"bots": 500}), json!({"tickets": 0}), json!({"bots_move": "fly"})] {
+        assert!(game_server::admin::apply_settings(sim.world(), &bad).is_err(), "{bad}");
+    }
+    // Nothing applied from a request with a bad value in it.
+    assert!(game_server::admin::apply_settings(sim.world(), &json!({"bots": 6, "bot_skill": 0})).is_err());
+    assert_eq!(bots_per_team(&mut sim), [1, 1]);
+}
+
+#[test]
+fn the_admin_restarts_the_round_with_the_new_tickets() {
+    let mut sim = Sim::new();
+    let me = sim.spawn_player_on(Team::Cobalt, OPEN_());
+    sim.set_point('C', Some(Team::Cobalt));
+    sim.match_state_mut().tickets = [12, 30];
+    sim.world().resource_mut::<game_server::conquest::ConquestSettings>().tickets = 75;
+    game_server::admin::restart_round(sim.world());
+    sim.step(2);
+    let m = sim.match_state();
+    assert!(m.live());
+    assert_eq!(m.tickets, [75, 75]);
+    assert_eq!(sim.point('C').owner, None, "points reset");
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::RoundStarted)).len(), 1);
+    assert!(sim.exists(me));
+    // Only once.
+    sim.step(64);
+    assert_eq!(sim.events_where(|e| matches!(e, GameEvent::RoundStarted)).len(), 1);
+}
+
+#[test]
+fn the_admin_tells_clients_the_new_map_before_restarting() {
+    let mut sim = Sim::new();
+    assert!(game_server::admin::change_map(sim.world(), "nowhere").is_err());
+    assert!(game_server::admin::change_map(sim.world(), shared::map::selected()).is_err());
+    assert_eq!(game_server::admin::change_map(sim.world(), "atoll"), Ok(()));
+    let mut q = sim.world().query::<&shared::map::MapName>();
+    let names: Vec<String> = q.iter(sim.world()).map(|n| n.0.clone()).collect();
+    assert_eq!(names, ["atoll"]);
+    assert!(sim.world().contains_resource::<game_server::admin::PendingMapChange>());
+    assert!(game_server::admin::change_map(sim.world(), "narrows").is_err(), "one at a time");
+}
+
+#[test]
+fn you_cant_spawn_at_a_point_with_an_enemy_waiting_just_outside_it() {
+    let mut sim = Sim::new();
+    sim.set_point('D', Some(Team::Ember));
+    let d = points()[3];
+    let p = sim.spawn_player_on(Team::Ember, OPEN_());
+    let enemy = sim.spawn_player_on(Team::Cobalt, OPEN_() + Vec3::new(0.0, 0.0, -12.0));
+    // Outside D's zone, but close.
+    let out = d.pos + Vec3::new(d.radius + 8.0, 0.0, 0.0);
+    let lurker = sim.spawn_player_on(Team::Cobalt, out.with_y(shared::terrain::height(out.x, out.z)));
+    sim.step(2);
+    assert!(!sim.point('D').attacked, "not in the zone");
+    sim.set_input(p, PlayerInput { spawn_at: 4, ..default() });
+    shoot_at(&mut sim, enemy, |s| s.pos(p) + Vec3::Y * 1.6, 90);
+    sim.set_input(p, PlayerInput { spawn_at: 4, ..default() });
+    sim.step(RESPAWN_TICKS as u32 + 2);
+    assert!(sim.health(p).is_alive());
+    assert!((sim.pos(p) - d.pos).with_y(0.0).length() > shared::conquest::SPAWN_CLEAR_RADIUS, "spawned next to the lurker: {}", sim.pos(p));
+
+    // Once they've gone, D is open again.
+    sim.teleport(lurker, OPEN_() + Vec3::new(0.0, 0.0, 20.0));
+    let p2 = sim.spawn_player_on(Team::Ember, OPEN_() + Vec3::new(4.0, 0.0, 0.0));
+    sim.set_input(p2, PlayerInput { spawn_at: 4, ..default() });
+    sim.step(SPAWN_SHIELD_TICKS as u32 + 2);
+    shoot_at(&mut sim, enemy, |s| s.pos(p2) + Vec3::Y * 1.6, 90);
+    sim.set_input(p2, PlayerInput { spawn_at: 4, ..default() });
+    sim.step(RESPAWN_TICKS as u32 + 2);
+    assert!((sim.pos(p2) - d.pos).with_y(0.0).length() < d.radius + 2.0, "D should be open again: {}", sim.pos(p2));
 }

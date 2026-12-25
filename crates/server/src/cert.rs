@@ -64,3 +64,33 @@ fn save(dir: &Path, sans: &[String], identity: &Identity) -> std::io::Result<()>
     std::fs::write(dir.join("digest.txt"), digest(identity))?;
     std::fs::write(dir.join("meta.txt"), format!("{}\n{}\n", now(), sans.join(",")))
 }
+
+/// A real certificate (say from Let's Encrypt: `fullchain.pem` and `privkey.pem`), for the game
+/// and the web page. Browsers check it the usual way, so no digest is needed.
+pub fn load_identity(cert: &Path, key: &Path) -> Result<Identity, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread().build().map_err(|e| e.to_string())?;
+    runtime.block_on(Identity::load_pemfiles(cert, key)).map_err(|e| format!("{e}"))
+}
+
+/// The certificate chain and key in rustls's terms, for HTTPS (`web.rs`): from the PEM files for
+/// a real certificate, or from the self-signed one (whose key is PKCS#8).
+pub fn tls_parts(
+    files: Option<(&Path, &Path)>,
+    identity: &Identity,
+) -> Result<(Vec<rustls::pki_types::CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>), String> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    match files {
+        Some((cert, key)) => {
+            let chain = CertificateDer::pem_file_iter(cert)
+                .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
+                .map_err(|e| format!("{}: {e}", cert.display()))?;
+            let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{}: {e}", key.display()))?;
+            Ok((chain, key))
+        }
+        None => Ok((
+            identity.certificate_chain().as_slice().iter().map(|c| CertificateDer::from(c.der().to_vec())).collect(),
+            PrivateKeyDer::Pkcs8(identity.private_key().secret_der().to_vec().into()),
+        )),
+    }
+}

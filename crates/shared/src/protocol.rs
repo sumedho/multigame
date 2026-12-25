@@ -181,6 +181,65 @@ impl Default for Breath {
 pub struct Score {
     pub kills: u16,
     pub deaths: u16,
+    /// Points for everything that helps the team: see [`ScoreReason`].
+    pub points: u16,
+}
+
+/// Something that earns points.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum ScoreReason {
+    Kill,
+    /// Did a good part of the damage to someone a teammate then killed.
+    Assist,
+    /// A kill made on, or of someone on, a point your team holds.
+    Defence,
+    /// Destroyed a vehicle with the enemy in it.
+    VehicleDestroyed,
+    /// Was on a point when your team took it...
+    Capture,
+    /// ...or when the enemy lost it.
+    Neutralise,
+    /// Healed teammates (per 25 health), handed one a magazine, repaired a vehicle (per 100 hull).
+    Heal,
+    Resupply,
+    Repair,
+}
+
+impl ScoreReason {
+    pub fn points(self) -> u16 {
+        match self {
+            ScoreReason::Kill => 100,
+            ScoreReason::Assist => 50,
+            ScoreReason::Defence => 50,
+            ScoreReason::VehicleDestroyed => 150,
+            ScoreReason::Capture => 200,
+            ScoreReason::Neutralise => 100,
+            ScoreReason::Heal => 25,
+            ScoreReason::Resupply => 20,
+            ScoreReason::Repair => 25,
+        }
+    }
+
+    /// For the HUD.
+    pub fn label(self) -> &'static str {
+        match self {
+            ScoreReason::Kill => "KILL",
+            ScoreReason::Assist => "ASSIST",
+            ScoreReason::Defence => "DEFENCE",
+            ScoreReason::VehicleDestroyed => "VEHICLE DESTROYED",
+            ScoreReason::Capture => "POINT CAPTURED",
+            ScoreReason::Neutralise => "POINT NEUTRALISED",
+            ScoreReason::Heal => "HEALING",
+            ScoreReason::Resupply => "RESUPPLY",
+            ScoreReason::Repair => "REPAIR",
+        }
+    }
+}
+
+/// Sent to a player who has just earned points (they're already in their [`Score`]): what for.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ScoreAwarded {
+    pub reason: ScoreReason,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -238,6 +297,8 @@ pub struct KillFeed {
     pub killer: PeerId,
     pub victim: PeerId,
     pub cause: KillCause,
+    /// Where the killing shot (or blast) came from: the body falls away from it.
+    pub from: Vec3,
 }
 
 /// A vehicle was destroyed here.
@@ -355,6 +416,8 @@ pub struct PlayerInput {
     pub slot: u8,
     /// Drop flares (X, flying an aircraft): see `crate::lockon`.
     pub flares: bool,
+    /// Move to the vehicle's other seat, if it's free (C).
+    pub switch_seat: bool,
     /// The look direction is absolute (not a delta), so a dropped input packet can't make the
     /// server's aim drift away from the client's.
     pub look: Look,
@@ -394,6 +457,7 @@ impl Plugin for ProtocolPlugin {
         app.register_message::<ShotFired>().add_direction(NetworkDirection::ServerToClient);
         app.register_message::<HitConfirmed>().add_direction(NetworkDirection::ServerToClient);
         app.register_message::<Damaged>().add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<ScoreAwarded>().add_direction(NetworkDirection::ServerToClient);
         app.register_message::<KillFeed>().add_direction(NetworkDirection::ServerToClient);
         app.register_message::<Exploded>().add_direction(NetworkDirection::ServerToClient);
         app.register_message::<ChooseTeam>().add_direction(NetworkDirection::ClientToServer);
@@ -432,12 +496,15 @@ impl Plugin for ProtocolPlugin {
         app.component::<crate::vehicle::Seated>().replicate();
         app.component::<crate::lockon::LockOn>().replicate();
         app.component::<crate::lockon::Flares>().replicate();
+        app.component::<crate::vehicle::MissileRack>().replicate();
+        app.component::<crate::vehicle::MountedGun>().replicate();
         app.component::<crate::lockon::MissileMarker>().replicate();
 
         app.component::<crate::conquest::Team>().replicate();
         app.component::<crate::conquest::ControlPoint>().replicate();
         app.component::<crate::conquest::PointState>().replicate();
         app.component::<crate::conquest::MatchState>().replicate();
+        app.component::<crate::map::MapName>().replicate();
         app.component::<crate::level::Rubble>().replicate();
         app.component::<crate::supply::SupplyState>().replicate();
         app.component::<crate::supply::AmmoPouch>().replicate();

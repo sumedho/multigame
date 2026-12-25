@@ -304,6 +304,7 @@ fn draw_gizmos(editor: Res<Editor>, built: Res<Built>, mut gizmos: Gizmos) {
                 Feature::Road { .. } => Color::srgb(0.85, 0.85, 0.85),
                 Feature::Plateau { .. } => Color::srgb(0.6, 0.9, 0.5),
                 Feature::River { .. } | Feature::Lake { .. } => Color::srgb(0.2, 0.5, 1.0),
+                Feature::Land { .. } => Color::srgb(0.9, 0.8, 0.45),
             }
         };
         match f {

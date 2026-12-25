@@ -47,6 +47,7 @@ pub struct BotsPlugin;
 impl Plugin for BotsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BotSettings>()
+            .init_resource::<Orders>()
             .init_resource::<BotCounter>()
             .add_systems(Startup, spawn_initial_bots)
             .add_systems(
@@ -66,7 +67,61 @@ pub struct BotSettings {
     /// Bots are deterministic, so two matches with the same settings play out the same. A
     /// different seed changes their timing (see [`Bot::new`]), and so how the match goes.
     pub seed: u32,
+    /// How good they are, 1 (recruit) to 5 (veteran); 0 means the default, 3. See [`Skill`].
+    pub skill: u8,
 }
+
+/// What a bot's skill level changes (Unreal Tournament's tiers, in five steps): how quickly it
+/// reacts, how steady its aim is, how fast it turns onto a target, how well it leads one, how
+/// wide it looks, and which tactics it uses at all.
+#[derive(Clone, Copy, Debug)]
+pub struct Skill {
+    /// Multiplies the reaction time.
+    pub reaction: f32,
+    /// Multiplies the aim wobble (and the misses and flinches).
+    pub wobble: f32,
+    /// Multiplies the turn rate in a fight.
+    pub turn: f32,
+    /// How much of a target's movement it allows for (1: all).
+    pub lead: f32,
+    /// Cosine of half its field of view.
+    pub fov_cos: f32,
+    /// Uses cover, posts, grenades (2+); covered flanking routes and the grenade launcher (3+).
+    pub level: u8,
+}
+
+impl Skill {
+    pub fn level(level: u8) -> Skill {
+        let l = if level == 0 { 3 } else { level.clamp(1, 5) };
+        let pick = |v: [f32; 5]| v[l as usize - 1];
+        Skill {
+            reaction: pick([2.0, 1.5, 1.0, 0.75, 0.5]),
+            wobble: pick([1.7, 1.3, 1.0, 0.75, 0.5]),
+            turn: pick([0.6, 0.8, 1.0, 1.2, 1.45]),
+            lead: pick([0.4, 0.7, 0.9, 1.0, 1.0]),
+            fov_cos: pick([0.55, 0.4, FOV_COS, 0.15, 0.05]),
+            level: l,
+        }
+    }
+}
+
+/// Orders from human players' pings ("attack B", "defend C"): bots of their team nearby follow
+/// them for a while. (Bots don't order each other about: theirs are only callouts.)
+#[derive(Resource, Default)]
+pub struct Orders(pub Vec<Order>);
+
+pub struct Order {
+    pub team: Team,
+    pub point: usize,
+    pub defend: bool,
+    pub at: Vec3,
+    /// Bot ticks left.
+    pub ttl: u32,
+}
+
+/// How long a pinged order holds, and how near a bot must be to take it up.
+pub const ORDER_TICKS: u32 = 64 * 30;
+const ORDER_RANGE: f32 = 120.0;
 
 /// Next bot number, so every bot gets a unique `PeerId::Local`.
 #[derive(Resource, Default)]
@@ -127,6 +182,14 @@ pub struct Bot {
     seen: u32,
     /// A vehicle it's walking to, to drive.
     pub ride: Option<Entity>,
+    /// ...or (a gunship) to take the gunner's seat of.
+    gunner_ride: bool,
+    /// Ticks it has been driving this life (a pilot waits a moment for its gunner).
+    drive_ticks: u32,
+    /// In the gunner's seat: ticks left of holding the trigger to steer a missile in.
+    missile_hold: u32,
+    /// At a parked buggy's gun with nobody driving: ticks since it last had someone to shoot at.
+    gun_idle: u32,
     /// Off to resupply (ammo, or the tank's shells): keeps at it until full.
     pub resupplying: bool,
     /// Holding the trigger to steer a rocket in.
@@ -145,10 +208,22 @@ pub struct Bot {
     /// building with the way out behind it, say).
     best_goal_dist: f32,
     blocked: u32,
-    /// On foot: a building to go by on the way to the objective (flankers), and the objective it
-    /// was picked for.
-    via: Option<Vec3>,
-    via_for: Option<Vec3>,
+    /// On foot, going somewhere that isn't a control point (a post, a crate): the path there
+    /// (places, and whether each needs a jump), where it leads, and ticks since it was worked out.
+    path: Vec<(Vec3, bool)>,
+    path_to: Option<Vec3>,
+    path_age: u32,
+    /// In a fight: the cover it's moving to fight from, ticks it's been there, and ticks before it
+    /// looks for cover again (it doesn't sit tight forever: it moves up or out after a few
+    /// seconds, so fights keep moving).
+    cover_spot: Option<Vec3>,
+    cover_held: u32,
+    cover_wait: u32,
+    /// Health last tick (to flinch when hit), and ticks of flinching left.
+    last_hp: u16,
+    flinch: u32,
+    /// How good it is (1..=5, see `Skill`).
+    skill: u8,
     /// Driving: the heading it's steering for (towards the objective, or round what's in the way),
     /// worked out every few ticks.
     steer_yaw: f32,
@@ -156,11 +231,21 @@ pub struct Bot {
     stalled: u32,
     reversing: u32,
     stalls: u32,
+    /// Driving: the nearest it's got to the objective, and ticks since it last got 3 m nearer
+    /// (wedged in a corner, a hover bike bobbing about never reads as stopped).
+    drive_best: f32,
+    drive_since: u32,
+    drive_goal: Vec3,
     /// Has a full lock on an aircraft (with the launcher), so firing sends a homing missile.
     locked: bool,
 }
 
 impl Bot {
+    /// Has an enemy in its sights.
+    pub fn fighting(&self) -> bool {
+        self.target.is_some()
+    }
+
     /// `seed` offsets the bot's clock (the same for every bot in a match, so teammates still share
     /// a role period): its timing-based choices, aim wobble and bursts then all differ.
     fn new(index: u32, spawn: Vec3, seed: u32) -> Self {
@@ -183,6 +268,10 @@ impl Bot {
             target: None,
             seen: 0,
             ride: None,
+            gunner_ride: false,
+            drive_ticks: 0,
+            missile_hold: 0,
+            gun_idle: 0,
             resupplying: false,
             target_rocket: false,
             next_spot: 0,
@@ -193,18 +282,32 @@ impl Bot {
             detours: 0,
             best_goal_dist: f32::MAX,
             blocked: 0,
-            via: None,
-            via_for: None,
+            path: Vec::new(),
+            path_to: None,
+            path_age: 0,
+            cover_spot: None,
+            cover_held: 0,
+            cover_wait: 0,
+            last_hp: 100,
+            flinch: 0,
+            skill: 3,
             steer_yaw: yaw,
             stalled: 0,
             reversing: 0,
             stalls: 0,
+            drive_best: f32::INFINITY,
+            drive_since: 0,
+            drive_goal: Vec3::ZERO,
             locked: false,
         }
     }
 
     fn reaction_ticks(&self) -> u32 {
-        REACTION_TICKS + (self.mate() % 3) * 5
+        ((REACTION_TICKS + (self.mate() % 3) * 5) as f32 * self.skills().reaction) as u32
+    }
+
+    fn skills(&self) -> Skill {
+        Skill::level(self.skill)
     }
 
     /// Its place in its team. Bots alternate teams by index, so the two with the same `mate` are
@@ -228,6 +331,13 @@ const TURN_WALK: f32 = 0.16;
 const TURN_VEHICLE: f32 = 0.05;
 /// Gunship cruising height above the ground.
 const GUNSHIP_ALTITUDE: f32 = 26.0;
+/// A gunship lower than this (its centre, over the ground) is on the ground: it can be boarded.
+const GUNSHIP_BOARD_HEIGHT: f32 = 3.0;
+/// How long (ticks) a bot pilot waits on the ground for a gunner who's on the way.
+const GUNNER_WAIT_TICKS: u32 = 64 * 8;
+/// How far a bot gunner sends missiles at vehicles, and at people on foot.
+const MISSILE_RANGE: f32 = 170.0;
+const MISSILE_RANGE_INFANTRY: f32 = 110.0;
 
 /// Fixed input for a server-driven player (a bot, or a player in a simulation test), replacing its
 /// AI. `ticks: None` holds it until removed.
@@ -331,6 +441,9 @@ struct VehicleInfo {
     driver: bool,
     /// The team of whoever is aboard, if anyone.
     crew: Option<Team>,
+    /// Its gunner's seat (the gunship's) is free, and the missiles on its racks.
+    gunner_wanted: bool,
+    missiles: u16,
 }
 
 struct Situation<'a> {
@@ -339,7 +452,7 @@ struct Situation<'a> {
     owner: [Option<Team>; POINT_COUNT],
     attacked: [bool; POINT_COUNT],
     rubble: &'a Rubble,
-    nav: &'a Nav,
+    fields: &'a shared::nav::FieldSet,
     /// Planted charges: (owner, where).
     charges: &'a [(Entity, Vec3)],
     /// Which health packs are taken, and where dropped ammo pouches are.
@@ -347,6 +460,8 @@ struct Situation<'a> {
     pouches: &'a [Vec3],
     /// Homing missiles in flight: (where, the vehicle they're after).
     missiles: &'a [(Vec3, Entity)],
+    /// Gunships a bot is on its way to, to be the gunner of.
+    gunner_claims: &'a [Entity],
 }
 
 type BotQuery<'a> = (
@@ -368,7 +483,16 @@ fn bot_think(
     settings: Res<BotSettings>,
     mut bots: Query<BotQuery, Without<ScriptedInput>>,
     players: Query<(Entity, &Position, &Velocity, &Health, &Team, Option<&Seated>, &PlayerId)>,
-    vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &av::LinearVelocity, &VehicleHealth, &VehicleWeapon)>,
+    vehicles: Query<(
+        Entity,
+        &Vehicle,
+        &av::Position,
+        &av::Rotation,
+        &av::LinearVelocity,
+        &VehicleHealth,
+        &VehicleWeapon,
+        Option<&shared::vehicle::MissileRack>,
+    )>,
     cps: Query<(&ControlPoint, &PointState)>,
     rubble: Query<&Rubble>,
     charges: Query<(&crate::gadgets::Charge, &Position)>,
@@ -376,19 +500,24 @@ fn bot_think(
     supply: Query<&SupplyState>,
     pouches: Query<&Position, With<AmmoPouch>>,
     projectiles: Query<&crate::combat::Projectile>,
-    mut nav_cache: Local<NavCache>,
+    mut fields_cache: Local<FieldsCache>,
+    mut orders: ResMut<Orders>,
 ) {
     let missile_list: Vec<(Vec3, Entity)> = projectiles.iter().filter_map(|p| p.homing.map(|t| (p.pos, t))).collect();
     let pouch_list: Vec<Vec3> = pouches.iter().map(|p| p.0).collect();
     let supply = supply.iter().next().copied().unwrap_or_default();
     let charge_list: Vec<(Entity, Vec3)> = charges.iter().map(|(c, p)| (c.owner, p.0)).collect();
     let rubble = rubble.iter().next().unwrap_or(&NO_RUBBLE);
-    let nav = nav_cache.get(rubble);
+    let fields = fields_cache.get(rubble);
+    for o in &mut orders.0 {
+        o.ttl = o.ttl.saturating_sub(1);
+    }
+    orders.0.retain(|o| o.ttl > 0);
     let seats: Vec<(Entity, Seat, Team)> =
         players.iter().filter_map(|(_, _, _, _, t, s, _)| s.map(|s| (s.vehicle, s.seat, *t))).collect();
     let vehicle_list: Vec<VehicleInfo> = vehicles
         .iter()
-        .map(|(entity, kind, pos, rot, vel, hull, gun)| VehicleInfo {
+        .map(|(entity, kind, pos, rot, vel, hull, gun, rack)| VehicleInfo {
             entity,
             kind: *kind,
             pos: pos.0,
@@ -398,6 +527,8 @@ fn bot_think(
             gun: *gun,
             driver: seats.iter().any(|s| s.0 == entity && s.1 == Seat::Driver),
             crew: seats.iter().find(|s| s.0 == entity).map(|s| s.2),
+            gunner_wanted: kind.has_seat(Seat::Weapons) && !seats.iter().any(|s| s.0 == entity && s.1 == Seat::Weapons),
+            missiles: rack.map_or(0, |r| r.ammo),
         })
         .collect();
     let player_list: Vec<PlayerInfo> = players
@@ -425,13 +556,15 @@ fn bot_think(
         owner[cp.0 as usize] = state.owner;
         attacked[cp.0 as usize] = state.attacked;
     }
+    let gunner_claims: Vec<Entity> = bots.iter().filter(|q| q.1.gunner_ride).filter_map(|q| q.1.ride).collect();
     let world = Situation {
+        gunner_claims: &gunner_claims,
         players: &player_list,
         vehicles: &vehicle_list,
         owner,
         attacked,
         rubble,
-        nav,
+        fields,
         charges: &charge_list,
         supply,
         pouches: &pouch_list,
@@ -439,10 +572,17 @@ fn bot_think(
     };
 
     // Vehicles already spoken for by a bot walking to them.
-    let mut claimed: Vec<Entity> = bots.iter().filter_map(|q| q.1.ride).collect();
+    let mut claimed: Vec<Entity> = bots.iter().filter(|q| !q.1.gunner_ride).filter_map(|q| q.1.ride).collect();
 
     for (me, mut bot, pos, health, weapon, loadout, team, class, gadget, seated, mut action, lock) in &mut bots {
         bot.ticks += 1;
+        bot.skill = if settings.skill == 0 { 3 } else { settings.skill };
+        // Hit: a flinch, spoiling its aim for a moment.
+        if health.hp < bot.last_hp && health.is_alive() {
+            bot.flinch = 12;
+        }
+        bot.last_hp = health.hp;
+        bot.flinch = bot.flinch.saturating_sub(1);
         bot.locked = lock.locked();
         bot.interact_wait = bot.interact_wait.saturating_sub(1);
         bot.gadget_wait = bot.gadget_wait.saturating_sub(1);
@@ -460,13 +600,21 @@ fn bot_think(
         if alive && !bot.was_alive {
             bot.lives += 1;
             bot.ride = None;
+            bot.gunner_ride = false;
+            bot.drive_ticks = 0;
+            bot.missile_hold = 0;
             bot.resupplying = false;
             bot.target = None;
             bot.stalls = 0;
-            bot.aim = Look { yaw: yaw_towards_center(pos.0), pitch: 0.0 };
+            bot.drive_best = f32::INFINITY;
+            bot.aim =Look { yaw: yaw_towards_center(pos.0), pitch: 0.0 };
             if bot.role != Role::Defend && (bot.mate() + bot.lives).is_multiple_of(3) {
                 bot.ride = pick_vehicle(pos.0, *team, &world, &claimed);
                 claimed.extend(bot.ride);
+            } else if bot.role != Role::Defend && (bot.mate() + bot.lives) % 3 == 1 {
+                // ...or a gunship about to leave that wants a gunner.
+                bot.ride = pick_gunship_seat(pos.0, *team, &world, &claimed);
+                bot.gunner_ride = bot.ride.is_some();
             }
         }
         bot.was_alive = alive;
@@ -480,6 +628,29 @@ fn bot_think(
         } else {
             bot.goal
         };
+        // A human teammate's order nearby: attackers take "attack" orders, defenders "defend".
+        let ordered = orders
+            .0
+            .iter()
+            .filter(|o| o.team == *team && o.at.distance(pos.0) < ORDER_RANGE && o.defend == (bot.role == Role::Defend))
+            .filter(|o| o.defend || world.owner[o.point] != Some(*team))
+            .max_by_key(|o| o.ttl)
+            .map(|o| o.point);
+        let goal_index = ordered.unwrap_or(goal_index);
+        // A new objective: now and then, say so (a ping the team sees: "attack B").
+        // (Not when it's just spawned, or fighting: spotting enemies matters more, and pings are
+        // rate-limited.)
+        if alive
+            && bot.alive_goal
+            && bot.target.is_none()
+            && goal_index != bot.goal
+            && ordered.is_none()
+            && hash(bot.index * 13 + bot.lives + goal_index as u32).is_multiple_of(4)
+        {
+            let defend = world.owner[goal_index] == Some(*team);
+            let kind = if defend { PingKind::Defend(goal_index as u8) } else { PingKind::Attack(goal_index as u8) };
+            pings.0.push(crate::pings::QueuedPing { from: me, kind, at: points()[goal_index].pos, target: None });
+        }
         bot.goal = goal_index;
         bot.goal_role = Some(bot.role);
         bot.alive_goal = alive;
@@ -488,10 +659,15 @@ fn bot_think(
         let mut input = match seated {
             Some(s) => match world.vehicles.iter().find(|v| v.entity == s.vehicle) {
                 Some(v) if s.seat == Seat::Driver => {
+                    bot.drive_ticks += 1;
                     // Out of shells: back to a pad first.
                     let pad = rearm_errand(&mut bot, *team, v, &world).map(errand_spot);
                     drive(&mut bot, me, *team, v, pad.as_ref().unwrap_or(&goal), &settings, &world)
                 }
+                Some(v) if s.seat == Seat::Weapons && v.kind == Vehicle::Gunship => {
+                    man_missiles(&mut bot, me, *team, v, &settings, &world)
+                }
+                Some(v) if s.seat == Seat::Weapons => man_gun(&mut bot, me, *team, v, &settings, &world),
                 Some(v) => ride_along(&mut bot, me, *team, v, weapon, &settings, &world),
                 None => PlayerInput::default(),
             },
@@ -540,61 +716,6 @@ fn home_bias(i: usize, team: Team) -> f32 {
     points()[i].pos.distance(points()[home_point(team)].pos) * 0.05
 }
 
-/// Buildings bots make use of on foot: (centre, half its size, kind), from the map's structures
-/// (not the ones at the control points, which bots go to anyway).
-fn buildings() -> &'static Vec<(Vec3, f32, String)> {
-    static B: std::sync::OnceLock<Vec<(Vec3, f32, String)>> = std::sync::OnceLock::new();
-    B.get_or_init(|| {
-        let m = shared::map::map();
-        m.structures
-            .iter()
-            .filter(|s| matches!(s.kind.as_str(), "hab" | "depot" | "hangar" | "containers" | "gatehouse" | "mast" | "pillbox" | "ruin" | "house"))
-            .filter(|s| m.points.iter().all(|p| (p.x - s.x).hypot(p.z - s.z) > p.radius + 5.0))
-            .map(|s| {
-                let (w, d) = s.extent();
-                (Vec3::new(s.x, shared::terrain::height(s.x, s.z), s.z), w.max(d) / 2.0, s.kind.clone())
-            })
-            .collect()
-    })
-}
-
-/// For a flanker heading from `pos` to `goal`: a spot just past a building on its `side` of the
-/// way (to its left or right, by the sign), that doesn't take it far out of its way and gets it
-/// closer. `None` if it's close already or nothing fits.
-fn flank_via(pos: Vec3, goal: Vec3, side: f32) -> Option<Vec3> {
-    let direct = (goal - pos).with_y(0.0);
-    if direct.length() < 70.0 {
-        return None;
-    }
-    buildings()
-        .iter()
-        .filter_map(|(c, r, _)| {
-            let to_goal = (goal - *c).with_y(0.0);
-            if to_goal.length() < 25.0 || to_goal.length() > direct.length() - 20.0 {
-                return None;
-            }
-            let detour = (*c - pos).with_y(0.0).length() + to_goal.length() - direct.length();
-            let off = (*c - pos).with_y(0.0);
-            if detour > 60.0 || (direct.x * off.z - direct.z * off.x) * side < 0.0 {
-                return None;
-            }
-            Some((detour, *c + to_goal.normalize() * (r + 3.0)))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, at)| at)
-}
-
-/// A post for a defender of the point at `goal`: inside a pillbox or hab within 45 m of it (the
-/// one nearer home, if there are two).
-fn defend_post(goal: Vec3, team: Team) -> Option<Vec3> {
-    let home = points()[home_point(team)].pos;
-    buildings()
-        .iter()
-        .filter(|(c, _, kind)| matches!(kind.as_str(), "pillbox" | "hab") && (*c - goal).with_y(0.0).length() < 45.0)
-        .min_by(|a, b| a.0.distance(home).total_cmp(&b.0.distance(home)))
-        .map(|(c, _, _)| *c)
-}
-
 /// Which point a bot is heading for.
 fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &Situation) -> usize {
     let defs = points();
@@ -641,62 +762,104 @@ fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &Situation) -
     }
 }
 
-/// Where to head next on the way to `goal`: straight there, unless that walks past (within 35 m of)
-/// a point the enemy holds, in which case round it via a spot well off to one side (beyond the
-/// range its defenders would see you at).
-/// Also says whether we're picking our way round water (walk straight then: no weaving, or you end
-/// up in the river beside the bridge).
-fn route_with_care(pos: Vec3, goal: Vec3, team: Team, side: f32, world: &Situation) -> (Vec3, bool) {
-    let next = route_ignoring_water(pos, goal, team, side, world);
-    // Deep water in the way (or we're in it): follow the way round (to a bridge or a ford), or
-    // the quickest way out.
-    if (crosses_deep_water(pos, next, world.rubble) || shared::terrain::is_swimming(pos))
-        && let Some(step) = world.nav.towards(pos, goal)
-    {
-        return (step, true);
-    }
-    (next, false)
+/// Where a bot on foot is heading.
+#[derive(Clone, Copy)]
+enum Dest {
+    /// A control point, by the plain way or the covered one (out of sight of it).
+    Point(usize, bool),
+    /// Anywhere else (a post, a crate, a pad).
+    Spot(Vec3),
 }
 
-fn route_ignoring_water(pos: Vec3, goal: Vec3, team: Team, side: f32, world: &Situation) -> Vec3 {
-    // A walled compound round the objective: go in through a gate.
-    if let Some(gate) = compound_gate(pos, goal) {
-        return gate;
-    }
-    let flat = |v: Vec3| v.with_y(0.0);
-    let (a, b) = (flat(pos), flat(goal));
-    let line = b - a;
-    let len = line.length();
-    if len < 30.0 {
-        return goal;
-    }
-    let dir = line / len;
-    let blocker = points().into_iter().enumerate().find(|(i, p)| {
-        let c = flat(p.pos);
-        let along = (c - a).dot(dir);
-        world.owner[*i] == Some(team.other())
-            && (c - b).length() > 20.0
-            && along > 15.0
-            && along < len - 15.0
-            && (c - (a + dir * along)).length() < 35.0
-    });
-    match blocker {
-        Some((_, p)) => {
-            let perp = Vec3::new(-dir.z, 0.0, dir.x) * side;
-            let via = flat(p.pos) + perp * 85.0;
-            via.with_y(shared::terrain::height(via.x, via.z))
+/// The next place to head for on the way to `dest`, and whether to jump to get there: along the
+/// flow field to a control point, or along a path searched out to a spot (kept, and searched
+/// again now and then or if it's lost). Straight there if it's off the grid.
+fn next_step(bot: &mut Bot, pos: Vec3, dest: Dest, world: &Situation) -> (Vec3, bool) {
+    let nav = shared::nav::nav();
+    match dest {
+        Dest::Point(i, covered) => {
+            let field = if covered { &world.fields.covered[i] } else { &world.fields.direct[i] };
+            nav.waypoint(field, pos, 4).unwrap_or((points()[i].pos, false))
         }
-        None => goal,
+        Dest::Spot(to) => {
+            bot.path_age += 1;
+            let stale = bot.path_to.is_none_or(|t| t.distance(to) > 1.5) || bot.path_age > 160 || bot.path.is_empty();
+            if stale {
+                bot.path_to = Some(to);
+                bot.path_age = 0;
+                bot.path = match (nav.node_at(pos), nav.node_at(to)) {
+                    (Some(a), Some(b)) => nav.path(a, b, 30_000).map_or_else(Vec::new, |p| {
+                        p.windows(2).map(|w| (nav.nodes[w[1] as usize].pos, nav.is_jump(w[0], w[1]))).collect()
+                    }),
+                    _ => Vec::new(),
+                };
+            }
+            // Drop the places already reached.
+            while bot.path.first().is_some_and(|(p, _)| (p - pos).xz().length() < 0.9 && (p.y - pos.y).abs() < 1.0) {
+                bot.path.remove(0);
+            }
+            // Aim a couple of places ahead, but not past a jump (go to the foot of it, then jump)
+            // or a doorway (aim for it exactly, not cutting the corner).
+            let narrow = |at: Vec3| nav.node_at(at).is_some_and(|n| nav.nodes[n as usize].narrow);
+            match (0..bot.path.len().min(3)).find(|&k| bot.path[k].1 || narrow(bot.path[k].0)) {
+                Some(k) if bot.path[k].1 && k > 0 => (bot.path[k - 1].0, false),
+                Some(k) => bot.path[k],
+                // (The furthest of those the straight way to is clear: no cutting corners.)
+                None => (0..bot.path.len().min(3))
+                    .rev()
+                    .find(|&k| k == 0 || shared::nav::walk_clear(pos, bot.path[k].0))
+                    .map_or((to, false), |k| bot.path[k]),
+            }
+        }
     }
 }
 
-/// Whether walking straight from `a` to `b` goes through water too deep to wade.
-fn crosses_deep_water(a: Vec3, b: Vec3, rubble: &Rubble) -> bool {
-    let steps = ((b - a).with_y(0.0).length() / 2.0).ceil().max(1.0) as usize;
-    (1..=steps).any(|i| {
-        let p = a.lerp(b, i as f32 / steps as f32);
-        !nav_walkable(p.x, p.z, rubble)
-    })
+/// Somewhere close by to fight `enemy` from (Killzone-style: candidates scored as a weighted sum):
+/// cover from them that still lets us see them (+20), a good range for the weapon (+10), and not
+/// far to get to. `None` if nothing nearby beats staying put.
+fn pick_cover(pos: Vec3, enemy_eye: Vec3, ideal_range: f32) -> Option<Vec3> {
+    let nav = shared::nav::nav();
+    let mut spots = shared::nav::cover().near(pos, 10.0);
+    spots.sort_by(|a, b| nav.nodes[*a as usize].pos.distance(pos).total_cmp(&nav.nodes[*b as usize].pos.distance(pos)));
+    spots
+        .into_iter()
+        .take(20)
+        .filter_map(|i| {
+            let spot = nav.nodes[i as usize].pos;
+            if (spot.y - pos.y).abs() > 1.5 || !shared::nav::covered_from(spot, enemy_eye) {
+                return None;
+            }
+            let range = spot.distance(enemy_eye);
+            let score = 20.0 + if (range - ideal_range).abs() < ideal_range * 0.4 { 10.0 } else { 0.0 } - spot.distance(pos);
+            Some((score, spot))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, spot)| spot)
+}
+
+/// How far off a bot on foot notices people, by its class's main weapon: a marksman watches the
+/// distance, a medic with a carbine doesn't pick fights it can't win. (It was 45 m for everyone,
+/// so every fight was at 10-40 m whatever the ground, and bot matches said nothing about a map's
+/// long sightlines.)
+pub fn sight_range(kind: shared::weapon::WeaponKind) -> f32 {
+    use shared::weapon::WeaponKind as W;
+    match kind {
+        W::Marksman => 120.0,
+        W::Rifle => 80.0,
+        W::Carbine => 60.0,
+        _ => 45.0,
+    }
+}
+
+/// The range a weapon is best at, for picking where to fight from.
+fn ideal_range(kind: shared::weapon::WeaponKind) -> f32 {
+    use shared::weapon::WeaponKind as W;
+    match kind {
+        W::Smg => 12.0,
+        W::Marksman => 45.0,
+        W::GrenadeLauncher | W::Launcher => 35.0,
+        _ => 22.0,
+    }
 }
 
 /// Can you walk here (not deep water, or there's a bridge over it that's still standing)?
@@ -720,96 +883,16 @@ fn nav_walkable(x: f32, z: f32, rubble: &Rubble) -> bool {
     })
 }
 
-/// On a bridge deck (whose top is at foot level, so it isn't in the way).
-fn on_deck(x: f32, z: f32) -> bool {
-    shared::movement::level_blocks().iter().any(|b| {
-        let a = b.aabb();
-        b.palette == shared::level::PALETTE_FLOOR && x > a.min.x - 0.1 && x < a.max.x + 0.1 && z > a.min.z - 0.1 && z < a.max.z + 0.1
-    })
-}
-
-/// A coarse grid for finding the way round water: for each control point, the walking distance
-/// to it from every cell (deep water costs a lot to cross, so paths go to bridges and fords).
-pub struct Nav {
-    origin: f32,
-    cell: f32,
-    n: usize,
-    /// Per control point, distance per cell (`ix * n + iz`).
-    fields: Vec<Vec<f32>>,
-}
-
-const NAV_CELL: f32 = 2.0;
-/// Cost multiplier for a cell of deep water: only taken if there's no other way (or to get out).
-const NAV_WATER_COST: f32 = 40.0;
-
-/// The cost of crossing each cell of the intact level (the expensive part to work out).
-fn base_costs() -> &'static Vec<f32> {
-    static COSTS: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
-    COSTS.get_or_init(|| {
-        let (origin, n) = nav_grid();
-        let centre = |i: usize| origin + (i as f32 + 0.5) * NAV_CELL;
-        // Something solid at body height (a wall, a bridge's railing) blocks a cell too; floors and
-        // decks underfoot don't.
-        let blocks = shared::movement::level_blocks();
-        let solid = |x: f32, z: f32| {
-            let body = Vec3::new(x, shared::terrain::height(x, z) + 1.0, z);
-            blocks.iter().any(|b| {
-                let a = b.aabb();
-                body.x > a.min.x - 0.3 && body.x < a.max.x + 0.3 && body.z > a.min.z - 0.3 && body.z < a.max.z + 0.3 && body.y > a.min.y && a.max.y > body.y - 0.4
-            })
-        };
-        (0..n * n)
-            .map(|i| {
-                let (x, z) = (centre(i / n), centre(i % n));
-                if !nav_walkable(x, z, &NO_RUBBLE) || (solid(x, z) && !on_deck(x, z)) { NAV_WATER_COST } else { 1.0 }
-            })
-            .collect()
-    })
-}
-
-fn nav_grid() -> (f32, usize) {
-    let half = shared::map::arena_half();
-    (-half, (2.0 * half / NAV_CELL).ceil() as usize)
-}
-
-/// The way round the intact level.
-fn nav() -> &'static Nav {
-    static NAV: std::sync::OnceLock<Nav> = std::sync::OnceLock::new();
-    NAV.get_or_init(|| Nav::build(base_costs().clone()))
-}
-
-/// The way round the level with some of its bridges blown up: cells whose deck is gone are water
-/// again. (Walls that are gone don't matter: bots walk straight at things anyway.)
-fn nav_with_rubble(rubble: &Rubble) -> Nav {
-    let (origin, n) = nav_grid();
-    let mut cost = base_costs().clone();
-    let index = |v: f32| (((v - origin) / NAV_CELL).max(0.0) as usize).min(n - 1);
-    for (i, b) in shared::movement::level_blocks().iter().enumerate() {
-        if b.palette != shared::level::PALETTE_FLOOR || !rubble.is_destroyed(i) {
-            continue;
-        }
-        let a = b.aabb();
-        for ix in index(a.min.x - NAV_CELL)..=index(a.max.x + NAV_CELL) {
-            for iz in index(a.min.z - NAV_CELL)..=index(a.max.z + NAV_CELL) {
-                let (x, z) = (origin + (ix as f32 + 0.5) * NAV_CELL, origin + (iz as f32 + 0.5) * NAV_CELL);
-                if !nav_walkable(x, z, rubble) {
-                    cost[ix * n + iz] = NAV_WATER_COST;
-                }
-            }
-        }
-    }
-    Nav::build(cost)
-}
-
-/// Bots' nav, rebuilt when a bridge deck is destroyed (or comes back for a new round).
+/// The flow fields to the control points, rebuilt when a bridge deck is destroyed (or comes back
+/// for a new round): places on it are gone, and the way round goes another way.
 #[derive(Default)]
-struct NavCache {
+struct FieldsCache {
     decks_gone: Vec<usize>,
-    nav: Option<Nav>,
+    fields: Option<shared::nav::FieldSet>,
 }
 
-impl NavCache {
-    fn get(&mut self, rubble: &Rubble) -> &Nav {
+impl FieldsCache {
+    fn get(&mut self, rubble: &Rubble) -> &shared::nav::FieldSet {
         let gone: Vec<usize> = shared::movement::level_blocks()
             .iter()
             .enumerate()
@@ -817,135 +900,11 @@ impl NavCache {
             .map(|(i, _)| i)
             .collect();
         if gone != self.decks_gone {
-            self.nav = (!gone.is_empty()).then(|| nav_with_rubble(rubble));
+            self.fields = (!gone.is_empty()).then(|| shared::nav::FieldSet::build(rubble));
             self.decks_gone = gone;
         }
-        self.nav.as_ref().unwrap_or_else(|| nav())
+        self.fields.as_ref().unwrap_or_else(|| shared::nav::fields())
     }
-}
-
-impl Nav {
-    fn build(cost: Vec<f32>) -> Nav {
-        let (origin, n) = nav_grid();
-        let fields = points()
-            .iter()
-            .map(|p| {
-                // Dijkstra from the point's cell (a simple binary-heap version).
-                let mut dist = vec![f32::INFINITY; n * n];
-                let mut heap = std::collections::BinaryHeap::new();
-                let start = |v: f32| (((v - origin) / NAV_CELL) as usize).min(n - 1);
-                let s = start(p.pos.x) * n + start(p.pos.z);
-                dist[s] = 0.0;
-                heap.push(std::cmp::Reverse((0u32, s)));
-                while let Some(std::cmp::Reverse((d, i))) = heap.pop() {
-                    let d = d as f32 / 100.0;
-                    if d > dist[i] {
-                        continue;
-                    }
-                    let (ix, iz) = ((i / n) as isize, (i % n) as isize);
-                    for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)] {
-                        let (jx, jz) = (ix + dx, iz + dz);
-                        if jx < 0 || jz < 0 || jx >= n as isize || jz >= n as isize {
-                            continue;
-                        }
-                        let j = jx as usize * n + jz as usize;
-                        let step = if dx != 0 && dz != 0 { 1.414 } else { 1.0 };
-                        let nd = d + step * (cost[i] + cost[j]) * 0.5;
-                        if nd < dist[j] {
-                            dist[j] = nd;
-                            heap.push(std::cmp::Reverse(((nd * 100.0) as u32, j)));
-                        }
-                    }
-                }
-                dist
-            })
-            .collect();
-        Nav { origin, cell: NAV_CELL, n, fields }
-    }
-
-    /// A spot a few cells along the best way from `pos` to the control point at `goal`.
-    fn towards(&self, pos: Vec3, goal: Vec3) -> Option<Vec3> {
-        let field = &self.fields[points().iter().position(|p| p.pos.distance(goal) < 1.0)?];
-        let index = |v: f32| (((v - self.origin) / self.cell).max(0.0) as usize).min(self.n - 1);
-        let (mut ix, mut iz) = (index(pos.x), index(pos.z));
-        for _ in 0..2 {
-            let mut best = (field[ix * self.n + iz], ix, iz);
-            for dx in -1isize..=1 {
-                for dz in -1isize..=1 {
-                    let (jx, jz) = (ix as isize + dx, iz as isize + dz);
-                    if jx < 0 || jz < 0 || jx >= self.n as isize || jz >= self.n as isize {
-                        continue;
-                    }
-                    let d = field[jx as usize * self.n + jz as usize];
-                    if d < best.0 {
-                        best = (d, jx as usize, jz as usize);
-                    }
-                }
-            }
-            (ix, iz) = (best.1, best.2);
-        }
-        let (x, z) = (self.origin + (ix as f32 + 0.5) * self.cell, self.origin + (iz as f32 + 0.5) * self.cell);
-        // Heading onto a bridge: line up with its end first, or you catch the railing and slide off
-        // into the river.
-        if let Some(entry) = bridge_entry(pos, x, z) {
-            return Some(entry);
-        }
-        Some(Vec3::new(x, shared::terrain::height(x, z), z))
-    }
-}
-
-/// If (x, z) is on a bridge that `pos` isn't on yet, and `pos` isn't lined up with the bridge's
-/// end: a spot straight out from that end, on its centre line.
-fn bridge_entry(pos: Vec3, x: f32, z: f32) -> Option<Vec3> {
-    let bridge = shared::map::map()
-        .structures
-        .iter()
-        .filter(|s| s.kind == "bridge")
-        .find(|s| (x - s.x).abs() < s.w / 2.0 && (z - s.z).abs() < s.d / 2.0)?;
-    let along_x = bridge.w >= bridge.d;
-    let (long, lateral, half_long, half_wide) = if along_x {
-        (pos.x - bridge.x, pos.z - bridge.z, bridge.w / 2.0, bridge.d / 2.0)
-    } else {
-        (pos.z - bridge.z, pos.x - bridge.x, bridge.d / 2.0, bridge.w / 2.0)
-    };
-    let on_bridge = long.abs() < half_long && lateral.abs() < half_wide;
-    if on_bridge || lateral.abs() < half_wide - 1.2 {
-        return None;
-    }
-    let out = long.signum() * (half_long + 3.0);
-    let (ex, ez) = if along_x { (bridge.x + out, bridge.z) } else { (bridge.x, bridge.z + out) };
-    Some(Vec3::new(ex, shared::terrain::height(ex, ez), ez))
-}
-
-/// If `goal` is inside a compound and we're outside it: the spot to head for to get in, just
-/// outside the gate that's quickest (a gate's in the middle of each side), or the gate itself once
-/// we're lined up with it.
-fn compound_gate(pos: Vec3, goal: Vec3) -> Option<Vec3> {
-    let c = shared::map::map().structures.iter().find(|s| {
-        let (w, d) = s.extent();
-        s.kind == "compound" && (goal.x - s.x).abs() < w / 2.0 && (goal.z - s.z).abs() < d / 2.0
-    })?;
-    let (w, d) = c.extent();
-    let (hw, hd) = (w / 2.0, d / 2.0);
-    if (pos.x - c.x).abs() < hw && (pos.z - c.z).abs() < hd {
-        return None; // Inside already.
-    }
-    let centre = Vec3::new(c.x, goal.y, c.z);
-    let gates = [Vec3::new(-hw, 0.0, 0.0), Vec3::new(hw, 0.0, 0.0), Vec3::new(0.0, 0.0, -hd), Vec3::new(0.0, 0.0, hd)];
-    let outward = |g: Vec3| g.normalize_or_zero();
-    let (gate, out) = gates
-        .iter()
-        .map(|&g| (centre + g, outward(g)))
-        .min_by(|a, b| {
-            let cost = |(g, _): &(Vec3, Vec3)| (*g - pos).with_y(0.0).length() + (*g - goal).with_y(0.0).length();
-            cost(a).total_cmp(&cost(b))
-        })?;
-    let approach = gate + out * 4.0;
-    // Lined up in front of the gate: walk straight through it.
-    if (pos - approach).with_y(0.0).length() < 2.5 || (pos - gate).with_y(0.0).length() < 4.0 {
-        return Some(goal);
-    }
-    Some(approach.with_y(shared::terrain::height(approach.x, approach.z)))
 }
 
 /// Is an enemy (on foot or in a vehicle) right by one of `me`'s charges, with `me` well away?
@@ -1027,8 +986,16 @@ fn rearm_errand(bot: &mut Bot, team: Team, v: &VehicleInfo, world: &Situation) -
     pad.map(|s| s.pos)
 }
 
-/// A free vehicle near a freshly spawned bot, for it to drive.
+/// A free vehicle near a freshly spawned bot, for it to drive: the best one about, not just the
+/// nearest (the Wasps park nearest the spawn, and the tank never got taken while one was left).
 fn pick_vehicle(pos: Vec3, team: Team, world: &Situation, claimed: &[Entity]) -> Option<Entity> {
+    // How many metres further it's worth walking for each.
+    let worth = |kind: Vehicle| match kind {
+        Vehicle::Tank => 30.0,
+        Vehicle::Gunship => 20.0,
+        Vehicle::Buggy => 8.0,
+        Vehicle::Bike => 0.0,
+    };
     world
         .vehicles
         .iter()
@@ -1037,6 +1004,24 @@ fn pick_vehicle(pos: Vec3, team: Team, world: &Situation, claimed: &[Entity]) ->
                 && v.crew.is_none_or(|t| t == team)
                 && v.hull > v.kind.max_health() / 2
                 && !claimed.contains(&v.entity)
+                && (v.pos - pos).with_y(0.0).length() < 40.0
+        })
+        .min_by(|a, b| (a.pos.distance(pos) - worth(a.kind)).total_cmp(&(b.pos.distance(pos) - worth(b.kind))))
+        .map(|v| v.entity)
+}
+
+/// A friendly gunship or buggy on the ground nearby with a driver (aboard, or a bot on its way)
+/// and nobody at its weapon, or on the way to it.
+fn pick_gunship_seat(pos: Vec3, team: Team, world: &Situation, claimed: &[Entity]) -> Option<Entity> {
+    world
+        .vehicles
+        .iter()
+        .filter(|v| {
+            v.gunner_wanted
+                && !world.gunner_claims.contains(&v.entity)
+                && (claimed.contains(&v.entity) || (v.driver && v.crew == Some(team)))
+                && v.crew.is_none_or(|t| t == team)
+                && v.pos.y - shared::terrain::height_at(v.pos) < GUNSHIP_BOARD_HEIGHT
                 && (v.pos - pos).with_y(0.0).length() < 40.0
         })
         .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)))
@@ -1067,7 +1052,7 @@ fn spot_enemy(bot: &Bot, me: Entity, team: Team, eye: Vec3, range: f32, world: &
             && p.alive
             && p.team != team
             && dist < range
-            && (dist < HEARING || facing.dot(to / dist.max(1e-3)) > FOV_COS)
+            && (dist < HEARING || facing.dot(to / dist.max(1e-3)) > bot.skills().fov_cos)
             && level_hit(eye, p.body, world.rubble).is_none()
     };
     let sighting = |p: &PlayerInfo| Sighting { entity: p.entity, at: p.body, vel: p.vel, dist: p.body.distance(eye), vehicle: p.vehicle };
@@ -1211,7 +1196,7 @@ fn on_foot(
     // In the water: forget the fight and get out.
     let swimming = shared::terrain::is_swimming(pos);
     // Out of ammo: no point picking a fight (it's off to resupply).
-    let enemy = if settings.shoot && !swimming && !weapon.is_dry() { spot_enemy(bot, me, team, eye, 45.0, world) } else { None };
+    let enemy = if settings.shoot && !swimming && !weapon.is_dry() { spot_enemy(bot, me, team, eye, sight_range(class.weapon()), world) } else { None };
     // Engineers with rockets left go after enemy aircraft (heard from far off, wherever they're
     // looking), unless someone's right on top of them.
     let has_rockets = class == Class::Engineer && loadout.secondary(weapon).is_some_and(|l| !l.is_dry());
@@ -1224,7 +1209,15 @@ fn on_foot(
 
     // Heading for a vehicle to drive?
     if let Some(ride) = bot.ride {
-        match world.vehicles.iter().find(|v| v.entity == ride && !v.driver && v.crew.is_none_or(|t| t == team)) {
+        // (To drive it; or, a gunship still on the ground, to be its gunner.)
+        let wanted = |v: &VehicleInfo| {
+            if bot.gunner_ride {
+                v.gunner_wanted && v.pos.y - shared::terrain::height_at(v.pos) < GUNSHIP_BOARD_HEIGHT
+            } else {
+                !v.driver
+            }
+        };
+        match world.vehicles.iter().find(|v| v.entity == ride && wanted(v) && v.crew.is_none_or(|t| t == team)) {
             Some(v) if enemy.is_none() => {
                 let reach = ENTER_RANGE + v.kind.half().x.max(v.kind.half().z) * 0.6 - 0.6;
                 let to = (v.pos - pos).with_y(0.0);
@@ -1233,46 +1226,55 @@ fn on_foot(
                         input.interact = true;
                         bot.interact_wait = 64;
                     }
+                    bot.aim = turn_towards(bot.aim, look_at(eye, v.pos.with_y(eye.y)), TURN_WALK);
+                } else if to.length() > 60.0 {
+                    // Wandered off (or never parked near): not worth the walk.
+                    bot.ride = None;
                 } else {
+                    // The way there, not a straight line (one left across the river had bots
+                    // hopping against a bridge's railing).
+                    let (next, jump) = next_step(bot, pos, Dest::Spot(v.pos), world);
                     input.forward = 1;
                     input.sprint = to.length() > 8.0;
+                    input.jump = jump;
+                    bot.aim = turn_towards(bot.aim, look_at(eye, next.with_y(eye.y)), TURN_WALK);
+                    if recovering {
+                        input.strafe = 1;
+                        input.jump = true;
+                    }
                 }
-                bot.aim = turn_towards(bot.aim, look_at(eye, v.pos.with_y(eye.y)), TURN_WALK);
-                input.look = bot.aim;
-                if recovering {
-                    input.strafe = 1;
-                    input.jump = true;
+                if bot.ride.is_some() {
+                    input.look = bot.aim;
+                    return input;
                 }
-                return input;
             }
             Some(_) => {}
-            None => bot.ride = None,
+            None => {
+                bot.ride = None;
+                bot.gunner_ride = false;
+            }
         }
     }
 
     let in_goal = in_zone(goal, pos);
-    let side = if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 };
-    // Flankers go by a building off to their side on the way (the yards, sheds and ruins along
-    // the lanes), rather than straight down the middle.
-    if bot.role == Role::Flank && !in_goal {
-        if bot.via_for != Some(goal.pos) {
-            bot.via_for = Some(goal.pos);
-            bot.via = flank_via(pos, goal.pos, side);
-        }
-        if bot.via.is_some_and(|v| (v - pos).with_y(0.0).length() < 5.0) {
-            bot.via = None;
-        }
-    } else {
-        bot.via = None;
-        bot.via_for = None;
-    }
-    // Half the defenders hold a post in a building by the point (a pillbox, a hab) while it's
-    // quiet, rather than milling about in the open.
-    let post = (bot.role == Role::Defend && bot.mate().is_multiple_of(2) && world.owner[bot.goal] == Some(team) && !world.attacked[bot.goal])
-        .then(|| defend_post(goal.pos, team))
-        .flatten();
-    let target = post.or(bot.via).unwrap_or(goal.pos);
-    let (next, careful) = route_with_care(pos, target, team, side, world);
+    let skill = bot.skills();
+    // Where to: a control point (flankers by the covered way, out of its defenders' sight), a
+    // defensive post by a quiet point we hold (half the defenders), or a spot on an errand.
+    let point = points().iter().position(|p| p.pos == goal.pos);
+    let post = point
+        .filter(|&i| skill.level >= 2 && bot.role == Role::Defend && bot.mate().is_multiple_of(2) && world.owner[i] == Some(team) && !world.attacked[i])
+        .and_then(|i| {
+            let posts = shared::nav::posts(i, team);
+            (!posts.is_empty()).then(|| posts[(bot.mate() as usize / 2) % posts.len()])
+        });
+    let dest = match (post, point) {
+        (Some(at), _) => Dest::Spot(at),
+        (None, Some(i)) => Dest::Point(i, skill.level >= 3 && bot.role == Role::Flank),
+        (None, None) => Dest::Spot(goal.pos),
+    };
+    let (next, nav_jump) = next_step(bot, pos, dest, world);
+    // (No weaving where it'd take you off a ledge or into the water.)
+    let careful = nav_jump || shared::terrain::water_level(pos.x, pos.z).is_some() || (next.y - pos.y).abs() > 0.3;
 
     // Engineers take on vehicles with the launcher (while it has rockets), everything else with
     // the carbine.
@@ -1290,6 +1292,7 @@ fn on_foot(
     // Assault: the grenade launcher at mid range, now and then (it has grenades). Not too often:
     // the rifle's the better bet for a bot.
     let lobbing = class == Class::Assault
+        && skill.level >= 3
         && loadout.secondary(weapon).is_some_and(|l| !l.is_dry())
         && close.is_some_and(|d| (20.0..70.0).contains(&d))
         && (bot.ticks / 192 + bot.mate()).is_multiple_of(3);
@@ -1301,27 +1304,56 @@ fn on_foot(
     if let Some(enemy) = &enemy {
         // Fight: aim (turning at a human-ish rate), keep moving, fire once it's had time to react.
         let shot = weapon.kind.spec().shot;
-        let w = wobble(bot, 0.03);
+        let w = wobble(bot, 0.03 * skill.wobble);
         // A rocket is steered onto the vehicle itself, so aim at its middle (no lead needed).
         let aim_point = match rocket_at {
             Some(at) if weapon.kind == shared::weapon::WeaponKind::Launcher => at,
-            _ => lead(eye, enemy.at, enemy.vel, shot),
+            _ => lead(eye, enemy.at, enemy.vel * skill.lead, shot),
         };
         let wanted = if weapon.kind == shared::weapon::WeaponKind::GrenadeLauncher {
-            lob(eye, enemy.at, enemy.vel)
+            lob(eye, enemy.at, enemy.vel * skill.lead)
         } else {
             look_at(eye, aim_point)
         };
-        let wanted = Look { yaw: wanted.yaw + w.yaw, pitch: wanted.pitch + w.pitch };
-        bot.aim = turn_towards(bot.aim, wanted, TURN_FIGHT);
+        // Human mistakes: the first shots after it reacts go a little wide (closing in over half a
+        // second), and being hit throws its aim off for a moment.
+        let settling = bot.seen.saturating_sub(bot.reaction_ticks()) < 32;
+        let opening = if settling {
+            let k = 1.0 - bot.seen.saturating_sub(bot.reaction_ticks()) as f32 / 32.0;
+            0.05 * k * skill.wobble * if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 }
+        } else {
+            0.0
+        };
+        let flinch = if bot.flinch > 0 { 0.05 * skill.wobble * (bot.ticks as f32 * 1.7).sin() } else { 0.0 };
+        let wanted = Look { yaw: wanted.yaw + w.yaw + opening + flinch, pitch: wanted.pitch + w.pitch + flinch * 0.6 };
+        bot.aim = turn_towards(bot.aim, wanted, TURN_FIGHT * skill.turn);
         input.look = bot.aim;
+        // Somewhere to fight from: cover that still sees them (looked for every second or so).
+        bot.cover_wait = bot.cover_wait.saturating_sub(1);
+        if skill.level >= 2 && bot.cover_wait == 0 && bot.cover_spot.is_none() && (bot.ticks + bot.index).is_multiple_of(64) {
+            bot.cover_spot = pick_cover(pos, enemy.at + Vec3::Y * 0.5, ideal_range(weapon.kind));
+            bot.cover_held = 0;
+        }
+        if bot.cover_spot.is_some_and(|s| (s - pos).xz().length() <= 0.7) {
+            bot.cover_held += 1;
+            if bot.cover_held > 192 {
+                bot.cover_spot = None;
+                bot.cover_wait = 160;
+            }
+        }
         if bot.role == Role::Flank && !in_goal {
             // Flankers don't stop to trade shots: keep heading for the objective, firing on the move.
             (input.forward, input.strafe) = move_towards(bot.aim.yaw, pos, next);
+        } else if let Some(spot) = bot.cover_spot.filter(|s| (*s - pos).xz().length() > 0.7) {
+            (input.forward, input.strafe) = move_towards(bot.aim.yaw, pos, spot);
+        } else if bot.cover_spot.is_some() {
+            // In cover: hold still and shoot over it.
+            (input.forward, input.strafe) = (0, 0);
         } else {
             let period = 40 + bot.mate() % 20;
             input.strafe = if (bot.ticks / period).is_multiple_of(2) { 1 } else { -1 };
-            input.forward = if enemy.dist > 28.0 { 1 } else if enemy.dist < 9.0 { -1 } else { 0 };
+            // Close to the weapon's range (a marksman hangs back).
+            input.forward = if enemy.dist > (ideal_range(weapon.kind) * 1.3).max(28.0) { 1 } else if enemy.dist < 9.0 { -1 } else { 0 };
         }
         // Don't back or sidestep into deep water mid-fight.
         let step = Quat::from_rotation_y(bot.aim.yaw) * Vec3::new(input.strafe as f32, 0.0, -(input.forward as f32));
@@ -1332,6 +1364,7 @@ fn on_foot(
         let ready = bot.seen > bot.reaction_ticks() && aim_error(bot.aim, wanted) < 0.06;
         // Lob a grenade at someone at mid range now and then.
         let throw = class == Class::Assault
+            && skill.level >= 2
             && ready
             && gadget.charges > 0
             && bot.gadget_wait == 0
@@ -1367,6 +1400,7 @@ fn on_foot(
         return input;
     }
 
+    bot.cover_spot = None;
     // Move: towards the objective (round enemy points on the way), milling about inside its zone
     // once there.
     let r = hash(bot.ticks / 90 + bot.index * 7919);
@@ -1425,7 +1459,7 @@ fn on_foot(
         if detour == 0.0 && !careful {
             input.strafe = if (bot.ticks / 40 + bot.mate()).is_multiple_of(2) { 1 } else { -1 };
         }
-        input.jump = r.is_multiple_of(7) && bot.ticks % 90 < 10;
+        input.jump = (r.is_multiple_of(7) && bot.ticks % 90 < 10 && !careful) || nav_jump;
     }
     input.reload = weapon.ammo < weapon.kind.spec().magazine / 3;
 
@@ -1538,16 +1572,45 @@ fn drive(
     }
     // Bail out of a wreck, or out of a buggy at the objective (to capture on foot).
     let flat_to_goal = (goal.pos - v.pos).with_y(0.0);
-    let arrived = flat_to_goal.length() < goal.radius + 2.0;
+    let point = points().iter().position(|p| p.pos == goal.pos);
+    // There: in the zone, or on the open ground round it, as near as it can drive (driving on
+    // into a walled compound, or up a steep bank, gets it wedged). A buggy drops its driver off
+    // there; a tank parks there once it's run into something, and covers the point.
+    let near_point = flat_to_goal.length() < goal.radius + 25.0
+        && point.is_some_and(|i| shared::nav::vehicle_nav().at_point(i, v.pos));
+    let arrived = flat_to_goal.length() < goal.radius + 2.0
+        || (near_point && (v.kind == Vehicle::Buggy || (v.kind == Vehicle::Tank && bot.stalls > 0)));
+    // Getting anywhere? Not 3 m nearer in 4 s (and not there, nor stopped to fight) is a stall.
+    if bot.drive_goal != goal.pos || flat_to_goal.length() < bot.drive_best - 3.0 {
+        // A new objective: a fresh start at getting there.
+        if bot.drive_goal != goal.pos {
+            bot.stalls = 0;
+        }
+        bot.drive_goal = goal.pos;
+        bot.drive_best = flat_to_goal.length();
+        bot.drive_since = 0;
+    } else {
+        bot.drive_since += 1;
+    }
+    let no_progress = !arrived && bot.drive_since > 256;
+    if no_progress {
+        bot.drive_since = 0;
+        bot.drive_best = flat_to_goal.length();
+    }
     // (A tank's worth sticking with: it takes more getting stuck to give up on one.)
     let give_up = if v.kind == Vehicle::Tank { 6 } else { 3 };
     let leave = v.hull < spec.max_health / 4 || (v.kind == Vehicle::Buggy && arrived) || bot.stalls >= give_up;
     let side = if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 };
-    // Every eighth of a second, find a way round anything in the way.
+    // Every eighth of a second: the way to the objective (the vehicle flow field, round
+    // buildings and walls), and a heading that's clear of anything right in front.
     if bot.ticks.is_multiple_of(8) {
+        let route = point
+            .and_then(|i| shared::nav::vehicle_nav().towards(i, v.pos))
+            .filter(|_| flat_to_goal.length() > goal.radius + 20.0)
+            .unwrap_or(goal.pos);
         bot.steer_yaw = match v.kind {
-            Vehicle::Buggy | Vehicle::Tank => steer_clear(v, goal.pos, 18.0, &[0.0], side, world.rubble),
-            Vehicle::Bike => steer_clear(v, goal.pos, (v.vel.length() * 1.2).max(12.0), &[-0.6, 0.0], side, world.rubble),
+            Vehicle::Buggy | Vehicle::Tank => steer_clear(v, route, 18.0, &[0.0], side, world.rubble),
+            Vehicle::Bike => steer_clear(v, route, (v.vel.length() * 1.2).max(12.0), &[-0.6, 0.0], side, world.rubble),
             Vehicle::Gunship => look_at(v.pos, goal.pos).yaw,
         };
     }
@@ -1578,13 +1641,21 @@ fn drive(
     }
     let gun = if input.slot == 2 { spec.coax } else { gun };
     if let (Some(enemy), Some(g)) = (&enemy, gun) {
-        let w = wobble(bot, 0.04);
-        let wanted = look_at(pivot, lead(pivot, enemy.at, enemy.vel, g.shot));
+        let w = wobble(bot, 0.04 * bot.skills().wobble);
+        let wanted = look_at(pivot, lead(pivot, enemy.at, enemy.vel * bot.skills().lead, g.shot));
         let wanted = Look { yaw: wanted.yaw + w.yaw, pitch: wanted.pitch + w.pitch };
         bot.aim = turn_towards(bot.aim, wanted, TURN_VEHICLE);
         // Bursts, and only when close enough to have a chance.
+        // (And only once the gun itself has come round: a turret trails the view, and the Wasp's
+        // gun points where its nose does.)
+        let pointing = if g.fixed {
+            shared::vehicle::within_cone(v.rot * Vec3::NEG_Z, look_direction(&wanted), g.gimbal)
+        } else {
+            look_direction(&shared::vehicle::turret_look(&v.gun))
+        };
         input.fire = bot.seen > bot.reaction_ticks()
             && aim_error(bot.aim, wanted) < 0.05
+            && pointing.angle_between(look_direction(&wanted)) < 0.07
             && enemy.dist < 80.0
             && !(bot.ticks / 40).is_multiple_of(3)
             // Let an overheating gun cool off a bit rather than lock up.
@@ -1621,6 +1692,9 @@ fn drive(
                     bot.stalls += 3;
                 }
             }
+            if no_progress && enemy.is_none() {
+                bot.stalls += 3;
+            }
             // Something in the way (a wall, a bridge's railing, rising ground) within about a
             // second: pull up over it, no boosting, and brake hard if it's too close to clear.
             // (It skims at the height of railings and low walls, and flies too fast to turn.)
@@ -1631,6 +1705,12 @@ fn drive(
                     input.forward = -1;
                 }
             }
+            input.look = bot.aim;
+        }
+        // A gunner's on the way: give them a moment to climb in.
+        Vehicle::Gunship | Vehicle::Buggy
+            if v.gunner_wanted && world.gunner_claims.contains(&v.entity) && bot.drive_ticks < GUNNER_WAIT_TICKS && enemy.is_none() =>
+        {
             input.look = bot.aim;
         }
         Vehicle::Gunship => {
@@ -1679,7 +1759,7 @@ fn drive(
                 input.sprint = err.abs() < 0.3 && flat_to_goal.length() > 40.0;
                 // Stuck against something: back up and try another angle.
                 bot.stalled = if speed < 1.0 { bot.stalled + 1 } else { 0 };
-                if bot.stalled > 90 {
+                if bot.stalled > 90 || (no_progress && !hold) {
                     bot.stalled = 0;
                     bot.stalls += 1;
                     bot.reversing = 80;
@@ -1693,6 +1773,106 @@ fn drive(
             input.look = bot.aim;
         }
     }
+    input
+}
+
+/// In the gunship's front seat: send missiles at enemy vehicles (and, with plenty left, at people
+/// on foot), one at a time, holding the trigger to steer each one in.
+fn man_missiles(bot: &mut Bot, me: Entity, team: Team, v: &VehicleInfo, settings: &BotSettings, world: &Situation) -> PlayerInput {
+    let mut input = PlayerInput::default();
+    bot.ride = None;
+    bot.gunner_ride = false;
+    let low = v.pos.y - shared::terrain::height_at(v.pos) < GUNSHIP_BOARD_HEIGHT;
+    // Nobody flying it (and it's on the ground): get out.
+    if !v.driver && low {
+        if bot.interact_wait == 0 {
+            input.interact = true;
+            bot.interact_wait = 64;
+        }
+        return input;
+    }
+    let eye = shared::vehicle::weapons_eye(v.pos, v.rot);
+    let clear = |at: Vec3| level_hit(eye, at, world.rubble).is_none();
+    // A crewed ground vehicle first: that's what the missiles are for.
+    let vehicle = world
+        .vehicles
+        .iter()
+        .filter(|t| !t.kind.is_aircraft() && t.crew.is_some_and(|c| c != team))
+        .filter(|t| t.pos.distance(eye) < MISSILE_RANGE && clear(t.pos + Vec3::Y * 0.5))
+        .min_by(|a, b| a.pos.distance(eye).total_cmp(&b.pos.distance(eye)))
+        .map(|t| (t.pos, t.pos.distance(eye)));
+    let target = if !settings.shoot {
+        None
+    } else if vehicle.is_some() {
+        bot.seen += 1;
+        vehicle
+    } else {
+        let enemy = spot_enemy(bot, me, team, eye, MISSILE_RANGE_INFANTRY, world).filter(|e| e.vehicle.is_none() && v.missiles > 2);
+        track(bot, enemy.as_ref());
+        // (At their feet: it's the blast that gets them.)
+        enemy.map(|e| (e.at - Vec3::Y * 0.8, e.dist))
+    };
+    if let Some((at, dist)) = target {
+        let wanted = look_at(eye, at);
+        bot.aim = turn_towards(bot.aim, wanted, TURN_FIGHT * bot.skills().turn);
+        let on_target = aim_error(bot.aim, wanted) < 0.08;
+        if bot.missile_hold == 0 && bot.gadget_wait == 0 && on_target && v.missiles > 0 && bot.seen > bot.reaction_ticks() && !low {
+            // Long enough for it to get there, and a little more.
+            let speed = ShotKind::WingMissile.spec().speed;
+            bot.missile_hold = ((dist / speed * 64.0) as u32 + 24).min(6 * 64);
+        }
+    } else if bot.missile_hold == 0 {
+        // Nothing to shoot: look where we're going.
+        let ahead = Look { yaw: yaw_of(v.rot), pitch: -0.2 };
+        bot.aim = turn_towards(bot.aim, ahead, TURN_VEHICLE);
+        bot.seen = 0;
+    }
+    if bot.missile_hold > 0 {
+        bot.missile_hold -= 1;
+        input.fire = bot.missile_hold > 0;
+        if bot.missile_hold == 0 {
+            // A breath before the next one.
+            bot.gadget_wait = 96;
+        }
+    }
+    input.look = bot.aim;
+    input
+}
+
+/// At a mounted gun (the buggy's): fire it at enemies in view, in bursts. Once the driver's got
+/// out (at the objective), it stays on the gun while there's anyone to shoot at, then follows.
+fn man_gun(bot: &mut Bot, me: Entity, team: Team, v: &VehicleInfo, settings: &BotSettings, world: &Situation) -> PlayerInput {
+    let mut input = PlayerInput::default();
+    bot.ride = None;
+    bot.gunner_ride = false;
+    let Some(gun) = v.kind.spec().mount else {
+        return input;
+    };
+    let pivot = v.pos + v.rot * gun.pivot;
+    let enemy = if settings.shoot { spot_enemy(bot, me, team, pivot, 70.0, world) } else { None };
+    track(bot, enemy.as_ref());
+    bot.gun_idle = if v.driver || enemy.is_some() { 0 } else { bot.gun_idle + 1 };
+    if bot.gun_idle > 64 * 4 {
+        if bot.interact_wait == 0 {
+            input.interact = true;
+            bot.interact_wait = 64;
+        }
+        return input;
+    }
+    match &enemy {
+        Some(enemy) => {
+            let w = wobble(bot, 0.04 * bot.skills().wobble);
+            let wanted = look_at(pivot, lead(pivot, enemy.at, enemy.vel * bot.skills().lead, gun.shot));
+            let wanted = Look { yaw: wanted.yaw + w.yaw, pitch: wanted.pitch + w.pitch };
+            bot.aim = turn_towards(bot.aim, wanted, TURN_FIGHT * bot.skills().turn);
+            input.fire = bot.seen > bot.reaction_ticks() && aim_error(bot.aim, wanted) < 0.06 && !(bot.ticks / 40).is_multiple_of(3);
+        }
+        None => {
+            // Nothing to shoot: watch the way we're going.
+            bot.aim = turn_towards(bot.aim, Look { yaw: yaw_of(v.rot), pitch: 0.0 }, TURN_VEHICLE);
+        }
+    }
+    input.look = bot.aim;
     input
 }
 
@@ -1718,8 +1898,8 @@ fn ride_along(
     let enemy = if settings.shoot { spot_enemy(bot, me, team, eye, 45.0, world) } else { None };
     track(bot, enemy.as_ref());
     if let Some(enemy) = &enemy {
-        let wanted = look_at(eye, lead(eye, enemy.at, enemy.vel, weapon.kind.spec().shot));
-        bot.aim = turn_towards(bot.aim, wanted, TURN_FIGHT);
+        let wanted = look_at(eye, lead(eye, enemy.at, enemy.vel * bot.skills().lead, weapon.kind.spec().shot));
+        bot.aim = turn_towards(bot.aim, wanted, TURN_FIGHT * bot.skills().turn);
         input.fire = bot.seen > bot.reaction_ticks() && aim_error(bot.aim, wanted) < 0.06;
         input.reload = weapon.ammo == 0;
     }
@@ -1757,6 +1937,8 @@ mod tests {
             gun: VehicleWeapon::default(),
             driver: true,
             crew: None,
+            gunner_wanted: false,
+            missiles: 0,
         };
         // 40 m/s at it: it (or something just in front of it) is at most half a second away.
         let secs = wasp_obstacle_in(&wasp(Vec3::X * 40.0), &NO_RUBBLE).expect("should see the block");
@@ -1774,16 +1956,6 @@ mod tests {
                 assert!(team.contains(&class), "{class:?} missing from {team:?}");
             }
         }
-    }
-
-    #[test]
-    fn flank_routes_go_round_enemy_points() {
-        // Ember at D heading for B, with Cobalt holding C in between.
-        let owner = [Some(Team::Cobalt), Some(Team::Cobalt), Some(Team::Cobalt), Some(Team::Ember), Some(Team::Ember)];
-        let world = Situation { players: &[], vehicles: &[], owner, attacked: [false; POINT_COUNT], rubble: &NO_RUBBLE, nav: nav(), supply: SupplyState::default(), pouches: &[], charges: &[], missiles: &[] };
-        let (b, c, d) = (points()[1].pos, points()[2].pos, points()[3].pos);
-        let next = route_ignoring_water(d, b, Team::Ember, 1.0, &world);
-        assert!(next.with_y(0.0).distance(c.with_y(0.0)) > 70.0, "should detour round C, got {next}");
     }
 
     #[test]
@@ -1810,7 +1982,8 @@ mod tests {
         let from = Vec3::ZERO;
         let target = Vec3::new(0.0, 0.0, -90.0);
         let aim = lead(from, target, Vec3::new(5.0, 0.0, 0.0), ShotKind::Shell);
-        // A shell at 90 m/s takes a second: 5 m ahead, and ~4.5 m up for its drop.
-        assert!((aim.x - 5.0).abs() < 0.01 && (aim.y - 4.5).abs() < 0.01, "{aim}");
+        // A shell at 130 m/s takes 0.69 s: 3.46 m ahead, and ~4.5 m up for its drop.
+        let t = 90.0 / ShotKind::Shell.spec().speed;
+        assert!((aim.x - 5.0 * t).abs() < 0.01 && (aim.y - 4.5).abs() < 0.02, "{aim}");
     }
 }

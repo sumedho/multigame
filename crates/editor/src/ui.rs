@@ -127,7 +127,8 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
                     c |= ui.add(egui::Slider::new(level, -30.0..=10.0).text("sea level")).changed();
                 }
             });
-            ui.small("Edge rise below zero sinks the edge: with a sea, an island.");
+            c |= ui.add(egui::Slider::new(&mut t.base, -20.0..=10.0).text("base height")).changed();
+            ui.small("Edge rise below zero sinks the edge: with a sea, an island. Or sink the base under the sea and raise land features out of it, in any shape.");
         });
         egui::CollapsingHeader::new("Crates").show(ui, |ui| {
             c |= ui.add(egui::Slider::new(&mut m.crates.count, 0..=400).text("count")).changed();
@@ -246,9 +247,10 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
             ("ridge", Feature::Ridge { points: path.clone(), width: 16.0, height: 6.0 }),
             ("trench", Feature::Trench { points: path.clone(), width: 6.0, depth: 2.5 }),
             ("road", Feature::Road { points: path, width: 8.0 }),
-            ("plateau", Feature::Plateau { x, z, radius: 15.0, height: 5.0 }),
+            ("plateau", Feature::Plateau { x, z, radius: 15.0, height: 5.0, ramp: shared::map::DEFAULT_RAMP }),
             ("river", Feature::River { points: vec![[x, z - 40.0], [x, z + 40.0]], width: 12.0, depth: 3.0, fords: vec![] }),
             ("lake", Feature::Lake { x, z, radius: 10.0, depth: 2.5 }),
+            ("land", Feature::Land { points: vec![[x - 30.0, z], [x + 30.0, z]], width: 40.0, height: 8.0, shore: 12.0 }),
         ];
         for (label, f) in new {
             if ui.button(label).clicked() {
@@ -392,11 +394,17 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
                         c |= drag(ui, "radius", radius, 0.2);
                         c |= drag(ui, "depth", depth, 0.1);
                     }
-                    Feature::Plateau { x, z, radius, height } => {
+                    Feature::Plateau { x, z, radius, height, ramp } => {
                         c |= drag(ui, "x", x, 0.5);
                         c |= drag(ui, "z", z, 0.5);
                         c |= drag(ui, "radius", radius, 0.2);
                         c |= drag(ui, "height", height, 0.1);
+                        c |= drag(ui, "ramp", ramp, 0.5);
+                    }
+                    Feature::Land { width, height, shore, .. } => {
+                        c |= drag(ui, "width", width, 0.5);
+                        c |= drag(ui, "height", height, 0.1);
+                        c |= drag(ui, "shore", shore, 0.2);
                     }
                 }
                 if let Some(path) = feature_path_mut(f) {

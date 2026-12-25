@@ -22,7 +22,9 @@ impl Plugin for VehiclesPlugin {
         app.add_systems(Startup, spawn_initial_vehicles).add_systems(
             FixedUpdate,
             (
-                (handle_interact, pose_seated_players, fire_vehicle_guns, drop_flares).chain().before(CombatSystems),
+                (handle_interact, switch_seats, pose_seated_players, fire_vehicle_guns, fire_mounted_guns, drop_flares)
+                    .chain()
+                    .before(CombatSystems),
                 (expire_exit_grace, roadkill, crash_damage, self_destruct_abandoned).chain().after(CombatSystems).before(ResolveDamage),
                 // After the round flow, which raises `RoundRestarted` for one tick.
                 respawn_vehicles.after(ResolveDamage).after(crate::conquest::RoundFlow),
@@ -50,6 +52,95 @@ pub struct Abandoned {
 /// Remembers whether interact was held last tick, so holding E doesn't flicker in and out.
 #[derive(Component, Default)]
 pub struct InteractLatch(bool);
+
+/// For changing seats (C): whether the key was down last tick, and ticks until the next change.
+#[derive(Component, Default)]
+pub struct SeatSwitch {
+    held: bool,
+    cooldown: u16,
+}
+
+/// C moves you to the vehicle's other seat, if nobody's in it (the next free one round, with
+/// more than two). Not instantly again: see [`SEAT_SWITCH_TICKS`].
+fn switch_seats(
+    mut players: Query<(Entity, &PlayerId, &Health, &mut Seated, &ActionState<PlayerInput>, &mut SeatSwitch)>,
+    kinds: Query<&Vehicle>,
+    timeline: Res<LocalTimeline>,
+    mut log: ResMut<EventLog>,
+) {
+    let mut taken: Vec<(Entity, Seat)> = players.iter().map(|p| (p.3.vehicle, p.3.seat)).collect();
+    for (_, id, health, mut seated, input, mut switch) in &mut players {
+        switch.cooldown = switch.cooldown.saturating_sub(1);
+        let pressed = input.0.switch_seat && !switch.held;
+        switch.held = input.0.switch_seat;
+        if !pressed || switch.cooldown > 0 || !health.is_alive() {
+            continue;
+        }
+        let Ok(kind) = kinds.get(seated.vehicle) else {
+            continue;
+        };
+        let vehicle = seated.vehicle;
+        let Some(seat) = next_seat(*kind, seated.seat, |s| taken.contains(&(vehicle, s))) else {
+            continue;
+        };
+        taken.retain(|t| *t != (vehicle, seated.seat));
+        taken.push((vehicle, seat));
+        seated.seat = seat;
+        switch.cooldown = SEAT_SWITCH_TICKS;
+        info!("{:?} moved to {seat:?} in {vehicle:?}", id.0);
+        log.push(timeline.tick(), GameEvent::EnteredVehicle { peer: peer_name(id.0), vehicle: vehicle.to_bits(), kind: *kind, seat });
+    }
+}
+
+type GunCrew<'a> =
+    (Entity, &'a PlayerId, &'a Team, &'a Seated, &'a ActionState<PlayerInput>, Option<&'a ControlledBy>, &'a Health);
+
+/// A mounted gun (the buggy's, on its rear deck) is fired by whoever is in the vehicle's
+/// [`Seat::Weapons`] seat, where they're looking (as far as it elevates).
+fn fire_mounted_guns(
+    mut vehicles: Query<(Entity, &Vehicle, &av::Position, &av::Rotation, &mut MountedGun)>,
+    crew: Query<GunCrew>,
+    links: Query<&InterpolationDelay, With<ClientOf>>,
+    matches: Query<&shared::conquest::MatchState>,
+    mut sender: ServerMultiMessageSender,
+    server: Single<&Endpoint, With<Server>>,
+    timeline: Res<LocalTimeline>,
+    mut commands: Commands,
+) {
+    let live = matches.iter().next().is_none_or(|m| m.live());
+    for (vehicle, kind, vpos, vrot, mut state) in &mut vehicles {
+        let Some(gun) = kind.spec().mount else {
+            continue;
+        };
+        let gunner = crew.iter().find(|g| g.3.vehicle == vehicle && g.3.seat == Seat::Weapons && g.6.is_alive());
+        let mut next = *state;
+        let fired = next.step(&gun, live && gunner.is_some_and(|g| g.4.0.fire));
+        if next != *state {
+            *state = next;
+        }
+        let Some((shooter, id, team, _, input, controlled_by, _)) = gunner.filter(|_| fired) else {
+            continue;
+        };
+        let (shot, origin, velocity) = gun_shot_on(&gun, vpos.0, vrot.0, &input.0.look, timeline.tick().0);
+        commands.spawn(Projectile {
+            shooter,
+            shooter_vehicle: Some(vehicle),
+            team: *team,
+            kind: shot,
+            pos: origin,
+            vel: velocity,
+            ticks_left: shot.spec().lifetime_ticks,
+            delay: controlled_by.and_then(|c| links.get(c.owner).ok()).copied().unwrap_or_default(),
+            guided: false,
+            homing: None,
+        });
+        // The gunner's client doesn't predict these, so it draws them from this too.
+        let msg = ShotFired { shooter: id.0, kind: shot, origin, velocity };
+        if let Err(e) = sender.send::<_, UnreliableChannel>(&msg, &server, &NetworkTarget::All) {
+            warn!("Failed to send ShotFired: {e:?}");
+        }
+    }
+}
 
 /// Just got out of this vehicle: it can't run you over for a moment, so bailing out of a moving
 /// buggy doesn't get you flattened by it.
@@ -102,6 +193,12 @@ pub fn spawn_vehicle(commands: &mut Commands, kind: Vehicle, home: Vec3, yaw: f3
     }
     if let Some(flares) = shared::lockon::flares_for(kind) {
         vehicle.insert(flares);
+    }
+    if let Some(rack) = shared::vehicle::MissileRack::for_vehicle(kind) {
+        vehicle.insert(rack);
+    }
+    if let Some(gun) = MountedGun::for_vehicle(kind) {
+        vehicle.insert(gun);
     }
     vehicle.id()
 }
@@ -169,7 +266,9 @@ type Rider<'a> = (
 
 type VehiclePose<'a> = (Entity, &'a Vehicle, &'a av::Position, &'a av::Rotation, &'a av::LinearVelocity);
 
-/// E gets you into the nearest vehicle with a free seat (driver first), or out of the one you're in.
+/// E gets you into the nearest vehicle in reach that has nobody driving it; failing that, into a
+/// free passenger seat of the nearest one (so of two Wasps parked side by side, one taken, you get
+/// your own). Or out of the one you're in.
 fn handle_interact(
     mut players: Query<Rider>,
     vehicles: Query<VehiclePose, With<Vehicle>>,
@@ -217,8 +316,8 @@ fn handle_interact(
                 let h = kind.half();
                 (vpos.0 - pos.0).with_y(0.0).length() < ENTER_RANGE + h.x.max(h.z) * 0.6 && (vpos.0.y - pos.0.y).abs() < h.y + 2.5
             })
-            .map(|(e, _, vpos, ..)| (e, (vpos.0 - pos.0).with_y(0.0).length()))
-            .min_by(|a, b| a.1.total_cmp(&b.1));
+            .map(|(e, kind, vpos, ..)| (e, free_seat(e, *kind) != Some(Seat::Driver), (vpos.0 - pos.0).with_y(0.0).length()))
+            .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)));
         let Some((vehicle, ..)) = nearest else {
             continue;
         };
@@ -327,16 +426,29 @@ fn fire_vehicle_guns(
         let driver = drivers.iter().find(|d| d.3.vehicle == vehicle && d.3.seat == Seat::Driver && d.6.is_alive());
         let fire = live && driver.is_some_and(|d| d.4.0.fire);
         let slot = driver.map_or(0, |d| d.4.0.slot);
+        // The gun swings round to where the driver's looking; with nobody driving it rests
+        // pointing forward (so it's where a new driver, who gets in facing forward, expects).
+        match driver {
+            Some(d) => step_turret(*kind, &mut weapon, &d.4.0.look),
+            None => {
+                let ahead = yaw_of(vrot.0);
+                let off = weapon.aim_yaw - ahead;
+                let off = off - core::f32::consts::TAU * (off / core::f32::consts::TAU).round();
+                if off.abs() > 0.05 || weapon.aim_pitch != 0.0 {
+                    (weapon.aim_yaw, weapon.aim_pitch) = (ahead, 0.0);
+                }
+            }
+        }
         if !step_vehicle_gun(*kind, &mut weapon, fire, slot) {
             continue;
         }
-        let Some((shooter, id, team, _, input, controlled_by, _)) = driver else {
+        let Some((shooter, id, team, _, _, controlled_by, _)) = driver else {
             continue;
         };
         let Some(gun) = shared::vehicle::active_gun(*kind, &weapon) else {
             continue;
         };
-        let (shot, origin, velocity) = shared::vehicle::gun_shot_on(&gun, vpos.0, vrot.0, &input.0.look, timeline.tick().0);
+        let (shot, origin, velocity) = shared::vehicle::gun_shot_on(&gun, vpos.0, vrot.0, &turret_look(&weapon), timeline.tick().0);
         commands.spawn(Projectile {
             shooter,
             shooter_vehicle: Some(vehicle),

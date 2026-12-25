@@ -274,7 +274,7 @@ fn drive_script(
                     input.interact = tap;
                 }
             } else {
-                let has_gunner = seats.iter().any(|s| s.vehicle == seated.vehicle && s.seat == Seat::Gunner);
+                let has_gunner = seats.iter().any(|s| s.vehicle == seated.vehicle && s.seat != Seat::Driver);
                 if script.drive_from.is_none() && (has_gunner || t > 64 * 20) {
                     info!("TEST setting off (gunner aboard: {has_gunner})");
                     script.drive_from = Some(t);

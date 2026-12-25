@@ -7,7 +7,7 @@
 use super::style::*;
 use crate::player::{Aim, FpsCamera, GunSight, LocalLook, LocalPlayer};
 use bevy::prelude::*;
-use shared::vehicle::{HEAT_MAX, Seated, VehicleWeapon};
+use shared::vehicle::{HEAT_MAX, MissileRack, Seat, Seated, VehicleWeapon};
 
 /// The symbology's colour.
 const GREEN: Color = Color::srgb(0.45, 1.0, 0.5);
@@ -222,7 +222,7 @@ fn update_gunsight(
     sight: Res<GunSight>,
     look: Res<LocalLook>,
     local: Query<&Seated, With<LocalPlayer>>,
-    vehicles: Query<(&avian3d::prelude::Position, &avian3d::prelude::LinearVelocity, &VehicleWeapon)>,
+    vehicles: Query<(&avian3d::prelude::Position, &avian3d::prelude::LinearVelocity, &VehicleWeapon, Option<&MissileRack>)>,
     camera: Query<(&Camera, &GlobalTransform), With<FpsCamera>>,
     rubble: Query<&shared::level::Rubble>,
     scale: Res<UiScale>,
@@ -233,8 +233,10 @@ fn update_gunsight(
 ) {
     let (vis, wash) = &mut *root;
     let vehicle = local.single().ok().and_then(|s| vehicles.get(s.vehicle).ok());
+    // The gunner's readout is the missiles, not the pilot's gun.
+    let gunner = local.single().is_ok_and(|s| s.seat == Seat::Weapons);
     let shown = sight.0 && aim.0 > 0.6;
-    let (Some((pos, vel, gun)), true, Ok((cam, cam_tf))) = (vehicle, shown, camera.single()) else {
+    let (Some((pos, vel, gun, rack)), true, Ok((cam, cam_tf))) = (vehicle, shown, camera.single()) else {
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
@@ -296,6 +298,18 @@ fn update_gunsight(
             Readout::Range => match range {
                 Some(r) => format!("RNG {:04.0}", r),
                 None => "RNG ----".into(),
+            },
+            Readout::Gun if gunner => match rack {
+                Some(r) if r.ammo == 0 => {
+                    c = DANGER;
+                    "MSL  EMPTY".into()
+                }
+                Some(r) if r.cooldown > 0 => {
+                    c = WARN;
+                    format!("MSL  {}", r.ammo)
+                }
+                Some(r) => format!("MSL  {} RDY", r.ammo),
+                None => String::new(),
             },
             Readout::Gun => {
                 let heat = gun.heat as f32 / HEAT_MAX as f32;

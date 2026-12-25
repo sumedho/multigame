@@ -278,7 +278,9 @@ fn place_gun_pip(
     let aim = local.single().ok().filter(|s| s.seat == Seat::Driver).and_then(|s| vehicles.get(s.vehicle).ok()).and_then(|(kind, pos, rot, weapon)| {
         // The gun that's selected (the tank's machine gun or its cannon).
         let gun = shared::vehicle::active_gun(*kind, weapon)?;
-        let (shot, at, vel) = shared::vehicle::gun_shot(&gun, pos.0, rot.0, &look.0);
+        // (Where the gun is pointing now: a turret trails the view.)
+        let _ = &look;
+        let (shot, at, vel) = shared::vehicle::gun_shot(&gun, pos.0, rot.0, &shared::vehicle::turret_look(weapon));
         let spec = shot.spec();
         // Where it comes down; if it'd still be in the air when it's gone, where it is then.
         let landing = shared::weapon::trace_shot(at, vel, spec.gravity, spec.lifetime_ticks, rubble).unwrap_or_else(|| {

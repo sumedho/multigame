@@ -8,6 +8,7 @@
 #   PROFILE=release scripts/bench.sh      # an optimised build (what players get); default dev
 #   CLIENT=path/to/client scripts/bench.sh  # benchmark a particular client binary
 #   CLIENT_ARGS='--script launcher --class engineer' scripts/bench.sh   # the player's own view
+#   MAP=atoll scripts/bench.sh               # another map
 #   STAGE='...' scripts/bench.sh          # zsh run STAGE_AT seconds (default 8) into the run, e.g.
 #                                         # dev API calls on localhost:5985 to set off effects
 #
@@ -28,10 +29,10 @@ else
   BIN=target/debug
 fi
 [ -f $D/latest.json ] && mv $D/latest.json $D/previous.json
-$BIN/server --port 5955 --dev-api-port 5985 --bots $BOTS --bots-shoot --exit-after $(( SECS + 30 )) > $D/server.log 2>&1 &
+$BIN/server --port 5955 --dev-api-port 5985 --admin-port 0 --bots $BOTS --bots-shoot --exit-after $(( SECS + 30 )) > $D/server.log 2>&1 &
 until grep -q READY $D/server.log; do sleep 0.3; done
 [ -n "${STAGE:-}" ] && ( sleep ${STAGE_AT:-8}; zsh -c "$STAGE" ) > $D/stage.log 2>&1 &
-NO_COLOR=1 ${CLIENT:-$BIN/client} 127.0.0.1:5955 ${=CLIENT_ARGS:-} --bench $SECS --bench-out $D/latest.json > $D/client.log 2>&1
+NO_COLOR=1 ${CLIENT:-$BIN/client} 127.0.0.1:5955 --map ${MAP:-highlands} ${=CLIENT_ARGS:-} --bench $SECS --bench-out $D/latest.json > $D/client.log 2>&1
 kill %1 2>/dev/null
 wait 2>/dev/null
 if [ ! -f $D/latest.json ]; then

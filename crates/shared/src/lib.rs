@@ -13,6 +13,7 @@ pub mod level;
 pub mod lockon;
 pub mod map;
 pub mod movement;
+pub mod nav;
 pub mod protocol;
 pub mod supply;
 pub mod terrain;
@@ -26,8 +27,10 @@ use core::time::Duration;
 /// Simulation tick rate. Both client and server step `FixedUpdate` at this rate.
 pub const FIXED_TIMESTEP_HZ: f64 = 64.0;
 pub const TICK_DURATION: Duration = Duration::from_nanos((1e9 / FIXED_TIMESTEP_HZ) as u64);
-/// How often the server sends state snapshots to clients (20 Hz).
-pub const SEND_INTERVAL: Duration = Duration::from_millis(50);
+/// How often the server sends state snapshots to clients (30 Hz). Other players are drawn a
+/// little more than one of these in the past (lightyear's interpolation delay is 1.2 send
+/// intervals, plus the latency), so this sets how stale they look. It was 20 Hz.
+pub const SEND_INTERVAL: Duration = Duration::from_millis(33);
 
 pub const SERVER_PORT: u16 = 5888;
 

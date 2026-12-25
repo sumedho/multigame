@@ -317,6 +317,8 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
             // (Clear of the ground it levels too, which isn't mirrored.)
             || near(m.test_range.x, m.test_range.z, m.test_range.radius + 12.0)
             || m.points.iter().any(|p| near(p.x, p.z, p.radius + 3.0))
+            // (Not in the sea, a river or a lake.)
+            || grid.water_level(x, z).is_some()
         {
             return None;
         }
@@ -354,7 +356,12 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
     (chopped, holes)
 }
 
-/// `p` turned `rot` quarter turns about the vertical (anticlockwise seen from above).
+/// `p` turned `rot` quarter turns about the vertical (anticlockwise seen from above), as a
+/// structure's own frame is turned into the world.
+pub fn turned(p: Vec3, rot: u8) -> Vec3 {
+    turn(p, rot)
+}
+
 fn turn(p: Vec3, rot: u8) -> Vec3 {
     match rot % 4 {
         0 => p,
@@ -888,7 +895,7 @@ fn gatehouse(kit: &mut Kit, s: &crate::map::StructureJson) {
     kit.wall(false, gz0 + T, gz1 - T, gx0 + T / 2.0, T, roof, roof + 0.9, &[], PALETTE_PREFAB);
     kit.wall(false, gz0 + T, gz1 - T, gx1 - T / 2.0, T, roof, roof + 0.9, &[], PALETTE_PREFAB);
     // The back parapet has a gap over the crates.
-    let gap = Opening { at: 1.8, width: 1.4, bottom: 0.0, top: 2.0, frame: false };
+    let gap = Opening { at: 1.8, width: 2.0, bottom: 0.0, top: 2.0, frame: false };
     kit.wall(true, gx0, gx1, gz1 - T / 2.0, T, roof, roof + 0.9, &[gap], PALETTE_PREFAB);
     crate_stack(kit, gx0, gz1, 1.2, 1.1, 5);
     crate_stack(kit, gx0 + 1.2, gz1, 1.2, 2.2, 4);

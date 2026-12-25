@@ -9,6 +9,9 @@
 //!   a foam line wherever it meets something (the banks, rocks, bridge posts). Without a depth
 //!   prepass it falls back on the depth baked into the mesh.
 //!
+//! On a map with a sea, the open ocean carries on past the edge of the map to the horizon
+//! ([`ocean_surface`]), in the same material.
+//!
 //! Cosmetic only: swimming and shots use `shared::terrain`'s water level.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
@@ -71,8 +74,49 @@ pub fn water_mesh(surface: &[shared::terrain::WaterVertex]) -> Mesh {
         .with_inserted_indices(Indices::U32((0..count).collect()))
 }
 
+/// The open sea beyond the map's edge, out to `OCEAN_REACH`: squares growing outwards from the
+/// edge, each side cut where the map's own water has vertices (every grid cell) so the two meet
+/// without cracks when the waves move them.
+fn ocean_surface(sea: f32) -> Vec<shared::terrain::WaterVertex> {
+    const OCEAN_REACH: f32 = 4000.0;
+    let g = shared::terrain::grid();
+    let half = -g.origin;
+    let segments = g.n - 1;
+    let vertex = |r: f32, side: usize, t: f32| {
+        let along = -r + 2.0 * r * t;
+        let (x, z) = match side {
+            0 => (along, -r),
+            1 => (r, along),
+            2 => (-along, r),
+            _ => (-r, -along),
+        };
+        shared::terrain::WaterVertex { pos: Vec3::new(x, sea, z), depth: 50.0, wave: shared::terrain::WAVE_HEIGHT }
+    };
+    let mut radii = vec![half];
+    while *radii.last().unwrap() < OCEAN_REACH {
+        let r = *radii.last().unwrap();
+        radii.push(r + (r * 0.25).max(20.0));
+    }
+    let mut out = Vec::new();
+    for w in radii.windows(2) {
+        let (r0, r1) = (w[0], w[1]);
+        for side in 0..4 {
+            for j in 0..segments {
+                let (t0, t1) = (j as f32 / segments as f32, (j + 1) as f32 / segments as f32);
+                let (a, b) = (vertex(r0, side, t0), vertex(r0, side, t1));
+                let (c, d) = (vertex(r1, side, t0), vertex(r1, side, t1));
+                out.extend([a, c, b, b, c, d]);
+            }
+        }
+    }
+    out
+}
+
 fn spawn_water(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<WaterMaterial>>) {
-    let surface = shared::terrain::water_surface(shared::terrain::grid());
+    let mut surface = shared::terrain::water_surface(shared::terrain::grid());
+    if let Some(sea) = shared::map::map().terrain.sea_level {
+        surface.extend(ocean_surface(sea));
+    }
     if surface.is_empty() {
         return;
     }

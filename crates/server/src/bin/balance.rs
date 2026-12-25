@@ -5,9 +5,11 @@
 //! ```sh
 //! cargo run -p server --bin balance                       # 12 matches, 16 bots, 10 simulated minutes
 //! cargo run -p server --bin balance -- --matches 24 --tune shot.smg.body_damage=10
+//! cargo run -p server --bin balance -- --map atoll        # another map (target/balance-atoll/)
+//! cargo run -p server --bin balance -- --map atoll --picture   # just draw the map
 //! ```
 //!
-//! Writes to `target/balance/`: `report.txt` / `report.json` (the previous run's are kept as
+//! Writes to `target/balance/` (`target/balance-<map>/` for other maps): `report.txt` / `report.json` (the previous run's are kept as
 //! `*.prev.*` and compared against), `events.jsonl` and `samples.jsonl` (every match, for the
 //! editor's heatmaps: Overlay > source "balance run"), and `match-N.jsonl` per match.
 //!
@@ -53,11 +55,25 @@ struct Args {
     /// First match's seed (match i gets seed + i).
     #[arg(long, default_value_t = 1)]
     seed: u32,
+    /// Bot skill, 1 to 5.
+    #[arg(long, default_value_t = 3)]
+    bot_skill: u8,
     /// Matches run in parallel (default: half the CPUs).
     #[arg(long)]
     threads: Option<usize>,
-    #[arg(long, default_value = "target/balance")]
-    out: PathBuf,
+    /// Output directory (default `target/balance`, or `target/balance-<map>` for other maps).
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Which map (see `shared::map::MAPS`).
+    #[arg(long, default_value = "highlands")]
+    map: String,
+    /// Just draw the map (`map.png`: ground, water, blocks, points, vehicles) and stop.
+    #[arg(long)]
+    picture: bool,
+    /// Fail (exit 1) if the results are out of their healthy ranges (see `CHECKS`): for CI, or
+    /// after a change, to catch a broken map or bots.
+    #[arg(long)]
+    check: bool,
 }
 
 /// One position sample (the editor's traffic heatmap reads `players[].pos` / `alive`).
@@ -73,6 +89,12 @@ struct SamplePlayer {
     pos: [f32; 3],
     alive: bool,
     team: Team,
+    /// In a tank (a tank parked short of a point, covering it, isn't stuck).
+    #[serde(skip)]
+    tank: bool,
+    /// A bot with someone in its sights: holding still in cover to shoot isn't being stuck.
+    #[serde(skip)]
+    fighting: bool,
 }
 
 struct MatchResult {
@@ -86,7 +108,7 @@ struct MatchResult {
 
 fn run_match(args: &Args, index: u32) -> MatchResult {
     let mut sim = Sim::with(GamePlugin {
-        bots: BotSettings { count: args.bots, shoot: true, strafe_only: false, seed: args.seed + index },
+        bots: BotSettings { count: args.bots, shoot: true, strafe_only: false, seed: args.seed + index, skill: args.bot_skill },
         conquest: ConquestSettings { tickets: args.tickets },
     });
     // Matches already run in parallel; each one's own scheduler running systems in parallel too
@@ -109,10 +131,17 @@ fn run_match(args: &Args, index: u32) -> MatchResult {
         }
         seen = events.last().map_or(seen, |r| r.seq);
         let world = sim.world();
-        let players = world
-            .query::<(&Position, &Health, &Team)>()
+        let mut query = world.query::<(&Position, &Health, &Team, Option<&shared::vehicle::Seated>, Option<&game_server::bots::Bot>)>();
+        let world: &World = world;
+        let players = query
             .iter(world)
-            .map(|(p, h, t)| SamplePlayer { pos: [p.0.x, p.0.y, p.0.z], alive: h.is_alive(), team: *t })
+            .map(|(p, h, t, seat, bot)| SamplePlayer {
+                pos: [p.0.x, p.0.y, p.0.z],
+                alive: h.is_alive(),
+                team: *t,
+                tank: seat.is_some_and(|s| world.get::<Vehicle>(s.vehicle) == Some(&Vehicle::Tank)),
+                fighting: bot.is_some_and(|b| b.fighting()),
+            })
             .collect();
         samples.push(Sample { matched: index, t: ticks as f32 / hz as f32, players });
         if let Some(w) = sim.match_state().winner {
@@ -181,6 +210,10 @@ struct Report {
     /// Deaths within 5 s of spawning, as a share of deaths (%).
     spawn_deaths: Stat,
     median_life_secs: Stat,
+    /// Share of the time (%) bots spend standing still away from the control points: stuck on
+    /// something (or holding a post).
+    #[serde(default)]
+    stuck: Stat,
 }
 
 fn weapon_name(s: ShotKind) -> String {
@@ -196,6 +229,8 @@ fn weapon_name(s: ShotKind) -> String {
         ShotKind::Pulse => "wasp gun",
         ShotKind::Grenade => "grenade launcher",
         ShotKind::Coax => "tank machine gun",
+        ShotKind::WingMissile => "gunship missile",
+        ShotKind::Mounted => "buggy gun",
     }
     .to_string()
 }
@@ -207,7 +242,8 @@ fn vehicle_name(v: Vehicle) -> String {
 fn vehicle_of_weapon(s: ShotKind) -> Option<Vehicle> {
     match s {
         ShotKind::Shell => Some(Vehicle::Tank),
-        ShotKind::Autocannon => Some(Vehicle::Gunship),
+        ShotKind::Autocannon | ShotKind::WingMissile => Some(Vehicle::Gunship),
+        ShotKind::Mounted => Some(Vehicle::Buggy),
         ShotKind::Pulse => Some(Vehicle::Bike),
         _ => None,
     }
@@ -234,6 +270,8 @@ fn report(args: &Args, results: &[MatchResult]) -> Report {
         ShotKind::Pulse,
         ShotKind::Grenade,
         ShotKind::Coax,
+        ShotKind::WingMissile,
+        ShotKind::Mounted,
     ];
     let kinds = [Vehicle::Buggy, Vehicle::Tank, Vehicle::Gunship, Vehicle::Bike];
     let mut kpm = Vec::new();
@@ -340,8 +378,167 @@ fn report(args: &Args, results: &[MatchResult]) -> Report {
     r.anti_air = anti_air.map(|v| stat(&v));
     r.spawn_deaths = stat(&spawn_deaths);
     r.median_life_secs = stat(&lives);
+    r.stuck = stat(&results.iter().map(|m| stuck_spots(&m.samples).0).collect::<Vec<_>>());
     let _ = args;
     r
+}
+
+/// From a match's position samples (one a second): the share (%) of alive samples standing still
+/// (moved less than 30 cm in the second) more than 8 m outside every control point's zone (25 m
+/// for tanks, which park short of a point to cover it), not counting bots with an enemy in their
+/// sights (they hold still in cover to shoot), and those places.
+fn stuck_spots(samples: &[Sample]) -> (f32, Vec<Vec3>) {
+    let points = shared::conquest::points();
+    let (mut alive, mut spots) = (0u32, Vec::new());
+    for w in samples.windows(2) {
+        for (a, b) in w[0].players.iter().zip(&w[1].players) {
+            if !(a.alive && b.alive) {
+                continue;
+            }
+            alive += 1;
+            let (pa, pb) = (Vec3::from(a.pos), Vec3::from(b.pos));
+            let margin = if b.tank { 25.0 } else { 8.0 };
+            let away = points.iter().all(|p| (p.pos - pb).xz().length() > p.radius + margin);
+            if (pa - pb).xz().length() < 0.3 && away && !(a.fighting || b.fighting) {
+                spots.push(pb);
+            }
+        }
+    }
+    (100.0 * spots.len() as f32 / alive.max(1) as f32, spots)
+}
+
+/// Healthy ranges for `--check`: (what, the value, low, high).
+fn checks(r: &Report) -> Vec<(&'static str, f32, f32, f32)> {
+    let finished = 1.0 - r.unfinished;
+    let decided = (r.cobalt_wins + r.ember_wins).max(1e-6);
+    vec![
+        ("Cobalt's share of decided rounds (%)", 100.0 * r.cobalt_wins / decided, 30.0, 70.0),
+        ("rounds finished (%)", 100.0 * finished, 85.0, 100.0),
+        ("round length (min)", r.minutes.mean, 6.0, 10.0),
+        ("spawn deaths (%)", r.spawn_deaths.mean, 0.0, 3.0),
+        ("bots stuck (%)", r.stuck.mean, 0.0, 1.5),
+        ("kills per minute", r.kills_per_minute.mean, 8.0, 30.0),
+    ]
+}
+
+/// A top-down picture of the map (`map.png`): the ground shaded by height, water, blocks, where
+/// people died (red) and where bots stood stuck (yellow).
+fn write_map(path: &std::path::Path, results: &[MatchResult]) {
+    let half = shared::map::arena_half();
+    const SCALE: f32 = 2.0;
+    let n = (2.0 * half * SCALE) as usize;
+    let mut img = vec![[0u8; 3]; n * n];
+    let px = |x: f32, z: f32| {
+        let (i, j) = (((x + half) * SCALE) as isize, ((z + half) * SCALE) as isize);
+        (i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n).then(|| j as usize * n + i as usize)
+    };
+    for j in 0..n {
+        for i in 0..n {
+            let (x, z) = (i as f32 / SCALE - half, j as f32 / SCALE - half);
+            let h = shared::terrain::height(x, z);
+            let v = (90.0 + h * 6.0).clamp(0.0, 255.0) as u8;
+            img[j * n + i] = if shared::terrain::water_level(x, z).is_some() { [40, 80, 170] } else { [v / 2, v, v / 2] };
+        }
+    }
+    for b in shared::movement::level_blocks() {
+        let a = b.aabb();
+        let mut x = a.min.x;
+        while x <= a.max.x {
+            let mut z = a.min.z;
+            while z <= a.max.z {
+                if let Some(k) = px(x, z) {
+                    img[k] = [35, 35, 35];
+                }
+                z += 0.5 / SCALE;
+            }
+            x += 0.5 / SCALE;
+        }
+    }
+    let dot = |at: Vec3, colour: [u8; 3], img: &mut Vec<[u8; 3]>| {
+        for (dx, dz) in [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)] {
+            if let Some(k) = px(at.x + dx, at.z + dz) {
+                img[k] = colour;
+            }
+        }
+    };
+    // Control points (rings: blue / orange for the bases) and vehicles (white).
+    for p in shared::conquest::points() {
+        let colour = match p.home {
+            Some(Team::Cobalt) => [60, 120, 255],
+            Some(Team::Ember) => [255, 140, 30],
+            None => [255, 255, 255],
+        };
+        for k in 0..360 {
+            let a = k as f32 / 360.0 * std::f32::consts::TAU;
+            for r in [p.radius, p.radius + 0.5] {
+                dot(p.pos + Vec3::new(a.cos(), 0.0, a.sin()) * r, colour, &mut img);
+            }
+        }
+    }
+    for v in &shared::map::map().vehicles {
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                dot(Vec3::new(v.x + dx as f32 * 0.5, 0.0, v.z + dz as f32 * 0.5), [250, 250, 250], &mut img);
+            }
+        }
+    }
+    for m in results {
+        for e in &m.events {
+            if let GameEvent::PlayerKilled { at, .. } = &e.event {
+                dot(Vec3::from(*at), [230, 40, 40], &mut img);
+            }
+        }
+        for at in stuck_spots(&m.samples).1 {
+            dot(at, [255, 230, 0], &mut img);
+        }
+    }
+    let rows: Vec<u8> = img.chunks(n).flat_map(|row| std::iter::once(0u8).chain(row.iter().flat_map(|p| *p))).collect();
+    let _ = std::fs::write(path, png(n as u32, n as u32, &rows));
+}
+
+/// A minimal PNG encoder (8-bit RGB, rows already prefixed with filter 0, stored uncompressed).
+fn png(w: u32, h: u32, rows: &[u8]) -> Vec<u8> {
+    fn crc(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    let chunk = |out: &mut Vec<u8>, kind: &[u8], data: &[u8]| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc(&body).to_be_bytes());
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    // zlib: stored blocks of up to 65535 bytes, then the Adler-32 of the data.
+    let mut z = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = rows.chunks(65535).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        z.push((i + 1 == blocks.len()) as u8);
+        z.extend_from_slice(&(b.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
+        z.extend_from_slice(b);
+    }
+    let (mut a, mut bsum) = (1u32, 0u32);
+    for &x in rows {
+        a = (a + x as u32) % 65521;
+        bsum = (bsum + a) % 65521;
+    }
+    z.extend_from_slice(&((bsum << 16) | a).to_be_bytes());
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
 }
 
 /// `1.23 ±0.05`, plus the change from the previous run when there is one (`*` when the change is
@@ -384,6 +581,7 @@ fn render(r: &Report, prev: Option<&Report>) -> String {
         show(r.median_life_secs, prev.map(|p| p.median_life_secs), 1),
         show(r.spawn_deaths, prev.map(|p| p.spawn_deaths), 1),
     ));
+    line(format!("bots stuck (still, away from the points) {} %", show(r.stuck, prev.map(|p| p.stuck), 1)));
     line("-- K/D by class".into());
     for (k, v) in &r.class_kd {
         line(format!("  {k:<10} {}", show(*v, prev.and_then(|p| p.class_kd.get(k).copied()), 2)));
@@ -424,13 +622,26 @@ fn render(r: &Report, prev: Option<&Report>) -> String {
 }
 
 fn main() {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if let Err(e) = shared::map::select(&args.map) {
+        eprintln!("--map: {e}");
+        std::process::exit(2);
+    }
+    let out = args.out.clone().unwrap_or_else(|| {
+        PathBuf::from(if args.map == shared::map::MAPS[0].0 { "target/balance".to_string() } else { format!("target/balance-{}", args.map) })
+    });
+    args.out = Some(out.clone());
     if let Err(e) = shared::tuning::set(&args.tune) {
         eprintln!("--tune: {e}");
         std::process::exit(2);
     }
     // Quiet: the simulated servers log every kill and capture.
-    std::fs::create_dir_all(&args.out).expect("can't create the output directory");
+    std::fs::create_dir_all(&out).expect("can't create the output directory");
+    if args.picture {
+        write_map(&out.join("map.png"), &[]);
+        println!("{}", out.join("map.png").display());
+        return;
+    }
     let threads = args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get() / 2)).max(1);
     eprintln!("Simulating {} matches of up to {} min with {} bots, {threads} at a time...", args.matches, args.minutes, args.bots);
     let started = std::time::Instant::now();
@@ -465,7 +676,7 @@ fn main() {
 
     // Logs for the heatmaps.
     let write_lines = |name: String, lines: Vec<String>| {
-        let mut f = std::io::BufWriter::new(std::fs::File::create(args.out.join(name)).expect("can't write the logs"));
+        let mut f = std::io::BufWriter::new(std::fs::File::create(out.join(name)).expect("can't write the logs"));
         for l in lines {
             let _ = writeln!(f, "{l}");
         }
@@ -479,16 +690,43 @@ fn main() {
 
     // The report, compared with the last one.
     let report = report(&args, &results);
-    let (path, prev_path) = (args.out.join("report.json"), args.out.join("report.prev.json"));
+    let (path, prev_path) = (out.join("report.json"), out.join("report.prev.json"));
     let prev: Option<Report> = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok());
     if prev.is_some() {
         let _ = std::fs::rename(&path, &prev_path);
-        let _ = std::fs::rename(args.out.join("report.txt"), args.out.join("report.prev.txt"));
+        let _ = std::fs::rename(out.join("report.txt"), out.join("report.prev.txt"));
     }
-    let text = render(&report, prev.as_ref());
+    let mut text = render(&report, prev.as_ref());
+    // Where bots got stuck most (5 m squares), to go and look at.
+    let mut counts: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+    for m in &results {
+        for at in stuck_spots(&m.samples).1 {
+            *counts.entry(((at.x / 5.0).round() as i32 * 5, (at.z / 5.0).round() as i32 * 5)).or_default() += 1;
+        }
+    }
+    let mut worst: Vec<_> = counts.into_iter().collect();
+    worst.sort_by_key(|w| std::cmp::Reverse(w.1));
+    text += "-- where bots stood stuck most (x, z: bot-seconds)\n";
+    for ((x, z), n) in worst.iter().take(5) {
+        text += &format!("  ({x}, {z}): {n}\n");
+    }
+    write_map(&out.join("map.png"), &results);
+    text += &format!("-- map of deaths (red) and stuck bots (yellow): {}\n", out.join("map.png").display());
+    let mut failed = false;
+    if args.check {
+        text += "-- checks\n";
+        for (what, v, lo, hi) in checks(&report) {
+            let ok = (lo..=hi).contains(&v);
+            failed |= !ok;
+            text += &format!("  {} {what}: {v:.1} (want {lo}..{hi})\n", if ok { "ok  " } else { "FAIL" });
+        }
+    }
     print!("{text}");
     let _ = std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap());
-    let _ = std::fs::write(args.out.join("report.txt"), &text);
+    let _ = std::fs::write(out.join("report.txt"), &text);
+    if failed {
+        std::process::exit(1);
+    }
 }
 
 /// Serialising the two record types through one closure.

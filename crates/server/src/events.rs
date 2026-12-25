@@ -66,6 +66,8 @@ pub enum GameEvent {
     PickedUp { peer: String, item: String },
     /// Got a magazine from an ammo crate (`from: "crate"`) or a medic (`"medic"`).
     Resupplied { peer: String, from: String },
+    /// Earned points (see `ScoreReason`).
+    Scored { peer: String, reason: shared::protocol::ScoreReason, points: u16 },
     PointCaptured { point: char, team: Team },
     PointNeutralized { point: char, lost_by: Team },
     RoundEnded { winner: Team, tickets: [u16; 2] },
@@ -93,7 +95,13 @@ impl EventLog {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        Ok(Self { file: Some(BufWriter::new(File::create(path)?)), ..default() })
+        // A server restarting itself on another map (the admin page) carries on the same log.
+        let file = if std::env::var_os(crate::admin::RESTARTED_ENV).is_some() {
+            File::options().create(true).append(true).open(path)?
+        } else {
+            File::create(path)?
+        };
+        Ok(Self { file: Some(BufWriter::new(file)), ..default() })
     }
 
     pub fn push(&mut self, tick: Tick, event: GameEvent) {

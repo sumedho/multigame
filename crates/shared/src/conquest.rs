@@ -157,6 +157,11 @@ pub fn in_zone(def: &PointDef, feet: Vec3) -> bool {
 
 /// Seconds for one player to capture a neutral point (twice as long from enemy-held).
 pub const CAPTURE_SECS: f32 = 6.0;
+
+/// You can't spawn at a point (other than your base) with an enemy this close to it
+/// (horizontally), even outside its zone: someone waiting just outside it, behind cover, would
+/// otherwise catch people as they appear.
+pub const SPAWN_CLEAR_RADIUS: f32 = 40.0;
 /// Extra attackers beyond this don't speed it up further.
 pub const MAX_CAPTURE_MULTIPLIER: u32 = 3;
 
@@ -264,10 +269,10 @@ pub fn near_objective_in(m: &crate::map::MapDef, grid: &crate::terrain::Grid, aa
 // Tickets and the round
 // ---------------------------------------------------------------------------------------------
 
-pub const DEFAULT_TICKETS: u16 = 170;
+pub const DEFAULT_TICKETS: u16 = 150;
 /// How often a team bleeds a ticket while the enemy holds most of the points that can be taken
 /// (two of three on Highlands), and while the enemy holds all of them.
-pub const BLEED_MAJORITY_SECS: f32 = 3.0;
+pub const BLEED_MAJORITY_SECS: f32 = 3.5;
 pub const BLEED_ALL_SECS: f32 = 1.0;
 /// Pause between rounds.
 pub const ROUND_RESTART_SECS: f32 = 10.0;

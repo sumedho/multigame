@@ -17,7 +17,6 @@ use bevy::ui_widgets::{Activate, Button, TextInput};
 use shared::classes::Class;
 use shared::conquest::Team;
 use shared::protocol::{MAX_NAME_LEN, sanitize_name};
-use std::net::SocketAddr;
 
 pub struct MenuPlugin;
 
@@ -48,6 +47,8 @@ enum Action {
     VolumeUp,
     MouseDown,
     MouseUp,
+    Graphics,
+    Shake,
     Deploy,
 }
 
@@ -66,6 +67,8 @@ enum Label {
     ClassBlurb,
     Volume,
     Mouse,
+    Graphics,
+    Shake,
 }
 
 const PANEL: Color = Color::srgba(0.04, 0.06, 0.09, 0.93);
@@ -89,7 +92,9 @@ fn spawn_menu(mut commands: Commands, settings: Res<Settings>, args: Res<Args>) 
     } else {
         settings.name.clone()
     };
+    // (A page served by the game server is for that server: it beats the last one used.)
     let server = crate::net::explicit_server(&args)
+        .or_else(|| crate::net::page_from_server().then(crate::net::fallback_server))
         .map(|a| a.to_string())
         .or_else(|| (!settings.server.is_empty()).then(|| settings.server.clone()))
         .unwrap_or_else(|| crate::net::fallback_server().to_string());
@@ -161,8 +166,16 @@ fn spawn_menu(mut commands: Commands, settings: Res<Settings>, args: Res<Args>) 
                     r.spawn(button(Action::MouseUp, 7, 44.0)).with_child((Text::new("+"), font(20.0)));
                 });
 
+                row(panel, "Graphics", |r| {
+                    r.spawn(button(Action::Graphics, 8, 240.0)).with_child((Label::Graphics, Text::new(""), font(18.0)));
+                });
+
+                row(panel, "Camera shake", |r| {
+                    r.spawn(button(Action::Shake, 9, 240.0)).with_child((Label::Shake, Text::new(""), font(18.0)));
+                });
+
                 panel
-                    .spawn(button(Action::Deploy, 8, 464.0))
+                    .spawn(button(Action::Deploy, 10, 464.0))
                     .insert(Node {
                         height: px(54),
                         margin: UiRect::top(px(14)),
@@ -288,6 +301,16 @@ fn refresh_labels(settings: Res<Settings>, mut labels: Query<(&Label, &mut Text,
             Label::ClassBlurb => (blurb(class_of(&settings)).into(), DIM),
             Label::Volume => (format!("{:.0}%", settings.volume * 100.0), Color::WHITE),
             Label::Mouse => (format!("{:.1}x", settings.sensitivity), Color::WHITE),
+            Label::Shake => (if settings.shake { "ON" } else { "OFF" }.into(), Color::WHITE),
+            Label::Graphics => (
+                match settings.graphics() {
+                    crate::settings::Graphics::High => "HIGH",
+                    crate::settings::Graphics::Medium => "MEDIUM (fewer shadows)",
+                    crate::settings::Graphics::Low => "LOW (no shadows or glow)",
+                }
+                .into(),
+                Color::WHITE,
+            ),
         };
         text.0 = value;
         if let Some(mut c) = color {
@@ -328,6 +351,8 @@ fn on_activate(
             settings.sensitivity =
                 ((settings.sensitivity + step) * 10.0).round().clamp(MIN_SENSITIVITY * 10.0, MAX_SENSITIVITY * 10.0) / 10.0;
         }
+        Action::Graphics => settings.graphics = settings.graphics().next().name().into(),
+        Action::Shake => settings.shake = !settings.shake,
         Action::Deploy => {
             deploy.write(DeployRequest);
         }
@@ -359,9 +384,12 @@ fn deploy_on_enter(
         return;
     };
     let raw_server = server.value().to_string();
-    let Ok(addr) = raw_server.trim().parse::<SocketAddr>() else {
-        error.0 = format!("\"{}\" isn't an address like 192.168.1.20:5888 (IP and port).", raw_server.trim());
-        return;
+    let target = match crate::net::parse_server(&raw_server) {
+        Ok(target) => target,
+        Err(e) => {
+            error.0 = e;
+            return;
+        }
     };
 
     settings.name = clean_name.clone();
@@ -372,10 +400,11 @@ fn deploy_on_enter(
     }
 
     args.name = Some(clean_name);
-    args.server = Some(addr);
+    args.server = Some(target.addr);
+    args.server_host = target.host.clone();
     args.team = parse_team(&settings.team).map(|t| t.name().to_lowercase());
     class_choice.0 = Some(class_of(&settings));
-    info!("Deploying to {addr}");
+    info!("Deploying to {target}");
     next.set(GameState::Playing);
 }
 

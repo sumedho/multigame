@@ -177,6 +177,7 @@ fn state(world: &mut World) -> Value {
             "ammo": weapon.ammo,
             "reserve": weapon.reserve,
             "reloading": weapon.is_reloading(),
+            "score": score.points,
             "kills": score.kills,
             "deaths": score.deaths,
             "seat": seated.map(|s| json!({"vehicle": s.vehicle.to_bits(), "seat": seat_name(s.seat)})),
@@ -192,13 +193,15 @@ fn state(world: &mut World) -> Value {
         &av::Rotation,
         &av::LinearVelocity,
         &shared::vehicle::VehicleWeapon,
+        Option<&shared::vehicle::MissileRack>,
     ), With<Vehicle>>();
-    for (e, kind, hull, pos, rot, vel, gun) in q.iter(world) {
+    for (e, kind, hull, pos, rot, vel, gun, rack) in q.iter(world) {
         vehicles.push(json!({
             "id": e.to_bits(),
             "kind": format!("{kind:?}"),
             "hull": hull.0,
             "gun": {"ammo": gun.ammo, "heat": gun.heat, "overheated": gun.overheated},
+            "missiles": rack.map(|r| r.ammo),
             "pos": v3(pos.0),
             "yaw": round(yaw_of(rot.0)),
             "upright": round((rot.0 * Vec3::Y).y),
@@ -280,6 +283,7 @@ fn seat_name(seat: Seat) -> &'static str {
     match seat {
         Seat::Driver => "driver",
         Seat::Gunner => "gunner",
+        Seat::Weapons => "weapons",
     }
 }
 
@@ -319,6 +323,7 @@ fn input_arg(cmd: &Value) -> PlayerInput {
         class_choice: i.get("class_choice").and_then(Value::as_u64).unwrap_or(0) as u8,
         slot: i.get("slot").and_then(Value::as_u64).unwrap_or(0) as u8,
         flares: flag("flares"),
+        switch_seat: flag("switch_seat"),
         look: Look { yaw: f("yaw"), pitch: f("pitch") },
     }
 }
@@ -326,11 +331,12 @@ fn input_arg(cmd: &Value) -> PlayerInput {
 /// Commands (all JSON objects with a "cmd" field):
 ///
 /// - `teleport {id, pos}`: move a player or vehicle (stops it).
-/// - `set_health {id, hp}` / `kill {id}`: a player.
+/// - `set_health {id, hp}` / `kill {id, from?}` (`from`: where the shot came from, for the way the body falls): a player.
 /// - `set_hull {id, hull}`: a vehicle. 0 destroys it.
 /// - `set_ammo {id, ammo?, reserve?}`: a player's magazine / spare rounds; or a vehicle gun's
-///   rounds (`ammo`) and `heat` (1000 = overheated).
-/// - `seat {id, vehicle, seat: "driver"|"gunner"}` / `unseat {id}`.
+///   rounds (`ammo`), `heat` (1000 = overheated) and `missiles` (the gunship's racks).
+/// - `seat {id, vehicle, seat: "driver"|"gunner"|"weapons"}` / `unseat {id}` ("weapons" is the
+///   gunship's front seat).
 /// - `spawn_bot {pos?}` / `spawn_vehicle {pos, yaw?, kind?: "buggy"|"tank"|"gunship"|"wasp"}` / `despawn {id}`.
 /// - `set_team {id, team: "Cobalt"|"Ember"}`: moves a player (respawns them at their new base).
 /// - `set_class {id, class: "Assault"|"Engineer"|"Medic"|"Recon"}`: re-equips immediately.
@@ -368,18 +374,23 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
         "kill" => {
             let e = entity_arg(world, cmd, "id")?;
             world.get::<Health>(e).ok_or("not a player")?;
+            // Where the shot came from (the body falls away from it); by default nowhere.
+            let from = vec3_arg(cmd, "from").ok().or(world.get::<Position>(e).map(|p| p.0)).unwrap_or(Vec3::ZERO);
             world.resource_mut::<DamageQueue>().0.push(Damage {
                 attacker: e,
                 target: DamageTarget::Player(e),
                 amount: u16::MAX,
                 cause: KillCause::Plasma,
-                from: Vec3::ZERO,
+                from,
                 shot: None,
             });
         }
         "set_ammo" => {
             let e = entity_arg(world, cmd, "id")?;
             let n = |k: &str| cmd.get(k).and_then(Value::as_u64).map(|v| v as u16);
+            if let (Some(m), Some(mut rack)) = (n("missiles"), world.get_mut::<shared::vehicle::MissileRack>(e)) {
+                rack.ammo = m.min(shared::vehicle::MISSILE_RACK);
+            }
             if let Some(mut gun) = world.get_mut::<shared::vehicle::VehicleWeapon>(e) {
                 if let Some(a) = n("ammo") {
                     gun.ammo = a;
@@ -423,6 +434,7 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
             let seat = match cmd.get("seat").and_then(Value::as_str).unwrap_or("driver") {
                 "driver" => Seat::Driver,
                 "gunner" => Seat::Gunner,
+                "weapons" => Seat::Weapons,
                 other => return Err(format!("unknown seat {other}")),
             };
             let mut q = world.query::<&Seated>();

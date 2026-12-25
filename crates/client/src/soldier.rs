@@ -6,7 +6,9 @@
 //! the upper body turns back to face the aim and tilts with it (spine), so strafing and looking up
 //! or down read correctly from any side.
 
+use crate::model_material::ModelMaterial;
 use crate::models::{Models, TeamTint, find_named};
+use bevy::platform::collections::HashMap;
 use bevy::animation::RepeatAnimation;
 use bevy::app::AnimationSystems;
 use bevy::gltf::Gltf;
@@ -22,9 +24,10 @@ pub struct SoldierPlugin;
 
 impl Plugin for SoldierPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(add_body)
+        app.init_resource::<KillShots>()
+            .add_observer(add_body)
             .add_observer(on_body_ready)
-            .add_systems(Update, (build_animation_graph, (choose_animations, swap_weapons, follow_team_colour)))
+            .add_systems(Update, (build_animation_graph, (choose_animations, swap_weapons, follow_team_colour), age_corpses, warm_corpse_pipelines))
             .add_systems(
                 PostUpdate,
                 pose_bones.after(AnimationSystems).before(bevy::transform::TransformSystems::Propagate),
@@ -39,11 +42,16 @@ enum Anim {
     Sprint,
     Jump,
     Sit,
+    Ride,
+    /// Falling onto the back...
     Death,
+    /// ...and face down.
+    Facedown,
 }
 
 impl Anim {
-    const ALL: [Anim; 6] = [Anim::Idle, Anim::Run, Anim::Sprint, Anim::Jump, Anim::Sit, Anim::Death];
+    const ALL: [Anim; 8] =
+        [Anim::Idle, Anim::Run, Anim::Sprint, Anim::Jump, Anim::Sit, Anim::Ride, Anim::Death, Anim::Facedown];
 
     fn clip_name(self) -> &'static str {
         match self {
@@ -52,7 +60,9 @@ impl Anim {
             Anim::Sprint => "sprint",
             Anim::Jump => "jump",
             Anim::Sit => "sit",
+            Anim::Ride => "ride",
             Anim::Death => "death",
+            Anim::Facedown => "facedown",
         }
     }
 }
@@ -109,6 +119,10 @@ pub struct Rig {
     /// Undoes the weapon socket's rest rotation, so the gun points the way the body faces.
     socket_fix: Quat,
     current: Option<Anim>,
+    /// The first clip it played, started before it had `AnimationTransitions`: they don't know
+    /// about it, so it has to be stopped by hand at the first change (or it keeps playing at full
+    /// weight under everything after it: every pose half-blended with standing).
+    untracked: Option<Anim>,
     weapon: Option<(WeaponKind, Entity)>,
     /// Smoothed velocity (from interpolated positions), legs' yaw relative to the aim.
     last_pos: Option<Vec3>,
@@ -118,8 +132,83 @@ pub struct Rig {
     alive: bool,
 }
 
+impl Rig {
+    fn new(body: Entity) -> Self {
+        Rig {
+            body,
+            animator: None,
+            hips: None,
+            spine: None,
+            socket: None,
+            hips_up: Vec3::Y,
+            spine_up: Vec3::Y,
+            spine_right: Vec3::X,
+            socket_fix: Quat::IDENTITY,
+            current: None,
+            untracked: None,
+            weapon: None,
+            last_pos: None,
+            velocity: Vec3::ZERO,
+            leg_yaw: 0.0,
+            pitch: 0.0,
+            alive: true,
+        }
+    }
+}
+
 #[derive(Component)]
 struct Body(Entity);
+
+/// Where the shot that killed each player came from (from the kill feed, which arrives a little
+/// before we see them die), until their body falls.
+#[derive(Resource, Default)]
+pub struct KillShots(HashMap<PeerId, (Vec3, f32)>);
+
+impl KillShots {
+    pub fn note(&mut self, victim: PeerId, from: Vec3, now: f32) {
+        self.0.retain(|_, (_, at)| now - *at < 3.0);
+        self.0.insert(victim, (from, now));
+    }
+
+    fn take(&mut self, victim: PeerId, now: f32) -> Option<Vec3> {
+        self.0.remove(&victim).filter(|(_, at)| now - *at < 3.0).map(|(from, _)| from)
+    }
+}
+
+/// A dead player's body, left where they fell: it stays down for `CORPSE_LIES_SECS`, then fades
+/// away over `CORPSE_FADE_SECS`. (The player gets a fresh body for their next life.)
+#[derive(Component)]
+struct Corpse {
+    age: f32,
+    /// It twists as it falls, to land pointing away from the shot: how far it has left to turn
+    /// (radians about the vertical), and how fast.
+    turn_left: f32,
+    turn_rate: f32,
+    /// Its own see-through copies of its materials, once it's fading, with the glow each had.
+    fading: Option<(Vec<(Handle<ModelMaterial>, LinearRgba)>, Vec<(Handle<StandardMaterial>, LinearRgba)>)>,
+}
+
+const CORPSE_LIES_SECS: f32 = 10.0;
+const CORPSE_FADE_SECS: f32 = 2.5;
+/// The twist is over by the time the body's halfway down.
+const CORPSE_TURN_SECS: f32 = 0.35;
+
+/// How a body falls when hit from `towards_shooter` (from the body, need not be normalised)
+/// while facing `facing`: the clip, and how far to turn it (radians about the vertical, positive
+/// anticlockwise from above) so it falls straight away from the shot. Hit from the front it goes
+/// over backwards, turning to face the shooter; hit from behind it goes down on its face, turning
+/// its back to them. Never more than a quarter turn. No direction (a fall, drowning): backwards.
+fn fall(facing: Vec3, towards_shooter: Option<Vec3>) -> (Anim, f32) {
+    let Some(d) = towards_shooter.map(|d| d.with_y(0.0)).filter(|d| d.length() > 0.3) else {
+        return (Anim::Death, 0.0);
+    };
+    let angle = facing.cross(d).y.atan2(facing.dot(d));
+    if angle.abs() <= core::f32::consts::FRAC_PI_2 {
+        (Anim::Death, angle)
+    } else {
+        (Anim::Facedown, angle - angle.signum() * core::f32::consts::PI)
+    }
+}
 
 /// Another player appeared: give them a body.
 fn add_body(
@@ -144,24 +233,7 @@ fn add_body(
     commands.entity(player).insert((
         Transform::default(),
         Visibility::default(),
-        Rig {
-            body,
-            animator: None,
-            hips: None,
-            spine: None,
-            socket: None,
-            hips_up: Vec3::Y,
-            spine_up: Vec3::Y,
-            spine_right: Vec3::X,
-            socket_fix: Quat::IDENTITY,
-            current: None,
-            weapon: None,
-            last_pos: None,
-            velocity: Vec3::ZERO,
-            leg_yaw: 0.0,
-            pitch: 0.0,
-            alive: true,
-        },
+        Rig::new(body),
     ));
 }
 
@@ -215,17 +287,19 @@ fn on_body_ready(
 fn choose_animations(
     time: Res<Time>,
     anims: Option<Res<SoldierAnimations>>,
-    mut rigs: Query<(&mut Rig, &Position, &Look, &Health, Option<&Seated>), With<Interpolated>>,
+    mut rigs: Query<(Entity, &mut Rig, &Position, &Look, &Health, Option<&Seated>, &PlayerId, &PlayerColor, &Transform), With<Interpolated>>,
     vehicles: Query<&Vehicle>,
     mut animators: Query<(&mut AnimationPlayer, Option<&mut AnimationTransitions>)>,
     mut bodies: Query<&mut Visibility, With<Body>>,
+    mut kills: ResMut<KillShots>,
+    models: Res<Models>,
     mut commands: Commands,
 ) {
     let Some(anims) = anims else {
         return;
     };
     let dt = time.delta_secs().max(1e-4);
-    for (mut rig, pos, look, health, seated) in &mut rigs {
+    for (player_entity, mut rig, pos, look, health, seated, id, color, placed) in &mut rigs {
         let Some(animator) = rig.animator else {
             continue;
         };
@@ -234,7 +308,24 @@ fn choose_animations(
         rig.last_pos = Some(pos.0);
         let k = (dt * 12.0).min(1.0);
         rig.velocity = rig.velocity.lerp(v, k);
+        let was_alive = rig.alive;
         rig.alive = health.is_alive();
+        // The dead: someone who has just died on their feet, in the open, falls and leaves their
+        // body behind (below). Otherwise there's nothing to see until they respawn.
+        let mut falls = None;
+        if !rig.alive {
+            let shown = bodies.get(rig.body).is_ok_and(|v| *v != Visibility::Hidden);
+            let on_foot = seated.is_none() && !matches!(rig.current, None | Some(Anim::Sit | Anim::Ride));
+            if was_alive && shown && on_foot {
+                let facing = Vec3::new(-look.yaw.sin(), 0.0, -look.yaw.cos());
+                falls = Some(fall(facing, kills.take(id.0, time.elapsed_secs()).map(|from| from - pos.0)));
+            } else {
+                if let Ok(mut vis) = bodies.get_mut(rig.body) {
+                    vis.set_if_neq(Visibility::Hidden);
+                }
+                continue;
+            }
+        }
 
         let flat = rig.velocity.with_y(0.0);
         let speed = flat.length();
@@ -256,15 +347,18 @@ fn choose_animations(
         rig.pitch = look.pitch;
 
         let seat = seated.and_then(|s| vehicles.get(s.vehicle).ok().map(|k| (*k, s.seat)));
-        // Hidden inside the tank.
+        // Hidden inside the tank, and under the gunship's canopies.
         if let Ok(mut vis) = bodies.get_mut(rig.body) {
-            vis.set_if_neq(if seat == Some((Vehicle::Tank, Seat::Driver)) { Visibility::Hidden } else { Visibility::Inherited });
+            let inside = matches!(seat, Some((Vehicle::Tank, Seat::Driver) | (Vehicle::Gunship, _)));
+            vis.set_if_neq(if inside { Visibility::Hidden } else { Visibility::Inherited });
         }
-        let (anim, rate) = if !health.is_alive() {
-            (Anim::Death, 1.0)
+        let (anim, rate) = if let Some((clip, _)) = falls {
+            (clip, 1.0)
         } else if let Some((kind, seat)) = seat {
             match (kind, seat) {
-                (Vehicle::Buggy | Vehicle::Gunship | Vehicle::Bike, Seat::Driver) => (Anim::Sit, 1.0),
+                // Down in the Wasp's hull, legs out under the deck.
+                (Vehicle::Bike, _) => (Anim::Ride, 1.0),
+                _ if kind.seat_sits(seat) => (Anim::Sit, 1.0),
                 _ => (Anim::Idle, 1.0),
             }
         } else if rig.velocity.y.abs() > 2.5 {
@@ -281,17 +375,23 @@ fn choose_animations(
         };
         if rig.current != Some(anim) {
             let node = anims.node(anim);
-            let fade = if anim == Anim::Death { 0.1 } else { 0.18 };
+            let fade = if falls.is_some() { 0.1 } else { 0.18 };
             let active = match transitions {
-                Some(mut t) => t.play(&mut player, node, Duration::from_secs_f32(fade)),
+                Some(mut t) => {
+                    if let Some(first) = rig.untracked.take() {
+                        player.stop(anims.node(first));
+                    }
+                    t.play(&mut player, node, Duration::from_secs_f32(fade))
+                }
                 None => {
+                    rig.untracked = Some(anim);
                     commands
                         .entity(animator)
                         .insert((AnimationGraphHandle(anims.graph.clone()), AnimationTransitions::new()));
                     player.play(node)
                 }
             };
-            if anim == Anim::Death {
+            if falls.is_some() {
                 active.set_repeat(RepeatAnimation::Never);
             } else {
                 active.repeat();
@@ -299,9 +399,141 @@ fn choose_animations(
             rig.current = Some(anim);
         }
         if let Some(active) = player.animation_mut(anims.node(anim)) {
-            active.set_speed(if backwards { -rate } else { rate });
+            active.set_speed(playback_speed(anim, rate, backwards));
+        }
+        if let Some((_, turn)) = falls {
+            // The body stays behind as a corpse, falling where it stood; the player gets a new
+            // one (hidden until they respawn).
+            let corpse = rig.body;
+            commands.entity(corpse).remove::<(Body, ChildOf)>().insert((
+                Corpse { age: 0.0, turn_left: turn, turn_rate: turn.abs() / CORPSE_TURN_SECS, fading: None },
+                *placed,
+            ));
+            if let Some((_, gun)) = rig.weapon {
+                commands.entity(gun).insert(Visibility::Hidden);
+            }
+            let body = commands
+                .spawn((
+                    Body(player_entity),
+                    bevy::world_serialization::WorldAssetRoot(models.soldier.clone()),
+                    TeamTint(color.0),
+                    Transform::default(),
+                    Visibility::Hidden,
+                    ChildOf(player_entity),
+                ))
+                .id();
+            *rig = Rig { alive: false, ..Rig::new(body) };
         }
     }
+}
+
+/// A fading corpse is drawn with see-through materials, whose GPU pipelines would otherwise be
+/// compiled the first time one fades (a 150 ms hitch mid-fight: see `warmup.rs`). So fade one
+/// at startup: a speck of a soldier in front of the camera, through the very same code.
+fn warm_corpse_pipelines(
+    camera: Query<Entity, With<crate::player::FpsCamera>>,
+    models: Res<Models>,
+    mut done: Local<bool>,
+    mut commands: Commands,
+) {
+    let Ok(camera) = camera.single() else {
+        return;
+    };
+    if core::mem::replace(&mut *done, true) {
+        return;
+    }
+    commands.spawn((
+        // (A second to load, then the fade.)
+        Corpse { age: CORPSE_LIES_SECS - 1.0, turn_left: 0.0, turn_rate: 0.0, fading: None },
+        bevy::world_serialization::WorldAssetRoot(models.soldier.clone()),
+        TeamTint(Color::WHITE),
+        Transform::from_xyz(0.0, 0.0, -0.5).with_scale(Vec3::splat(0.0005)),
+        ChildOf(camera),
+    ));
+}
+
+/// Corpses twist as they fall, lie a while, fade and go.
+fn age_corpses(
+    time: Res<Time>,
+    mut corpses: Query<(Entity, &mut Corpse, &mut Transform)>,
+    children: Query<&Children>,
+    mut model_parts: Query<&mut MeshMaterial3d<ModelMaterial>>,
+    mut plain_parts: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut model_materials: ResMut<Assets<ModelMaterial>>,
+    mut plain_materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut corpse, mut transform) in &mut corpses {
+        corpse.age += dt;
+        let step = corpse.turn_left.signum() * (corpse.turn_rate * dt).min(corpse.turn_left.abs());
+        if step != 0.0 {
+            transform.rotate_y(step);
+            corpse.turn_left -= step;
+        }
+        if corpse.age < CORPSE_LIES_SECS {
+            continue;
+        }
+        if corpse.age >= CORPSE_LIES_SECS + CORPSE_FADE_SECS {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        // Fading: on see-through copies of its materials (the originals are shared with the
+        // living), one per material it uses.
+        if corpse.fading.is_none() {
+            let (mut models, mut plains) = (HashMap::new(), HashMap::new());
+            for part in children.iter_descendants(entity) {
+                commands.entity(part).insert(bevy::light::NotShadowCaster);
+                if let Ok(mut material) = model_parts.get_mut(part) {
+                    let source = material.0.id();
+                    if !models.contains_key(&source) {
+                        let Some(mut copy) = model_materials.get(source).cloned() else {
+                            continue;
+                        };
+                        copy.base.alpha_mode = AlphaMode::Blend;
+                        let glow = copy.base.emissive;
+                        models.insert(source, (model_materials.add(copy), glow));
+                    }
+                    material.0 = models[&source].0.clone();
+                } else if let Ok(mut material) = plain_parts.get_mut(part) {
+                    let source = material.0.id();
+                    if !plains.contains_key(&source) {
+                        let Some(mut copy) = plain_materials.get(source).cloned() else {
+                            continue;
+                        };
+                        copy.alpha_mode = AlphaMode::Blend;
+                        let glow = copy.emissive;
+                        plains.insert(source, (plain_materials.add(copy), glow));
+                    }
+                    material.0 = plains[&source].0.clone();
+                }
+            }
+            corpse.fading = Some((models.into_values().collect(), plains.into_values().collect()));
+        }
+        let left = 1.0 - (corpse.age - CORPSE_LIES_SECS) / CORPSE_FADE_SECS;
+        let Some((models, plains)) = &corpse.fading else {
+            continue;
+        };
+        for (handle, glow) in models {
+            if let Some(mut material) = model_materials.get_mut(handle) {
+                material.base.base_color.set_alpha(left);
+                material.base.emissive = *glow * left;
+            }
+        }
+        for (handle, glow) in plains {
+            if let Some(mut material) = plain_materials.get_mut(handle) {
+                material.base_color.set_alpha(left);
+                material.emissive = *glow * left;
+            }
+        }
+    }
+}
+
+/// How fast a clip plays. Only the run plays backwards (backpedalling): someone killed while
+/// backing away had their death clip run backwards too, so it ended at once on its first frame
+/// and the body stood there until it respawned.
+fn playback_speed(anim: Anim, rate: f32, backwards: bool) -> f32 {
+    if backwards && matches!(anim, Anim::Run | Anim::Sprint) { -rate } else { rate }
 }
 
 /// Turn the legs towards the direction of travel and the upper body back to the aim. Every clip
@@ -358,5 +590,49 @@ fn follow_team_colour(players: Query<(&Rig, &PlayerColor), Changed<PlayerColor>>
         if let Ok(mut tint) = tints.get_mut(rig.body) {
             tint.set_if_neq(TeamTint(color.0));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_running_plays_backwards() {
+        assert_eq!(playback_speed(Anim::Run, 1.5, true), -1.5);
+        assert_eq!(playback_speed(Anim::Sprint, 1.0, true), -1.0);
+        assert_eq!(playback_speed(Anim::Run, 1.5, false), 1.5);
+        // Killed while backpedalling: the fall still plays forwards.
+        for anim in [Anim::Death, Anim::Facedown, Anim::Idle, Anim::Jump, Anim::Sit, Anim::Ride] {
+            assert_eq!(playback_speed(anim, 1.0, true), 1.0, "{anim:?}");
+        }
+    }
+
+    #[test]
+    fn bodies_fall_away_from_the_shot() {
+        use core::f32::consts::FRAC_PI_2;
+        let facing = Vec3::NEG_Z;
+        // Which way the body's back points once it's turned (it falls onto its back, or forwards
+        // onto its face: either way, along this line).
+        let falls_towards = |clip: Anim, turn: f32| {
+            let back = Quat::from_rotation_y(turn) * -facing;
+            if clip == Anim::Facedown { -back } else { back }
+        };
+        for (shooter, clip) in [
+            (Vec3::new(0.0, 0.0, -20.0), Anim::Death),    // dead ahead
+            (Vec3::new(12.0, 3.0, -15.0), Anim::Death),   // ahead and to the right, uphill
+            (Vec3::new(-20.0, 0.0, -1.0), Anim::Death),   // from the left, just ahead
+            (Vec3::new(0.0, 0.0, 20.0), Anim::Facedown),  // in the back
+            (Vec3::new(-9.0, -2.0, 14.0), Anim::Facedown),
+        ] {
+            let (got, turn) = fall(facing, Some(shooter));
+            assert_eq!(got, clip, "{shooter}");
+            assert!(turn.abs() <= FRAC_PI_2 + 1e-4, "{shooter}: a turn of {turn}");
+            let away = -shooter.with_y(0.0).normalize();
+            assert!(falls_towards(got, turn).dot(away) > 0.999, "{shooter}: falls {} not {away}", falls_towards(got, turn));
+        }
+        // Nothing to fall away from: straight over backwards.
+        assert_eq!(fall(facing, None), (Anim::Death, 0.0));
+        assert_eq!(fall(facing, Some(Vec3::Y * 5.0)), (Anim::Death, 0.0));
     }
 }

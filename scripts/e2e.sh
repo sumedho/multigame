@@ -37,7 +37,7 @@ wait_state() {
 run() { # mode
   local mode=$1 secs dir=target/e2e/$1
   rm -rf $dir; mkdir -p $dir
-  local server_args=(--port $PORT --dev-api-port 5998 --events $dir/events.jsonl)
+  local server_args=(--port $PORT --dev-api-port 5998 --admin-port 0 --events $dir/events.jsonl)
   case $mode in
     hits)    secs=30; server_args+=(--bots 3 --bots-move strafe) ;;
     vehicle) secs=45; server_args+=(--bots 2) ;;
@@ -53,7 +53,7 @@ run() { # mode
     if [ $n -gt 100 ] || ! kill -0 $server 2>/dev/null; then echo "[$mode] server didn't start"; cat $dir/server.log; return 1; fi
   done
 
-  local client=(./target/debug/client 127.0.0.1:$PORT --headless --exit-after $secs)
+  local client=(./target/debug/client 127.0.0.1:$PORT --map ${MAP:-highlands} --headless --exit-after $secs)
   case $mode in
     hits)
       $client --script autofire --team ember > $dir/client1.log 2>&1 &
@@ -67,6 +67,15 @@ run() { # mode
         api "{\"cmd\":\"teleport\",\"id\":$bot,\"pos\":$(echo $tr | jq -c ".[0] += $((i * 6 - 3)) | .[2] -= 25")}" > /dev/null
         i=$((i+1))
       done
+      # Keep the bots alive (and the client in ammo) for 14 s, so this measures sustained fire at
+      # moving targets, not just the two seconds it takes to kill them (they respawn at their
+      # base, out of sight). Then let them die, for the kill check.
+      local bots=($(state | jq '.players[] | select(.bot and .team=="Cobalt") | .id'))
+      ( for n in $(seq 1 45); do
+          sleep 0.3
+          for bot in $bots; do api "{\"cmd\":\"set_health\",\"id\":$bot,\"hp\":100}" > /dev/null; done
+          [ $((n % 10)) = 0 ] && api "{\"cmd\":\"set_ammo\",\"id\":$me,\"reserve\":999}" > /dev/null
+        done ) &
       # A second client (on the other side, joining after the setup) checks pings get through.
       $client --script pinger --team cobalt > $dir/client2.log 2>&1 & ;;
     vehicle|destroy)
@@ -92,7 +101,7 @@ run() { # mode
         $client --script gunner --team cobalt > $dir/client2.log 2>&1 &
       fi ;;
     menu)
-      ./target/debug/client 127.0.0.1:$PORT --script menu --screenshot $dir/in-game.png --screenshot-after 7 \
+      ./target/debug/client 127.0.0.1:$PORT --map ${MAP:-highlands} --script menu --screenshot $dir/in-game.png --screenshot-after 7 \
         --exit-after $secs > $dir/client1.log 2>&1 & ;;
     heavy)
       $client --script tank --team cobalt > $dir/client1.log 2>&1 &
@@ -113,7 +122,8 @@ run() { # mode
   }
   case $mode in
     hits)
-      check "player hits" $(count '.type=="player_hit"') ge 10
+      # (At full fire rate with reloads that's about 100 in the 14 s the bots are kept alive.)
+      check "player hits" $(count '.type=="player_hit"') ge 70
       check "kills" $(count '.type=="player_killed"') ge 1
       check "pings from a client" $(count '.type=="pinged" and (.peer | startswith("client:"))') ge 3 ;;
     vehicle)

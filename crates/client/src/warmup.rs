@@ -17,7 +17,20 @@ pub struct WarmupPlugin;
 
 impl Plugin for WarmupPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, warm_gradients).add_systems(Update, (warm_new_materials, clear_specks).chain());
+        app.add_systems(PreStartup, init_cube).add_systems(PostStartup, warm_gradients).add_systems(
+            Update,
+            (
+                (
+                    warm::<StandardMaterial>,
+                    warm::<crate::water::WaterMaterial>,
+                    warm::<crate::model_material::ModelMaterial>,
+                    warm::<crate::ground::GroundMaterial>,
+                    warm_decals,
+                ),
+                clear_specks,
+            )
+                .chain(),
+        );
     }
 }
 
@@ -28,37 +41,57 @@ const FRAMES: u32 = 8;
 #[derive(Component)]
 struct Speck(u32);
 
-/// A tiny cube of each new material (standard or water), just in front of the camera.
-fn warm_new_materials(
-    mut standard: MessageReader<AssetEvent<StandardMaterial>>,
-    mut water: MessageReader<AssetEvent<crate::water::WaterMaterial>>,
+/// The unit cube the specks are made of.
+#[derive(Resource)]
+struct SpeckCube(Handle<Mesh>);
+
+fn init_cube(mut meshes: ResMut<Assets<Mesh>>, mut commands: Commands) {
+    commands.insert_resource(SpeckCube(meshes.add(Cuboid::new(1.0, 1.0, 1.0))));
+}
+
+/// A tiny cube of each new material of type `M`, just in front of the camera.
+fn warm<M: Material>(
+    mut events: MessageReader<AssetEvent<M>>,
     camera: Query<Entity, With<FpsCamera>>,
-    mut cube: Local<Option<Handle<Mesh>>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut standard_assets: ResMut<Assets<StandardMaterial>>,
-    mut water_assets: ResMut<Assets<crate::water::WaterMaterial>>,
+    cube: Option<Res<SpeckCube>>,
+    mut assets: ResMut<Assets<M>>,
     mut commands: Commands,
 ) {
-    let added_standard: Vec<_> = standard.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
-    let added_water: Vec<_> = water.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
+    let added: Vec<_> = events.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
+    let (Ok(camera), Some(cube)) = (camera.single(), cube) else {
+        return;
+    };
+    let speck = |i: usize| Transform::from_xyz((i % 16) as f32 * 0.001, (i / 16) as f32 * 0.001, -0.5).with_scale(Vec3::splat(0.0005));
+    let mut i = 0;
+    for handle in added.into_iter().filter_map(|id| assets.get_strong_handle(id)) {
+        commands.spawn((Speck(FRAMES), ChildOf(camera), Mesh3d(cube.0.clone()), MeshMaterial3d(handle), speck(i)));
+        i += 1;
+    }
+    if i > 0 {
+        debug!("Warming up the pipelines for {i} new {}", core::any::type_name::<M>());
+    }
+}
+
+/// Decals are drawn on their own quad (with tangents), so warm them up on that.
+fn warm_decals(
+    mut events: MessageReader<AssetEvent<crate::effects::DecalMaterial>>,
+    camera: Query<Entity, With<FpsCamera>>,
+    mut assets: ResMut<Assets<crate::effects::DecalMaterial>>,
+    mut commands: Commands,
+) {
+    let added: Vec<_> = events.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
     let Ok(camera) = camera.single() else {
         return;
     };
-    if added_standard.is_empty() && added_water.is_empty() {
-        return;
+    for handle in added.into_iter().filter_map(|id| assets.get_strong_handle(id)) {
+        commands.spawn((
+            Speck(FRAMES),
+            ChildOf(camera),
+            bevy::pbr::decal::ForwardDecal,
+            MeshMaterial3d(handle),
+            Transform::from_xyz(0.0, 0.0, -0.5).with_scale(Vec3::splat(0.0005)),
+        ));
     }
-    let cube = cube.get_or_insert_with(|| meshes.add(Cuboid::new(1.0, 1.0, 1.0))).clone();
-    let speck = |i: usize| Transform::from_xyz((i % 16) as f32 * 0.001, (i / 16) as f32 * 0.001, -0.5).with_scale(Vec3::splat(0.0005));
-    let mut i = 0;
-    for handle in added_standard.into_iter().filter_map(|id| standard_assets.get_strong_handle(id)) {
-        commands.spawn((Speck(FRAMES), ChildOf(camera), Mesh3d(cube.clone()), MeshMaterial3d(handle), speck(i)));
-        i += 1;
-    }
-    for handle in added_water.into_iter().filter_map(|id| water_assets.get_strong_handle(id)) {
-        commands.spawn((Speck(FRAMES), ChildOf(camera), Mesh3d(cube.clone()), MeshMaterial3d(handle), speck(i)));
-        i += 1;
-    }
-    debug!("Warming up the pipelines for {i} new materials");
 }
 
 /// The HUD draws gradients (the damage vignette, the crosshair arcs) only now and then: use the

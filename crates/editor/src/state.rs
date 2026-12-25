@@ -151,7 +151,7 @@ impl Editor {
 pub fn feature_path(f: &shared::map::Feature) -> Option<&Vec<[f32; 2]>> {
     use shared::map::Feature::*;
     match f {
-        Ridge { points, .. } | Trench { points, .. } | Road { points, .. } | River { points, .. } => Some(points),
+        Ridge { points, .. } | Trench { points, .. } | Road { points, .. } | River { points, .. } | Land { points, .. } => Some(points),
         Plateau { .. } | Lake { .. } => None,
     }
 }
@@ -159,7 +159,7 @@ pub fn feature_path(f: &shared::map::Feature) -> Option<&Vec<[f32; 2]>> {
 pub fn feature_path_mut(f: &mut shared::map::Feature) -> Option<&mut Vec<[f32; 2]>> {
     use shared::map::Feature::*;
     match f {
-        Ridge { points, .. } | Trench { points, .. } | Road { points, .. } | River { points, .. } => Some(points),
+        Ridge { points, .. } | Trench { points, .. } | Road { points, .. } | River { points, .. } | Land { points, .. } => Some(points),
         Plateau { .. } | Lake { .. } => None,
     }
 }

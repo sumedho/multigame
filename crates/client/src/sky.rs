@@ -164,7 +164,13 @@ fn spawn_mountains(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     };
     let near = materials.add(material(true));
     let far = materials.add(material(false));
+    // On a map with a sea, the open ocean runs out from the edge instead of the nearest hills
+    // (`water.rs`); the far ranges stay, across the water.
+    let sea = shared::map::map().terrain.sea_level.is_some();
     for (i, ring) in RINGS.iter().enumerate() {
+        if sea && i == 0 {
+            continue;
+        }
         commands.spawn((
             Name::new(format!("Mountains {i}")),
             Mesh3d(meshes.add(ring_mesh(ring))),

@@ -53,6 +53,10 @@ def preview(name, out_dir):
     world = bpy.data.worlds.new("World")
     world.color = (0.55, 0.62, 0.7)
     scene.world = world
+    # The team-coloured parts are white in the file (the game tints them): show a team's colour.
+    for mat in ("Team", "TeamGlow"):
+        if name in vehicles.BUILDERS and bpy.data.materials.get(mat):
+            bpy.data.materials[mat].diffuse_color = (0.05, 0.27, 1.0, 1.0)
     bpy.context.view_layer.update()
     meshes = [o for o in scene.objects if o.type == "MESH"]
     lo = Vector((min(min((o.matrix_world @ Vector(c))[i] for c in o.bound_box) for o in meshes) for i in range(3)))
@@ -69,7 +73,7 @@ def preview(name, out_dir):
     if name == "soldier" and soldier:
         # One shot per animation pose, from the front-side.
         shots = [(label, (40, 12), None) for label in soldier.preview_poses()]
-        shots += [("idle0_side", (90, 5), None), ("idle0_front", (0, 5), None)]
+        shots += [("idle0_side", (90, 5), None), ("idle0_front", (0, 5), None), ("ride0_side", (90, 0), None)]
     for view, (yaw, pitch), _ in shots:
         if name == "soldier" and soldier:
             soldier.set_preview_pose(view.split("_")[0])

@@ -303,13 +303,47 @@ pub fn path_distance(path: &[[f32; 2]], x: f32, z: f32) -> (f32, [f32; 2]) {
 }
 
 /// The noise plus the designed landforms (everything except flattening and the edge).
-fn shaped(m: &MapDef, x: f32, z: f32) -> f32 {
-    let mut h = hills(m, x, z);
+/// The hills on the map's base, with its lands raised out of it: the ground before the other
+/// features (plateaus, rivers and lakes are levelled relative to this).
+fn landform(m: &MapDef, x: f32, z: f32) -> f32 {
+    // The highest of the lands here (overlapping ones don't stack).
+    let mut land = 0.0f32;
     for f in &m.features {
+        if let Feature::Land { points, width, height, shore } = f {
+            let (d, _) = path_distance(points, x, z);
+            let t = ((d - width * 0.5) / shore.max(1.0)).clamp(0.0, 1.0);
+            land = land.max(height * (1.0 - smooth(t)));
+        }
+    }
+    hills(m, x, z) + m.terrain.base + land
+}
+
+fn shaped(m: &MapDef, x: f32, z: f32) -> f32 {
+    shaped_with(m, x, z, true)
+}
+
+/// Whether a plateau is a hill (a long, drivable ramp) rather than a mesa with a steep edge.
+fn is_hill(f: &Feature) -> bool {
+    matches!(f, Feature::Plateau { ramp, .. } if *ramp != crate::map::DEFAULT_RAMP)
+}
+
+/// The shaped ground, with or without the hills (`is_hill`).
+fn shaped_with(m: &MapDef, x: f32, z: f32, hills: bool) -> f32 {
+    let mut h = landform(m, x, z);
+    // `dry_hills`: how much of a ridge or hill this spot gets. All of it on dry land (and on a
+    // reef), none under the sea: the shore stays where the lands put it.
+    let dry = match m.terrain.sea_level {
+        Some(sea) if m.terrain.dry_hills => smooth(((h - sea + 0.2) / 0.6).clamp(0.0, 1.0)),
+        _ => 1.0,
+    };
+    for f in &m.features {
+        if !hills && is_hill(f) {
+            continue;
+        }
         match f {
             Feature::Ridge { points, width, height } => {
                 let (d, _) = path_distance(points, x, z);
-                h += height * (1.0 - smooth((d / (width * 0.5)).clamp(0.0, 1.0)));
+                h += dry * height * (1.0 - smooth((d / (width * 0.5)).clamp(0.0, 1.0)));
             }
             Feature::Trench { points, width, depth } => {
                 let (d, _) = path_distance(points, x, z);
@@ -317,11 +351,11 @@ fn shaped(m: &MapDef, x: f32, z: f32) -> f32 {
                 let t = ((d / (width * 0.5) - 0.5) * 2.0).clamp(0.0, 1.0);
                 h -= depth * (1.0 - smooth(t));
             }
-            Feature::Plateau { x: px, z: pz, radius, height } => {
+            Feature::Plateau { x: px, z: pz, radius, height, ramp } => {
                 let d = ((x - px) * (x - px) + (z - pz) * (z - pz)).sqrt();
-                let target = hills(m, *px, *pz) + height;
-                let k = 1.0 - smooth(((d - radius) / 8.0).clamp(0.0, 1.0));
-                h += (target - h) * k;
+                let target = landform(m, *px, *pz) + height;
+                let k = 1.0 - smooth(((d - radius) / ramp.max(1.0)).clamp(0.0, 1.0));
+                h += (target - h) * k * if is_hill(f) { dry } else { 1.0 };
             }
             Feature::River { points, width, depth, fords } => {
                 let (d, [cx, cz]) = path_distance(points, x, z);
@@ -344,7 +378,7 @@ fn shaped(m: &MapDef, x: f32, z: f32) -> f32 {
                     h = h.min(bed + (h - bed) * smooth(t * t));
                 }
             }
-            Feature::Road { .. } => {}
+            Feature::Road { .. } | Feature::Land { .. } => {}
         }
     }
     h
@@ -352,11 +386,11 @@ fn shaped(m: &MapDef, x: f32, z: f32) -> f32 {
 
 /// A river's surface next to the point (cx, cz) on its centre line: a little below the land there.
 fn river_surface(m: &MapDef, cx: f32, cz: f32) -> f32 {
-    hills(m, cx, cz) - 0.6
+    landform(m, cx, cz) - 0.6
 }
 
 fn lake_surface(m: &MapDef, x: f32, z: f32) -> f32 {
-    hills(m, x, z) - 0.6
+    landform(m, x, z) - 0.6
 }
 
 /// The water surface at a point: the sea, or a river or lake that reaches here
@@ -389,11 +423,14 @@ fn build_grid(m: &MapDef) -> Grid {
     // except that anything within 45m of a control point (its vehicle pads, a bunker) takes the
     // point's height, so a base and its surroundings form one level area. Later ones win:
     // structures, then the test range, vehicle pads (which must be level), and points last.
+    // Hills (plateaus with a long ramp) don't count in that: something on a hill's slope near a
+    // point sits that much lower than the point, not on a step cut to the point's height.
     let level_of = |x: f32, z: f32| {
-        m.points
-            .iter()
-            .find(|p| (p.x - x).hypot(p.z - z) < 45.0)
-            .map_or_else(|| shaped(m, x, z), |p| shaped(m, p.x, p.z))
+        m.points.iter().find(|p| (p.x - x).hypot(p.z - z) < 45.0).map_or_else(
+            || shaped(m, x, z),
+            // (Exactly the point's height where there are no hills: the two `shaped`s are the same sum.)
+            |p| shaped_with(m, p.x, p.z, false) + shaped(m, x, z) - shaped_with(m, x, z, false),
+        )
     };
     let mut flats: Vec<(f32, f32, f32)> = Vec::new();
     // (Not under rocks, which sit on the ground as it is, or bridges, which span rivers.)
@@ -469,6 +506,29 @@ mod tests {
         assert!((plain.height(x, z) - trench.height(x, z) - 3.0).abs() < 0.5, "trench floor");
         // Away from them, unchanged.
         assert!((ridge.height(x + 80.0, z) - plain.height(x + 80.0, z)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_hill_raises_a_point_and_what_stands_on_its_slopes_follows_it() {
+        // Point A at (-160, 0); the wall at (-150, 40) is 41 m from it.
+        let (a, wall) = ((-160.0, 0.0), (-150.0, 40.0));
+        let flat = Grid::build(&test_map(vec![]));
+        // Near a point, things stand at the point's height...
+        assert!((flat.height(wall.0, wall.1) - flat.height(a.0, a.1)).abs() < 0.01);
+        // ...but on a hill they're on its slope, not on a step cut to the top.
+        let hill = Feature::Plateau { x: a.0, z: a.1, radius: 12.0, height: 6.0, ramp: 40.0 };
+        let raised = Grid::build(&test_map(vec![hill]));
+        let top = raised.height(a.0, a.1);
+        assert!((top - flat.height(a.0, a.1) - 6.0).abs() < 0.5, "the point is up on the hill: {top}");
+        let below = top - raised.height(wall.0, wall.1);
+        assert!(below > 2.0 && below < 6.0, "the wall should be part way down the slope: {below} m below the top");
+        // And the slope is gentle enough to drive up, all the way out.
+        let mut worst = 0.0f32;
+        for i in 0..40 {
+            let x = a.0 + 10.0 + i as f32 * 1.0;
+            worst = worst.max((raised.height(x + 1.0, a.1) - raised.height(x, a.1)).abs());
+        }
+        assert!(worst < 0.35, "steepest {worst}");
     }
 
     #[test]

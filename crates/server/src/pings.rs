@@ -59,6 +59,7 @@ fn send_pings(
     server: Option<Single<&Endpoint, With<Server>>>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<EventLog>,
+    mut orders: ResMut<crate::bots::Orders>,
 ) {
     let now = time.elapsed_secs();
     for ping in queue.0.drain(..) {
@@ -77,6 +78,18 @@ fn send_pings(
         }
         last.insert(ping.from, now);
         log.push(timeline.tick(), GameEvent::Pinged { peer: peer_name(id.0), what: ping.kind.label() });
+        // A real player's "attack" or "defend": an order for the bots on their team nearby.
+        if !matches!(id.0, PeerId::Local(_))
+            && let PingKind::Attack(i) | PingKind::Defend(i) = ping.kind
+        {
+            orders.0.push(crate::bots::Order {
+                team: *team,
+                point: i as usize,
+                defend: matches!(ping.kind, PingKind::Defend(_)),
+                at: ping.at,
+                ttl: crate::bots::ORDER_TICKS,
+            });
+        }
         // Only to this team's real players (bots don't need telling).
         let to: Vec<PeerId> = players
             .iter()

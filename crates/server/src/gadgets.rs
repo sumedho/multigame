@@ -14,7 +14,7 @@ use shared::level::{NO_RUBBLE, Rubble};
 use shared::movement::{DT, EYE_HEIGHT};
 use shared::protocol::*;
 use shared::supply::{ENGINEER_REARM_TICKS, MEDIC_AMMO_TICKS};
-use shared::vehicle::{Seated, Vehicle, VehicleHealth, VehicleWeapon};
+use shared::vehicle::{MissileRack, Seated, Vehicle, VehicleHealth, VehicleWeapon};
 use shared::weapon::{self, MAX_HEALTH, look_direction};
 
 pub struct GadgetsPlugin;
@@ -81,7 +81,8 @@ type GadgetUser<'a> = (
     &'a mut Loadout,
 );
 
-type GadgetVehicle<'a> = (Entity, &'a Vehicle, &'a av::Position, &'a av::Rotation, &'a mut VehicleHealth, &'a mut VehicleWeapon);
+type GadgetVehicle<'a> =
+    (Entity, &'a Vehicle, &'a av::Position, &'a av::Rotation, &'a mut VehicleHealth, &'a mut VehicleWeapon, Option<&'a mut MissileRack>);
 
 fn use_gadgets(
     mut players: Query<GadgetUser>,
@@ -91,6 +92,8 @@ fn use_gadgets(
     matches: Query<&MatchState>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<crate::events::EventLog>,
+    mut awards: ResMut<crate::score::Awards>,
+    mut support: ResMut<crate::score::Support>,
     mut commands: Commands,
 ) {
     let live = matches.iter().next().is_none_or(|m| m.live());
@@ -103,8 +106,9 @@ fn use_gadgets(
         .map(|q| (q.0, q.4.0, *q.6, q.7.hp < MAX_HEALTH, !q.12.all_full(q.10) && q.8.is_none()))
         .collect();
     let occupants: Vec<(Entity, Team)> = players.iter().filter_map(|q| q.8.map(|s| (s.vehicle, *q.6))).collect();
-    let mut heals: Vec<Entity> = Vec::new();
-    let mut ammo_for: Vec<Entity> = Vec::new();
+    // (who gets it, who gave it)
+    let mut heals: Vec<(Entity, Entity)> = Vec::new();
+    let mut ammo_for: Vec<(Entity, Entity)> = Vec::new();
 
     for (me, class, mut gadget, mut latch, pos, look, team, health, seated, input, ..) in &mut players {
         gadget.cooldown = gadget.cooldown.saturating_sub(1);
@@ -140,15 +144,22 @@ fn use_gadgets(
                 // ...and load it with rounds while you're at it.
                 let target = vehicles
                     .iter_mut()
-                    .filter(|(v, kind, vpos, _, hp, gun)| {
+                    .filter(|(v, kind, vpos, _, hp, gun, rack)| {
                         vpos.0.distance(chest) < SUPPORT_RANGE + kind.half().max_element() * 0.5
-                            && (hp.0 < kind.max_health() || gun.needs_ammo(**kind))
+                            && (hp.0 < kind.max_health() || gun.needs_ammo(**kind) || rack.as_ref().is_some_and(|r| r.needs_ammo()))
                             && !enemy_aboard(*v)
                     })
                     .min_by(|a, b| a.2.0.distance(chest).total_cmp(&b.2.0.distance(chest)));
-                if let Some((_, kind, _, _, mut hp, mut gun)) = target {
-                    hp.0 = (hp.0 + REPAIR_PER_TICK).min(kind.max_health());
+                if let Some((_, kind, _, _, mut hp, mut gun, rack)) = target {
+                    let mended = REPAIR_PER_TICK.min(kind.max_health().saturating_sub(hp.0));
+                    hp.0 += mended;
+                    if mended > 0 && support.repaired(me, mended) {
+                        awards.0.push((me, ScoreReason::Repair));
+                    }
                     if tick.is_multiple_of(ENGINEER_REARM_TICKS) {
+                        if let Some(mut rack) = rack.filter(|r| r.needs_ammo()) {
+                            rack.rearm(1);
+                        }
                         gun.rearm(*kind, 1);
                     }
                     continue;
@@ -187,32 +198,38 @@ fn use_gadgets(
                 match mate {
                     Some(&(e, _, _, hurt, short)) => {
                         if hurt && tick.is_multiple_of(HEAL_TICKS_OTHER as u32) {
-                            heals.push(e);
+                            heals.push((e, me));
                         }
                         if short && tick.is_multiple_of(MEDIC_AMMO_TICKS) {
-                            ammo_for.push(e);
+                            ammo_for.push((e, me));
                         }
                     }
-                    None if health.hp < MAX_HEALTH && tick.is_multiple_of(HEAL_TICKS_SELF as u32) => heals.push(me),
+                    None if health.hp < MAX_HEALTH && tick.is_multiple_of(HEAL_TICKS_SELF as u32) => heals.push((me, me)),
                     _ => {}
                 }
             }
             Class::Recon => {} // Jetpack: handled in movement.
         }
     }
-    for e in heals {
+    for (e, medic) in heals {
         if let Ok(mut q) = players.get_mut(e)
             && q.7.is_alive()
+            && q.7.hp < MAX_HEALTH
         {
-            q.7.hp = (q.7.hp + 1).min(MAX_HEALTH);
+            q.7.hp += 1;
+            // (Points for healing others, not yourself.)
+            if medic != e && support.healed(medic, 1) {
+                awards.0.push((medic, ScoreReason::Heal));
+            }
         }
     }
-    for e in ammo_for {
+    for (e, medic) in ammo_for {
         let Ok(mut q) = players.get_mut(e) else {
             continue;
         };
         let (weapon, loadout) = (&mut *q.10, &mut *q.12);
         if q.7.is_alive() && loadout.give_magazines(weapon, 1) {
+            awards.0.push((medic, ScoreReason::Resupply));
             let peer = crate::events::peer_name(q.11.0);
             log.push(timeline.tick(), crate::events::GameEvent::Resupplied { peer, from: "medic".into() });
         }

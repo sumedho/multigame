@@ -30,7 +30,7 @@ pub struct VehicleViewPlugin;
 impl Plugin for VehicleViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, init_assets)
-            .add_systems(Update, (spawn_explosions, fade_explosions, aim_turrets))
+            .add_systems(Update, (spawn_explosions, fade_explosions, aim_turrets, tint_vehicles))
             .add_observer(add_vehicle_model)
             .add_observer(find_gun_parts);
     }
@@ -125,8 +125,24 @@ fn add_vehicle_model(
     commands.entity(vehicle).insert(Visibility::default()).with_child((
         VehicleModel(vehicle),
         models.vehicle(*kind),
+        crate::models::TeamTint(UNCREWED),
         Transform::default(),
     ));
+}
+
+/// The colour of an empty vehicle's light lines: a dim standby grey.
+pub const UNCREWED: Color = Color::srgb(0.22, 0.25, 0.27);
+
+/// A vehicle's light lines take the colour of the team crewing it, so you can tell whose it is
+/// from a distance; they dim when it's empty.
+fn tint_vehicles(
+    mut models: Query<(&VehicleModel, &mut crate::models::TeamTint)>,
+    crew: Query<(&Seated, &shared::conquest::Team)>,
+) {
+    for (VehicleModel(vehicle), mut tint) in &mut models {
+        let color = crew.iter().find(|(s, _)| s.vehicle == *vehicle).map_or(UNCREWED, |(_, team)| team.color());
+        tint.set_if_neq(crate::models::TeamTint(color));
+    }
 }
 
 /// The root of a vehicle's model; holds the vehicle it belongs to.
@@ -161,27 +177,29 @@ fn find_gun_parts(
 /// Point turrets where their driver is aiming: yours from your mouse, others' from their
 /// (replicated) look direction.
 fn aim_turrets(
-    vehicles: Query<(&Vehicle, &av::Rotation)>,
+    vehicles: Query<(&Vehicle, &av::Rotation, &shared::vehicle::VehicleWeapon)>,
     drivers: Query<(&Seated, &Look, Has<LocalPlayer>)>,
     local_look: Res<crate::player::LocalLook>,
     mut turrets: Query<(&Turret, &mut Transform, &Children), Without<Barrel>>,
     mut barrels: Query<&mut Transform, (With<Barrel>, Without<Turret>)>,
 ) {
     for (Turret(vehicle), mut turret, children) in &mut turrets {
-        let Ok((kind, rot)) = vehicles.get(*vehicle) else {
+        let Ok((kind, rot, weapon)) = vehicles.get(*vehicle) else {
             continue;
         };
-        let Some(gun) = kind.spec().gun else {
-            continue;
+        let spec = kind.spec();
+        let crew = |seat: Seat| drivers.iter().find(|(s, ..)| s.vehicle == *vehicle && s.seat == seat);
+        // The driver's gun is where the (replicated) turret has swung to; a mounted gun is where
+        // whoever's at it is looking. Unmanned guns rest pointing forward.
+        let aim = if let Some(gun) = spec.gun {
+            crew(Seat::Driver).map(|_| shared::vehicle::gun_aim(&gun, &shared::vehicle::turret_look(weapon)))
+        } else if let Some(gun) = spec.mount {
+            crew(Seat::Weapons).map(|(_, look, mine)| shared::vehicle::gun_aim(&gun, if mine { &local_look.0 } else { look }))
+        } else {
+            None
         };
-        let look = drivers
-            .iter()
-            .find(|(s, ..)| s.vehicle == *vehicle && s.seat == Seat::Driver)
-            .map(|(_, look, mine)| if mine { local_look.0 } else { *look });
-        // Unmanned guns rest pointing forward.
-        let (yaw, pitch) = match look {
-            Some(look) => {
-                let aim = shared::vehicle::gun_aim(&gun, &look);
+        let (yaw, pitch) = match aim {
+            Some(aim) => {
                 // Aim in the hull's frame: yaw for the turret, pitch for the barrel.
                 let local = rot.0.inverse() * aim;
                 ((-local.x).atan2(-local.z), local.y.clamp(-1.0, 1.0).asin())
@@ -244,10 +262,35 @@ fn spawn_explosions(
     mut receivers: Query<&mut MessageReceiver<Exploded>, With<Client>>,
     assets: Res<VehicleAssets>,
     mut sfx: MessageWriter<crate::sound::PlaySfx>,
+    camera: Query<&GlobalTransform, With<crate::player::FpsCamera>>,
+    mut shake: Option<ResMut<crate::player::Shake>>,
+    effects: Option<Res<crate::effects::EffectAssets>>,
+    scorches: crate::effects::ScorchQuery,
+    flashes: crate::effects::FlashQuery,
     mut commands: Commands,
 ) {
+    let (mut scorch_count, mut flash_count) = (scorches.iter().count(), flashes.iter().count());
     for mut r in &mut receivers {
         for e in r.receive() {
+            // A flash of light, and a scorch mark if it was on the ground.
+            crate::effects::flash(
+                &mut commands,
+                e.at + Vec3::Y * 0.5,
+                Color::srgb(1.0, 0.62, 0.3),
+                e.radius * e.radius * 60_000.0,
+                e.radius * 5.0,
+                0.45,
+                flash_count,
+            );
+            flash_count += 1;
+            if let Some(effects) = &effects {
+                crate::effects::scorch(&mut commands, effects, e.at, e.radius, scorch_count);
+                scorch_count += 1;
+            }
+            // Close enough, it rattles the view.
+            if let (Some(shake), Ok(eye)) = (&mut shake, camera.single()) {
+                shake.blast(e.at, e.radius, eye.translation());
+            }
             // Smaller blasts (grenades, mines) sound a little higher and lighter.
             sfx.write(
                 crate::sound::PlaySfx::at(crate::sound::Sfx::Explosion, e.at)

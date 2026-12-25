@@ -6,16 +6,17 @@
 #
 # Real server and network: two headless scripted clients join too. The state is sampled every
 # 5 s. Everything lands in target/playtest/ (events.jsonl, samples.jsonl, logs).
+# MAP=atoll plays another map (target/playtest-atoll/).
 set -u
 cd "$(dirname "$0")/.."
 SECS=${1:-300}; BOTS=${2:-16}
-D=target/playtest; rm -rf $D; mkdir -p $D
+D=target/playtest${MAP:+-$MAP}; rm -rf $D; mkdir -p $D
 cargo build -q -p server -p client || exit 1
-./target/debug/server --port 5966 --dev-api-port 5996 --bots $BOTS --bots-shoot --events $D/events.jsonl \
+./target/debug/server --port 5966 --dev-api-port 5996 --admin-port 0 --bots $BOTS --bots-shoot --events $D/events.jsonl \
   --exit-after $((SECS + 10)) > $D/server.log 2>&1 &
 until grep -q READY $D/server.log; do sleep 0.3; done
-./target/debug/client 127.0.0.1:5966 --headless --script autofire --exit-after $SECS > $D/client1.log 2>&1 &
-./target/debug/client 127.0.0.1:5966 --headless --script autofire --exit-after $SECS > $D/client2.log 2>&1 &
+./target/debug/client 127.0.0.1:5966 --headless --script autofire --map ${MAP:-highlands} --exit-after $SECS > $D/client1.log 2>&1 &
+./target/debug/client 127.0.0.1:5966 --headless --script autofire --map ${MAP:-highlands} --exit-after $SECS > $D/client2.log 2>&1 &
 start=$(date +%s)
 while [ $(( $(date +%s) - start )) -lt $SECS ]; do
   sleep 5
@@ -27,7 +28,7 @@ wait
 
 E=$D/events.jsonl
 n() { jq -c "select($1)" $E | wc -l | tr -d ' '; }
-echo "== $SECS s, $BOTS bots"
+echo "== ${MAP:-highlands}: $SECS s, $BOTS bots"
 echo "kills: $(n '.type=="player_killed"')   captures: $(n '.type=="point_captured"')   neutralised: $(n '.type=="point_neutralized"')   rounds won: $(n '.type=="round_ended"')"
 echo "vehicles entered: $(n '.type=="entered_vehicle"')   destroyed: $(n '.type=="vehicle_destroyed"')"
 echo "-- kills by cause"

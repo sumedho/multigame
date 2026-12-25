@@ -9,7 +9,8 @@ Named nodes the game uses:
   pitched with it), "head".
 - "WeaponSocket" (on the chest): the gun goes here, origin at its grip, pointing forward.
 
-Animations (glTF names): idle, run, sprint, jump, sit, death. The game plays run/sprint faster or
+Animations (glTF names): idle, run, sprint, jump, sit, ride, death (falling onto the back),
+facedown (falling face down). The game plays run/sprint faster or
 slower with speed, and backwards when backpedalling.
 """
 
@@ -156,6 +157,10 @@ def actions():
     jump = [(0, merged(AIM, tuck), {}), (10, merged(AIM, tuck), {})]
     seat = {"thigh.L": (88, 0, 4), "shin.L": (-88, 0, 0), "thigh.R": (88, 0, -4), "shin.R": (-88, 0, 0)}
     sit = [(0, merged(AIM, seat), {}), (10, merged(AIM, seat), {})]
+    # Sitting on the floor with the legs out in front, as in a canoe (the Wasp).
+    # Knees a little up, feet forward and just below the hips (under the deck ahead).
+    legs_out = {"thigh.L": (100, 0, 4), "shin.L": (-25, 0, 0), "thigh.R": (100, 0, -4), "shin.R": (-25, 0, 0)}
+    ride = [(0, merged(AIM, legs_out), {}), (10, merged(AIM, legs_out), {})]
     fallen = {
         "hips": (85, 0, 0),
         "spine": (8, 0, 0),
@@ -174,18 +179,39 @@ def actions():
         (18, fallen, {"hips": (0, -0.72, 0.45)}),
         (24, fallen, {"hips": (0, -0.76, 0.5)}),
     ]
+    # Face down, arms flung out ahead: shot from behind.
+    fallen_front = {
+        "hips": (-86, 0, 0),
+        "spine": (-6, 0, 0),
+        "head": (-18, 25, 0),
+        "upper_arm.L": (150, 0, 30),
+        "upper_arm.R": (115, 0, -45),
+        "forearm.L": (25, 0, 0),
+        "forearm.R": (50, 0, 0),
+        "thigh.L": (-6, 0, 10),
+        "thigh.R": (-14, 0, -8),
+        "shin.R": (-22, 0, 0),
+    }
+    death_front = [
+        (0, AIM, {}),
+        (6, merged(AIM, {"hips": (-18, 0, 0), "head": (-15, 0, 0), "shin.L": (-30, 0, 0), "shin.R": (-35, 0, 0)}), {"hips": (0, -0.1, -0.1)}),
+        (18, fallen_front, {"hips": (0, -0.74, -0.45)}),
+        (24, fallen_front, {"hips": (0, -0.78, -0.5)}),
+    ]
     return [
         ("idle", 60, True, idle),
         ("run", 20, True, run),
         ("sprint", 16, True, sprint),
         ("jump", 10, True, jump),
         ("sit", 10, True, sit),
+        ("ride", 10, True, ride),
         ("death", 24, False, death),
+        ("facedown", 24, False, death_front),
     ]
 
 
 # Frames rendered by `build.py --preview`: (action, frame).
-PREVIEWS = [("idle", 0), ("run", 5), ("sprint", 4), ("jump", 0), ("sit", 0), ("death", 24)]
+PREVIEWS = [("idle", 0), ("run", 5), ("sprint", 4), ("jump", 0), ("sit", 0), ("ride", 0), ("death", 24), ("facedown", 24)]
 
 
 # ---------------------------------------------------------------------------------------------

@@ -46,6 +46,8 @@ impl Plugin for PlayerViewPlugin {
         app.add_systems(Startup, spawn_camera)
             .init_resource::<Aim>()
             .init_resource::<GunSight>()
+            .init_resource::<Shake>()
+            .add_systems(PostUpdate, shake_camera.after(CameraPlacement).before(TransformSystems::Propagate))
             .add_systems(
                 Update,
                 (grab_cursor, aim_down_sights, mouse_look, pick_weapon).chain().run_if(in_state(crate::GameState::Playing)),
@@ -129,8 +131,11 @@ fn spawn_camera(mut commands: Commands) {
         crate::world::fog(),
         // Makes plasma bolts, impacts and visors glow.
         Bloom::NATURAL,
-        // The water shader reads it to see how much water is in front of what's under it.
+        // The water shader reads it to see how much water is in front of what's under it, and
+        // the decals (effects.rs) to lie on the ground.
         bevy::core_pipeline::prepass::DepthPrepass,
+        // Decals can't have MSAA; anti-aliasing is SMAA (world.rs, `apply_graphics`).
+        Msaa::Off,
     ));
 }
 
@@ -232,6 +237,7 @@ fn buffer_input(
         class_choice,
         slot: slot.0,
         flares: keys.pressed(KeyCode::KeyX),
+        switch_seat: keys.pressed(KeyCode::KeyC),
         look: look.0,
     };
 }
@@ -345,6 +351,11 @@ fn follow_local_player(
             }
             **camera = Transform::from_translation(eye).looking_to(orbit * Vec3::NEG_Z, Vec3::Y);
         }
+        // The gunship's gunner looks through the sensor on its nose.
+        Some((Vehicle::Gunship, Seat::Weapons, vpos, vrot)) => {
+            camera.translation = shared::vehicle::weapons_eye(vpos, vrot);
+            camera.rotation = Quat::from_euler(EulerRot::YXZ, look.0.yaw, look.0.pitch, 0.0);
+        }
         // Gunner: first person from the seat on the (smoothly drawn) vehicle.
         Some((kind, seat, vpos, vrot)) => {
             camera.translation = seat_eye(kind, vpos, vrot, seat);
@@ -358,6 +369,48 @@ fn follow_local_player(
             camera.rotation = Quat::from_euler(EulerRot::YXZ, look.0.yaw, look.0.pitch, roll);
         }
     }
+}
+
+/// Camera shake: how shaken the view is right now (0..=1), added to by blasts nearby, being
+/// hit, and firing something heavy; it dies away in about half a second. The shake is its
+/// square, so small knocks barely register and big ones kick.
+#[derive(Resource, Default)]
+pub struct Shake(f32);
+
+impl Shake {
+    pub fn add(&mut self, amount: f32) {
+        self.0 = (self.0 + amount).min(1.0);
+    }
+
+    /// A blast of this radius at `at`, felt at `eye`: full strength next to it, nothing at six
+    /// times its radius.
+    pub fn blast(&mut self, at: Vec3, radius: f32, eye: Vec3) {
+        let near = 1.0 - at.distance(eye) / (radius * 6.0);
+        if near > 0.0 {
+            self.add((radius / 6.0).clamp(0.4, 1.2) * near);
+        }
+    }
+}
+
+/// The most the view turns (radians), and how fast the shake dies away (per second).
+const SHAKE_ANGLE: f32 = 0.03;
+const SHAKE_DECAY: f32 = 2.2;
+
+/// Jolt the camera (after it's been placed for the frame, so it doesn't accumulate).
+fn shake_camera(
+    time: Res<Time>,
+    settings: Res<crate::settings::Settings>,
+    mut shake: ResMut<Shake>,
+    mut camera: Single<&mut Transform, With<FpsCamera>>,
+) {
+    shake.0 = (shake.0 - SHAKE_DECAY * time.delta_secs()).max(0.0);
+    if shake.0 <= 0.0 || !settings.shake {
+        return;
+    }
+    let (t, amount) = (time.elapsed_secs(), shake.0 * shake.0 * SHAKE_ANGLE);
+    // Three out-of-step wobbles: it never repeats in the half second it lasts.
+    let jolt = Quat::from_euler(EulerRot::YXZ, (t * 71.0).sin() * amount, (t * 83.0 + 1.3).sin() * amount, (t * 59.0 + 2.1).sin() * amount * 0.6);
+    camera.rotation *= jolt;
 }
 
 /// When getting into a vehicle, face the way it's pointing.
@@ -404,7 +457,7 @@ fn place_remote_players(
             None => pos.0,
         };
         transform.rotation = Quat::from_rotation_y(look.yaw);
-        // Dead players stay visible: their body plays its death animation until they respawn.
+        // (The dead are hidden by `soldier.rs`, which leaves their body behind as a corpse.)
         let _ = health;
         visibility.set_if_neq(Visibility::Inherited);
     }
@@ -424,7 +477,8 @@ impl Aim {
 
 /// Flying the gunship, right mouse looks through its nose sensor instead: the camera moves from
 /// the chase view to the chin gun, zoomed in, with a gunsight drawn over it (`hud::gunsight`).
-/// True while you're flying one (whether or not you're zoomed: that's [`Aim`]).
+/// True while you're flying one or in its gunner's seat (whether or not you're zoomed: that's
+/// [`Aim`]).
 #[derive(Resource, Default, PartialEq)]
 pub struct GunSight(pub bool);
 
@@ -456,7 +510,12 @@ fn aim_down_sights(
     let driving = |kind: Vehicle| {
         local.single().ok().and_then(|(_, _, s)| s).is_some_and(|s| s.seat == Seat::Driver && vehicles.get(s.vehicle).is_ok_and(|k| *k == kind))
     };
-    let flying_gunship = driving(Vehicle::Gunship);
+    // (The gunship's gunner has the same sight as its pilot, and is always looking through it.)
+    let flying_gunship =
+        driving(Vehicle::Gunship)
+            || local.single().ok().and_then(|(_, _, s)| s).is_some_and(|s| {
+                s.seat == Seat::Weapons && vehicles.get(s.vehicle).is_ok_and(|k| *k == Vehicle::Gunship)
+            });
     let tank_sight = driving(Vehicle::Tank);
     sight.set_if_neq(GunSight(flying_gunship));
     let (kind, can_aim) = match local.single() {
@@ -505,12 +564,15 @@ fn predict_vehicle_gun(
     let Ok((kind, pos, rot, mut weapon)) = vehicles.get_mut(seated.vehicle) else {
         return;
     };
+    // (As on the server: the gun swings round towards the view, and fires where it's pointing.)
+    shared::vehicle::step_turret(*kind, &mut weapon, &input.0.look);
     let fired = shared::vehicle::step_vehicle_gun(*kind, &mut weapon, input.0.fire && health.is_alive(), input.0.slot);
     if fired
         && rollback.is_none()
         && let Some(gun) = shared::vehicle::active_gun(*kind, &weapon)
     {
-        let (kind, origin, velocity) = shared::vehicle::gun_shot_on(&gun, pos.0, rot.0, &input.0.look, timeline.tick().0);
+        let aim = shared::vehicle::turret_look(&weapon);
+        let (kind, origin, velocity) = shared::vehicle::gun_shot_on(&gun, pos.0, rot.0, &aim, timeline.tick().0);
         shots.0.push(LocalShot { origin, velocity, kind });
     }
 }

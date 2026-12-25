@@ -1,5 +1,7 @@
-//! The map, loaded from a data file (`maps/highlands.json`) compiled into both server and client,
-//! so they always agree on it.
+//! The map, loaded from a data file (`maps/*.json`, listed in [`MAPS`]) compiled into both server
+//! and client. Which one is chosen once at startup ([`select`], the `--map` option; Highlands
+//! otherwise), before anything asks for it; the server tells clients its map (`MapName` on the
+//! match entity) and a client on a different one restarts on the right one.
 //!
 //! The file describes the terrain's shape (a seeded noise heightfield shaped by designed
 //! [`Feature`]s: ridges, trenches, plateaus, roads), the control points, vehicle spawns,
@@ -15,6 +17,41 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 const MAP_JSON: &str = include_str!("../maps/highlands.json");
+
+/// Every map: (id, file). The first is the default.
+pub const MAPS: &[(&str, &str)] = &[
+    ("highlands", MAP_JSON),
+    ("atoll", include_str!("../maps/atoll.json")),
+    ("narrows", include_str!("../maps/narrows.json")),
+];
+
+static SELECTED: OnceLock<&'static str> = OnceLock::new();
+
+/// Replicated on the match entity: the id of the map the server is running, so a client that
+/// started on another one can tell (and restart on this one).
+#[derive(bevy::prelude::Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MapName(pub String);
+
+/// Choose the map (by id) for this process. Must come before anything uses it; choosing the one
+/// already in use is fine.
+pub fn select(id: &str) -> Result<(), String> {
+    let Some(&(id, _)) = MAPS.iter().find(|(m, _)| *m == id) else {
+        let ids: Vec<&str> = MAPS.iter().map(|(m, _)| *m).collect();
+        return Err(format!("no map called {id:?} (there's {})", ids.join(", ")));
+    };
+    let chosen = *SELECTED.get_or_init(|| id);
+    if chosen == id { Ok(()) } else { Err(format!("the map is already {chosen}")) }
+}
+
+/// The id of the map in use.
+pub fn selected() -> &'static str {
+    SELECTED.get_or_init(|| MAPS[0].0)
+}
+
+/// A map's file, by id.
+pub fn map_json(id: &str) -> Option<&'static str> {
+    MAPS.iter().find(|(m, _)| *m == id).map(|(_, json)| *json)
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct MapDef {
@@ -56,6 +93,15 @@ pub struct TerrainDef {
     /// makes an island.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sea_level: Option<f32>,
+    /// Added to the hills everywhere: with a sea, a negative base puts the sea floor down there
+    /// and [`Feature::Land`] raises the land out of it.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub base: f32,
+    /// Ridges and hills (plateaus with a `ramp`) only lift dry land, not the sea floor: big hills
+    /// on an island keep its coastline (they end in bluffs at the water) instead of filling in
+    /// the lagoon. Needs a `sea_level`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dry_hills: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,8 +130,17 @@ pub enum Feature {
     Ridge { points: Vec<[f32; 2]>, width: f32, height: f32 },
     /// A sunken channel along a path: a trench or dry river bed, cover from the sides.
     Trench { points: Vec<[f32; 2]>, width: f32, depth: f32 },
-    /// A level area raised (or, with a negative height, sunk) relative to the ground at its centre.
-    Plateau { x: f32, z: f32, radius: f32, height: f32 },
+    /// A level area raised (or, with a negative height, sunk) relative to the ground at its centre,
+    /// its edge sloping back to the ground over `ramp` metres (a long ramp makes a hill vehicles
+    /// can drive up: keep `height / ramp` under about 0.2).
+    Plateau {
+        x: f32,
+        z: f32,
+        radius: f32,
+        height: f32,
+        #[serde(default = "default_ramp", skip_serializing_if = "is_default_ramp")]
+        ramp: f32,
+    },
     /// A track: the ground is levelled across it, so vehicles can run along it.
     Road { points: Vec<[f32; 2]>, width: f32 },
     /// Water in a channel along a path: too deep to wade (you swim, and drown if you stay in),
@@ -99,6 +154,22 @@ pub enum Feature {
     },
     /// A round body of water (a pond or lake), `depth` deep in the middle with sloping shores.
     Lake { x: f32, z: f32, radius: f32, depth: f32 },
+    /// Land raised `height` above the terrain's `base` along a path, `width` across, with a
+    /// beach `shore` metres wide sloping down to the sea floor: how an island or a coast is drawn
+    /// in any shape. Where lands overlap, the highest wins (they don't add up). A low one makes
+    /// a reef you can wade across.
+    Land { points: Vec<[f32; 2]>, width: f32, height: f32, shore: f32 },
+}
+
+/// A plateau's edge unless it says otherwise: steep, a step up onto a mesa.
+pub const DEFAULT_RAMP: f32 = 8.0;
+
+fn default_ramp() -> f32 {
+    DEFAULT_RAMP
+}
+
+fn is_default_ramp(r: &f32) -> bool {
+    *r == DEFAULT_RAMP
 }
 
 impl Feature {
@@ -110,6 +181,7 @@ impl Feature {
             Feature::Road { .. } => "road",
             Feature::River { .. } => "river",
             Feature::Lake { .. } => "lake",
+            Feature::Land { .. } => "land",
         }
     }
 }
@@ -285,7 +357,10 @@ pub struct Circle {
 
 pub fn map() -> &'static MapDef {
     static MAP: OnceLock<MapDef> = OnceLock::new();
-    MAP.get_or_init(|| parse(MAP_JSON).expect("maps/highlands.json is invalid"))
+    MAP.get_or_init(|| {
+        let id = selected();
+        parse(map_json(id).unwrap()).unwrap_or_else(|e| panic!("maps/{id}.json is invalid: {e}"))
+    })
 }
 
 /// Read and check a map file.

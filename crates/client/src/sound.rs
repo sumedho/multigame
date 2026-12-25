@@ -34,11 +34,56 @@ impl Plugin for SoundPlugin {
             .add_systems(
                 Update,
                 (
-                    (reload_and_gadget_sounds, capture_sounds, round_sounds, own_engine, engines, jetpack),
+                    (reload_and_gadget_sounds, capture_sounds, round_sounds, own_engine, engines, jetpack, footsteps),
                     play_sounds,
                 )
                     .chain(),
             );
+    }
+}
+
+/// Metres walked per footfall, and how far away other people's can be heard.
+const STRIDE: f32 = 2.3;
+const FOOTSTEP_EARSHOT: f32 = 28.0;
+
+/// Footsteps: one for every stride anyone on foot takes along the ground. Your own are quiet and
+/// "about you"; other people's come from where they are, so you can hear someone coming.
+#[allow(clippy::type_complexity)]
+fn footsteps(
+    walkers: Query<
+        (Entity, &shared::protocol::Position, &shared::protocol::Health, Has<shared::vehicle::Seated>, Has<crate::player::LocalPlayer>),
+        With<shared::protocol::PlayerId>,
+    >,
+    listener: Query<&GlobalTransform, With<crate::player::FpsCamera>>,
+    mut walked: Local<std::collections::HashMap<Entity, (Vec3, f32)>>,
+    mut sfx: MessageWriter<PlaySfx>,
+) {
+    let ear = listener.single().ok().map(|t| t.translation());
+    walked.retain(|e, _| walkers.contains(*e));
+    for (entity, pos, health, seated, mine) in &walkers {
+        let (last, gone) = walked.entry(entity).or_insert((pos.0, 0.0));
+        let step = pos.0 - *last;
+        *last = pos.0;
+        let along = step.with_y(0.0).length();
+        // Not riding, dead, swimming, in the air (moving more up or down than along), or
+        // teleported (a respawn).
+        if seated || !health.is_alive() || shared::terrain::is_swimming(pos.0) || step.y.abs() > along || along > 3.0 {
+            *gone = 0.0;
+            continue;
+        }
+        *gone += along;
+        if *gone < STRIDE {
+            continue;
+        }
+        *gone -= STRIDE;
+        // Each step a little different in pitch, so they don't sound like one sample on repeat.
+        let h = (pos.x * 12.9898 + pos.z * 78.233).sin() * 43758.547;
+        let speed = 0.85 + 0.3 * (h - h.floor());
+        if mine {
+            sfx.write(PlaySfx::local(Sfx::Footstep).volume(0.15).speed(speed));
+        } else if ear.is_some_and(|ear| ear.distance(pos.0) < FOOTSTEP_EARSHOT) {
+            sfx.write(PlaySfx::at(Sfx::Footstep, pos.0).volume(0.6).speed(speed));
+        }
     }
 }
 
@@ -57,6 +102,10 @@ pub enum Sfx {
     Hurt,
     Reload,
     Gadget,
+    /// A footfall (yours, quietly; other people's from where they are).
+    Footstep,
+    /// A round passing close by.
+    Whizz,
     CaptureWon,
     CaptureLost,
     RoundWon,
@@ -90,7 +139,7 @@ pub enum Sfx {
 }
 
 impl Sfx {
-    const ALL: [Sfx; 33] = [
+    const ALL: [Sfx; 35] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Smg,
@@ -103,6 +152,8 @@ impl Sfx {
         Sfx::Hurt,
         Sfx::Reload,
         Sfx::Gadget,
+        Sfx::Footstep,
+        Sfx::Whizz,
         Sfx::CaptureWon,
         Sfx::CaptureLost,
         Sfx::RoundWon,
@@ -134,10 +185,10 @@ impl Sfx {
             ShotKind::Marksman => Sfx::Marksman,
             ShotKind::Autocannon => Sfx::Autocannon,
             ShotKind::Shell => Sfx::Cannon,
-            ShotKind::Rocket | ShotKind::Missile => Sfx::Rocket,
+            ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile => Sfx::Rocket,
             ShotKind::Pulse => Sfx::Pulse,
             ShotKind::Grenade => Sfx::GrenadeLauncher,
-            ShotKind::Coax => Sfx::MachineGun,
+            ShotKind::Coax | ShotKind::Mounted => Sfx::MachineGun,
         }
     }
 
@@ -494,7 +545,8 @@ fn synthesise(mut sources: ResMut<Assets<AudioSource>>, mut commands: Commands) 
 fn peak(sfx: Sfx) -> f32 {
     match sfx {
         Sfx::Explosion | Sfx::Cannon => 0.95,
-        Sfx::Hit | Sfx::Click => 0.35,
+        Sfx::Hit | Sfx::Click | Sfx::Footstep => 0.35,
+        Sfx::Whizz => 0.5,
         Sfx::Kill => 0.45,
         Sfx::HoverEngine | Sfx::TankEngine | Sfx::GunshipEngine | Sfx::BikeEngine | Sfx::Jetpack => 0.5,
         Sfx::Pulse | Sfx::Smg => 0.5,
@@ -589,6 +641,10 @@ fn make(sfx: Sfx) -> Vec<f32> {
         Sfx::Hurt => s.boom(0.22, 150.0, 60.0, 900.0, 200.0, 0.0),
         Sfx::Reload => s.reload(),
         Sfx::Gadget => s.notes(&[(880.0, 0.0, 0.06), (1320.0, 0.05, 0.08)], 0.2),
+        // A short, dull thud with a little grit.
+        Sfx::Footstep => s.footstep(),
+        // A quick falling hiss.
+        Sfx::Whizz => s.zap(0.16, 5200.0, 1500.0, 0.6),
         Sfx::CaptureWon => s.notes(&[(523.0, 0.0, 0.14), (659.0, 0.12, 0.14), (784.0, 0.24, 0.3)], 0.3),
         Sfx::CaptureLost => s.notes(&[(392.0, 0.0, 0.14), (330.0, 0.12, 0.14), (262.0, 0.24, 0.3)], 0.3),
         Sfx::RoundWon => s.notes(&[(523.0, 0.0, 0.18), (659.0, 0.16, 0.18), (784.0, 0.32, 0.18), (1047.0, 0.48, 0.6)], 0.3),
@@ -882,6 +938,31 @@ impl Synth {
                 let pop = if crackle > 0.0 && self.noise() > 1.0 - 0.004 * crackle * (1.0 - k) { self.noise() } else { 0.0 };
                 let env = (t / 0.003).min(1.0) * (-k * 4.0).exp();
                 ((TAU * phase).sin() * 0.9 + lp2 * 2.5 + pop * 0.6) * env
+            })
+            .collect()
+    }
+
+    /// A soft scuff on dirt: a muffled heel, then a lighter roll of the toe, with a little grit.
+    /// No tone (a thump on every stride got tiresome fast).
+    fn footstep(&mut self) -> Vec<f32> {
+        let n = len(0.13);
+        let (mut lp, mut lp2, mut hp, mut grit) = (0.0, 0.0, 0.0, 0.0);
+        let soft = 1.0 - (-TAU * 700.0 / RATE as f32).exp();
+        let sand = 1.0 - (-TAU * 3500.0 / RATE as f32).exp();
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                let x = self.noise();
+                lp += (x - lp) * soft;
+                lp2 += (lp - lp2) * soft;
+                // Grit: a band of noise round 2-3 kHz.
+                hp += (x - hp) * sand;
+                let band = hp - grit;
+                grit += (hp - grit) * soft * 2.5;
+                let burst = |at: f32, decay: f32| if t < at { 0.0 } else { ((t - at) / 0.004).min(1.0) * (-(t - at) / decay).exp() };
+                let heel = burst(0.0, 0.018);
+                let toe = burst(0.045, 0.025) * 0.6;
+                lp2 * 3.0 * (heel + toe) + band * 0.35 * (heel * 0.5 + toe)
             })
             .collect()
     }

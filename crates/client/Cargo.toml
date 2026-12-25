@@ -15,6 +15,7 @@ bevy = { workspace = true, features = [
   "ui_bevy_render",
   "webgpu",
   "tonemapping_luts",
+  "smaa_luts",
   # Menu: text inputs (with clipboard), clickable UI.
   "bevy_ui_widgets",
   "ui_picking",

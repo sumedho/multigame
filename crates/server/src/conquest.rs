@@ -27,6 +27,11 @@ impl Default for ConquestSettings {
 #[derive(Resource, Default)]
 pub struct RoundRestarted(pub bool);
 
+/// Set to start a new round straight away (the admin page's "Restart round"), whatever the
+/// score. Lowered again when the round restarts.
+#[derive(Resource, Default)]
+pub struct NewRoundNow(pub bool);
+
 /// Ending a round and starting the next.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RoundFlow;
@@ -37,6 +42,7 @@ impl Plugin for ConquestPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ConquestSettings>()
             .init_resource::<RoundRestarted>()
+            .init_resource::<NewRoundNow>()
             .add_systems(Startup, spawn_conquest)
             // Messages must be read every frame (unread ones are dropped at the end of the frame,
             // and not every frame has a fixed tick), so this is in Update, not FixedUpdate.
@@ -67,6 +73,7 @@ fn spawn_conquest(mut commands: Commands, settings: Res<ConquestSettings>) {
     commands.spawn((
         Name::new("Match"),
         MatchState::new(settings.tickets),
+        shared::map::MapName(shared::map::selected().to_string()),
         shared::level::Rubble::default(),
         shared::supply::SupplyState::default(),
         Replicate::to_clients(NetworkTarget::All),
@@ -85,11 +92,14 @@ pub fn pick_team(world: &mut World) -> Team {
 }
 
 /// Where to respawn. `choice` 1..=5 picks a point; it has to be one the team holds that isn't
-/// under attack (see [`spawnable`]). If it isn't, the nearest one that is; with no choice (0), the
-/// base.
+/// under attack (see [`spawnable`]) and has no enemy within [`SPAWN_CLEAR_RADIUS`] of it. If it
+/// isn't, the nearest one that is; with no choice (0), the base.
 pub fn spawn_position(team: Team, choice: u8, spawnable: &[Option<Team>; POINT_COUNT], seed: u64, enemies: &[Vec3]) -> Vec3 {
     let defs = points();
-    let ok = |i: usize| spawnable[i] == Some(team);
+    let clear = |i: usize| {
+        defs[i].home.is_some() || !enemies.iter().any(|e| (*e - defs[i].pos).with_y(0.0).length() < SPAWN_CLEAR_RADIUS)
+    };
+    let ok = |i: usize| spawnable[i] == Some(team) && clear(i);
     let point = match (choice as usize).checked_sub(1).filter(|&i| i < POINT_COUNT) {
         Some(i) if ok(i) => i,
         Some(i) => (0..POINT_COUNT)
@@ -124,10 +134,11 @@ pub fn owners(points: &Query<(&ControlPoint, &PointState)>) -> [Option<Team>; PO
 
 fn capture_points(
     mut points: Query<(&ControlPoint, &mut PointState)>,
-    players: Query<(&Position, &Health, &Team)>,
+    players: Query<(Entity, &Position, &Health, &Team)>,
     matches: Query<&MatchState>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<EventLog>,
+    mut awards: ResMut<crate::score::Awards>,
 ) {
     if matches.iter().next().is_some_and(|m| !m.live()) {
         return;
@@ -136,11 +147,19 @@ fn capture_points(
     for (cp, mut state) in &mut points {
         let def = cp.def();
         let mut present = [0u32; 2];
-        for (pos, health, team) in &players {
+        for (_, pos, health, team) in &players {
             if health.is_alive() && in_zone(&def, pos.0) {
                 present[team.index()] += 1;
             }
         }
+        // Points for everyone of a team who's on the point when it changes hands.
+        let mut reward = |team: Team, reason: ScoreReason| {
+            for (e, pos, health, t) in &players {
+                if *t == team && health.is_alive() && in_zone(&def, pos.0) {
+                    awards.0.push((e, reason));
+                }
+            }
+        };
         let before = *state;
         let mut next = before;
         let change = step_capture(&def, &mut next, present, dt);
@@ -152,10 +171,12 @@ fn capture_points(
             Some(CaptureChange::Captured { by }) => {
                 info!("{} captured {}", by.name(), def.name);
                 log.push(timeline.tick(), GameEvent::PointCaptured { point: def.name, team: by });
+                reward(by, ScoreReason::Capture);
             }
             Some(CaptureChange::Neutralized { lost_by }) => {
                 info!("{} lost {}", lost_by.name(), def.name);
                 log.push(timeline.tick(), GameEvent::PointNeutralized { point: def.name, lost_by });
+                reward(lost_by.other(), ScoreReason::Neutralise);
             }
             None => {}
         }
@@ -212,6 +233,7 @@ fn round_flow(
     mut players: Query<(Entity, &mut Health, &mut Score)>,
     mut timer: ResMut<BleedTimer>,
     mut restarted: ResMut<RoundRestarted>,
+    mut now: ResMut<NewRoundNow>,
     settings: Res<ConquestSettings>,
     timeline: Res<LocalTimeline>,
     mut log: ResMut<EventLog>,
@@ -221,19 +243,24 @@ fn round_flow(
     let Ok((mut m, mut rubble, mut supplies)) = matches.single_mut() else {
         return;
     };
-    let Some(winner) = m.winner else {
-        *announced = false;
-        return;
-    };
-    if !*announced {
-        *announced = true;
-        info!("Round over: {} wins ({} - {})", winner.name(), m.tickets[0], m.tickets[1]);
-        log.push(timeline.tick(), GameEvent::RoundEnded { winner, tickets: m.tickets });
+    if std::mem::take(&mut now.0) {
+        info!("Round restarted by the admin ({} - {})", m.tickets[0], m.tickets[1]);
+    } else {
+        let Some(winner) = m.winner else {
+            *announced = false;
+            return;
+        };
+        if !*announced {
+            *announced = true;
+            info!("Round over: {} wins ({} - {})", winner.name(), m.tickets[0], m.tickets[1]);
+            log.push(timeline.tick(), GameEvent::RoundEnded { winner, tickets: m.tickets });
+        }
+        m.restart_in = m.restart_in.saturating_sub(1);
+        if m.restart_in > 0 {
+            return;
+        }
     }
-    m.restart_in = m.restart_in.saturating_sub(1);
-    if m.restart_in > 0 {
-        return;
-    }
+    *announced = false;
 
     // New round: fresh tickets and points, scores cleared, everyone respawns at home.
     *m = MatchState::new(settings.tickets);

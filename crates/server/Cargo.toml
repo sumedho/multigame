@@ -23,3 +23,12 @@ clap = { version = "4", features = ["derive", "env"] }
 tiny_http = "0.12"
 # Same version lightyear uses; for saving/loading the dev certificate.
 wtransport = { version = "0.7.2", default-features = false }
+# HTTPS for the browser client (`web.rs`): the same rustls and crypto wtransport already uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Only to run wtransport's (async) PEM loader for --tls-cert / --tls-key.
+tokio = { version = "1", default-features = false, features = ["rt"] }
+
+[features]
+# Embed the browser client's release build in the server (`scripts/package.sh` builds it first,
+# into `MULTIGAME_WEB_DIR`, default `target/package/web`), so the server serves the game page.
+bundle-client = []

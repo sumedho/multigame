@@ -5,8 +5,19 @@
 //! stays the same). Once listening it prints one machine-readable line:
 //!
 //! ```text
-//! READY port=5888 dev_api=http://127.0.0.1:5899 digest=ABCD... url=http://localhost:8090/#digest=ABCD...
+//! READY port=5888 dev_api=http://127.0.0.1:5899 admin=http://127.0.0.1:5890 digest=ABCD... map=highlands url=http://localhost:8090/#digest=ABCD...&map=highlands
 //! ```
+//!
+//! `--map <id>` picks the map (`shared::map::MAPS`: highlands, atoll, narrows). Clients learn it
+//! from the server and restart on it if they started on another.
+//!
+//! The admin page (`admin=` above; `game_server::admin`) changes bots, tickets and the map while
+//! it runs, and restarts the round.
+//!
+//! A release build made by `scripts/package.sh` has the browser client in it and serves the game
+//! page on `--web-port` (`game_server::web`): `http://localhost:8090/` on this machine,
+//! `https://<its address>:8090/` for everyone else. `--tls-cert`/`--tls-key` give it a real
+//! certificate for play over the internet; without one it uses its own (self-signed).
 
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::log::LogPlugin;
@@ -44,6 +55,9 @@ struct Args {
     /// Bots shoot back.
     #[arg(long, env = "BOTS_SHOOT")]
     bots_shoot: bool,
+    /// How good bots are: 1 (recruit) to 5 (veteran).
+    #[arg(long, env = "BOT_SKILL", default_value_t = 3)]
+    bot_skill: u8,
     /// Tickets per team per round.
     #[arg(long, env = "TICKETS", default_value_t = shared::conquest::DEFAULT_TICKETS)]
     tickets: u16,
@@ -59,13 +73,56 @@ struct Args {
     /// Exit cleanly after this many seconds (for scripted tests).
     #[arg(long)]
     exit_after: Option<f32>,
-    /// Port the browser client is served on, for the printed URL.
-    #[arg(long, default_value_t = 8090)]
+    /// TCP port for the browser game page: served from here when this build has the client in it
+    /// (`scripts/package.sh`) or with --web-dir, otherwise where `trunk serve` has it (for the
+    /// printed URL). 0 turns serving it off.
+    #[arg(long, env = "WEB_PORT", default_value_t = 8090)]
     web_port: u16,
+    /// Address the game page listens on (when serving it).
+    #[arg(long, env = "WEB_BIND", default_value = "0.0.0.0")]
+    web_bind: core::net::IpAddr,
+    /// Serve the browser client from this directory (a `trunk build --release` output) instead of
+    /// the copy built into the server.
+    #[arg(long, env = "WEB_DIR")]
+    web_dir: Option<PathBuf>,
+    /// A real TLS certificate (PEM chain, e.g. Let's Encrypt's fullchain.pem) for the game and its
+    /// page, for play over the internet. Without one the server makes its own (fine on a LAN:
+    /// players accept the browser's warning once). Needs --tls-key.
+    #[arg(long, env = "TLS_CERT", requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+    /// The certificate's private key (PEM, e.g. privkey.pem).
+    #[arg(long, env = "TLS_KEY", requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+    /// The name or address players reach this server by (e.g. game.example.com: the name on
+    /// the --tls-cert certificate), for the printed links. Default: this machine's LAN address
+    /// (none with --tls-cert).
+    #[arg(long, env = "PUBLIC_HOST")]
+    public_host: Option<String>,
+    /// Which map to play (highlands, atoll or narrows).
+    #[arg(long, env = "MAP", default_value = "highlands")]
+    map: String,
+    /// Port for the admin web page (bots, tickets, map, restarting the round). 0 disables it.
+    #[arg(long, env = "ADMIN_PORT", default_value_t = 5890)]
+    admin_port: u16,
+    /// Address the admin page listens on. Anything but 127.0.0.1 needs --admin-token.
+    #[arg(long, env = "ADMIN_BIND", default_value = "127.0.0.1")]
+    admin_bind: core::net::IpAddr,
+    /// Password for the admin page (sent as the X-Admin-Token header).
+    #[arg(long, env = "ADMIN_TOKEN")]
+    admin_token: Option<String>,
+    /// Don't open the admin page in the browser at startup (it only opens when run from a
+    /// terminal anyway).
+    #[arg(long, env = "NO_OPEN")]
+    no_open: bool,
 }
 
 fn main() {
     let args = Args::parse();
+    // First, before anything builds the terrain or the level.
+    if let Err(e) = shared::map::select(&args.map) {
+        eprintln!("--map: {e}");
+        std::process::exit(2);
+    }
     // Plain logs when output isn't a terminal (piped to a file or another program).
     if !std::io::stderr().is_terminal() {
         // SAFETY: single-threaded at this point, before Bevy starts any threads.
@@ -97,6 +154,7 @@ fn main() {
             shoot: args.bots_shoot,
             strafe_only: args.bots_move == "strafe",
             seed: 0,
+            skill: args.bot_skill,
         },
         conquest: ConquestSettings { tickets: args.tickets },
     });
@@ -105,6 +163,11 @@ fn main() {
     if args.dev_api_port != 0 {
         app.add_plugins(game_server::devapi::DevApiPlugin { port: args.dev_api_port });
     }
+    app.add_plugins(game_server::admin::AdminPlugin {
+        bind: args.admin_bind,
+        port: args.admin_port,
+        token: args.admin_token.clone(),
+    });
     if let Some(secs) = args.exit_after {
         app.add_systems(Update, move |time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>| {
             if time.elapsed_secs() >= secs {
@@ -112,6 +175,36 @@ fn main() {
             }
         });
     }
+
+    // The certificate: a real one, or our own (reused across restarts).
+    let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string(), "::1".to_string()];
+    sans.extend(args.sans.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+    let lan = game_server::web::lan_ip();
+    let (identity, digest) = match (&args.tls_cert, &args.tls_key) {
+        (Some(cert), Some(key)) => match game_server::cert::load_identity(cert, key) {
+            Ok(identity) => (identity, None),
+            Err(e) => {
+                eprintln!("--tls-cert/--tls-key: {e}");
+                std::process::exit(2);
+            }
+        },
+        _ => {
+            // (Named for this machine's LAN address too: some browsers want the name to match.)
+            for name in lan.map(|ip| ip.to_string()).into_iter().chain(args.public_host.clone()) {
+                if !sans.contains(&name) {
+                    sans.push(name);
+                }
+            }
+            let (identity, digest) = game_server::cert::dev_identity(&args.cert_dir, &sans);
+            info!("Certificate names {sans:?}, digest {digest}");
+            (identity, Some(digest))
+        }
+    };
+    let web = start_web(&args, &identity, digest.clone());
+    // (With a real certificate players must use its name, which we leave to --public-host.)
+    let public_host = args.public_host.clone().or_else(|| if args.tls_cert.is_some() { None } else { lan.map(|ip| ip.to_string()) });
+    app.insert_resource(Certificate { identity: Some(identity), digest });
+    app.insert_resource(Web { serving: web, public_host });
 
     app.insert_resource(args);
     app.add_systems(Startup, start_server);
@@ -121,14 +214,61 @@ fn main() {
     app.run();
 }
 
+/// The game's certificate (taken by the server entity at startup), and its digest if it's our
+/// own (browsers need that to accept a self-signed one).
 #[derive(Resource)]
-struct Digest(String);
+struct Certificate {
+    identity: Option<wtransport::Identity>,
+    digest: Option<String>,
+}
 
-fn start_server(args: Res<Args>, mut commands: Commands) {
-    let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string(), "::1".to_string()];
-    sans.extend(args.sans.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
-    let (identity, digest) = game_server::cert::dev_identity(&args.cert_dir, &sans);
+/// The browser game page: where it's served (if it is), and the name players reach us by.
+#[derive(Resource)]
+struct Web {
+    serving: Option<SocketAddr>,
+    public_host: Option<String>,
+}
 
+/// Serve the browser client, if there's one to serve (built in, or --web-dir).
+fn start_web(args: &Args, identity: &wtransport::Identity, digest: Option<String>) -> Option<SocketAddr> {
+    use game_server::web;
+    if args.web_port == 0 {
+        return None;
+    }
+    let files = match &args.web_dir {
+        Some(dir) if dir.join("index.html").exists() => web::Files::Dir(dir.clone()),
+        Some(dir) => {
+            eprintln!("--web-dir: no index.html in {}", dir.display());
+            std::process::exit(2);
+        }
+        None if web::has_embedded_client() => web::Files::Embedded,
+        None => return None,
+    };
+    let files_arg = args.tls_cert.as_deref().zip(args.tls_key.as_deref());
+    let tls = match game_server::cert::tls_parts(files_arg, identity).and_then(|(chain, key)| web::tls_config(chain, key)) {
+        Ok(tls) => tls,
+        Err(e) => {
+            eprintln!("Can't serve the game page over HTTPS: {e}");
+            std::process::exit(2);
+        }
+    };
+    let config = web::WebConfig {
+        bind: SocketAddr::new(args.web_bind, args.web_port),
+        files,
+        tls,
+        join: web::Join { game_port: args.port, digest, map: shared::map::selected().to_string() },
+    };
+    match web::serve(config) {
+        Ok(addr) => Some(addr),
+        Err(e) => {
+            eprintln!("Can't serve the game page on {}:{}: {e} (something else on that port? --web-port)", args.web_bind, args.web_port);
+            std::process::exit(2);
+        }
+    }
+}
+
+fn start_server(args: Res<Args>, mut certificate: ResMut<Certificate>, mut commands: Commands) {
+    let identity = certificate.identity.take().expect("the certificate is only taken once");
     let addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), args.port);
     let server = commands
         .spawn((
@@ -136,6 +276,9 @@ fn start_server(args: Res<Args>, mut commands: Commands) {
             NetcodeServer::new(NetcodeConfig {
                 protocol_id: shared::PROTOCOL_ID,
                 private_key: shared::DEV_PRIVATE_KEY,
+                // Don't insist the client's token names our bind address (0.0.0.0): players reach
+                // us by a LAN address or a domain name, which it never matches.
+                server_addr_check: false,
                 ..default()
             }),
             LocalAddr(addr),
@@ -143,23 +286,80 @@ fn start_server(args: Res<Args>, mut commands: Commands) {
             Server,
         ))
         .id();
-    info!("Certificate names {sans:?}, digest {digest}");
-    // Before Start, so the READY observer can read it.
-    commands.insert_resource(Digest(digest));
     commands.trigger(Start { entity: server });
 }
 
 /// Print the READY line once the server is actually listening.
-fn on_started(_trigger: On<Add<Started>>, args: Res<Args>, digest: Res<Digest>) {
+fn on_started(
+    _trigger: On<Add<Started>>,
+    args: Res<Args>,
+    certificate: Res<Certificate>,
+    web: Res<Web>,
+    listening: Option<Res<game_server::admin::Listening>>,
+    mut commands: Commands,
+) {
     let dev_api = if cfg!(debug_assertions) && args.dev_api_port != 0 {
         format!("http://127.0.0.1:{}", args.dev_api_port)
     } else {
         "off".to_string()
     };
-    let url = format!("http://localhost:{}/#digest={}", args.web_port, digest.0);
-    info!("Browser client: {url}");
-    info!("Native client:  cargo run -p client -- 127.0.0.1:{}", args.port);
-    println!("READY port={} dev_api={dev_api} digest={} url={url}", args.port, digest.0);
+    let map = shared::map::selected();
+    let digest = certificate.digest.clone().unwrap_or_default();
+    let native = format!("cargo run -p client -- 127.0.0.1:{} --map {map}", args.port);
+    let admin = game_server::admin::url(args.admin_bind, args.admin_port);
+    let admin_up = args.admin_port != 0 && listening.is_some();
+    info!("Map: {}", shared::map::map().name);
+    if admin_up {
+        info!("Admin page (bots, map, tickets, restart): {admin}");
+    }
+    // The page fills in the digest and map itself when we serve it.
+    let (url, public_url) = match web.serving {
+        Some(at) => {
+            let local = format!("http://localhost:{}/", at.port());
+            let public = web.public_host.as_ref().map(|h| format!("https://{}:{}/", bracket(h), at.port()));
+            info!("Play in the browser on this machine: {local}");
+            match (&public, certificate.digest.is_some()) {
+                (Some(p), true) => info!("Players on your network: {p}  (self-signed certificate: the browser warns once; click through)"),
+                (Some(p), false) => info!("Players: {p}"),
+                (None, _) => info!("Players: https://<the certificate's name>:{}/  (--public-host to print it)", at.port()),
+            }
+            info!(
+                "Open TCP {} (the page) and UDP {} (the game) to players.",
+                at.port(),
+                args.port
+            );
+            (local, public)
+        }
+        None => {
+            let url = format!("http://localhost:{}/#digest={digest}&map={map}", args.web_port);
+            info!("Browser client: {url}  (needs `cd crates/client && trunk serve`)");
+            (url, None)
+        }
+    };
+    info!("Native client:  {native}");
+    // Straight to the admin page when someone starts the server by hand (not when it restarts
+    // itself on a new map: the page is already open, and follows).
+    if admin_up
+        && !args.no_open
+        && std::io::stdout().is_terminal()
+        && std::env::var_os(game_server::admin::RESTARTED_ENV).is_none()
+    {
+        game_server::admin::open_in_browser(&admin);
+    }
+    commands.insert_resource(game_server::admin::ServerInfo {
+        game_port: args.port,
+        browser_url: url.clone(),
+        public_url,
+        hosted: web.serving.is_some(),
+        native_command: native,
+        dev_api: dev_api.clone(),
+    });
+    println!("READY port={} dev_api={dev_api} admin={admin} digest={digest} map={map} url={url}", args.port);
+}
+
+/// An IPv6 address in brackets, for a URL.
+fn bracket(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() }
 }
 
 /// A client started connecting: allow replicating entities to it.
@@ -176,6 +376,12 @@ fn on_client_connected(trigger: On<Add<Connected>>, links: Query<&RemoteId, With
     };
     let (link, peer) = (trigger.entity, remote.0);
     commands.queue(move |world: &mut World| {
+        // About to restart on another map: no player here; the client tries again until the
+        // new server answers.
+        if world.contains_resource::<game_server::admin::PendingMapChange>() {
+            info!("Client {peer:?} connected while changing map: no player until the restart");
+            return;
+        }
         let team = game_server::conquest::pick_team(world);
         let base = &shared::conquest::points()[shared::conquest::home_point(team)];
         let spawn = shared::conquest::spawn_spot(base, peer.to_bits());

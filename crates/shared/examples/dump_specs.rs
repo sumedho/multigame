@@ -21,7 +21,14 @@ fn main() {
                     "pads": s.pads.iter().map(|p| v(*p)).collect::<Vec<_>>(),
                     "driver": seat(Seat::Driver),
                     "gunner": seat(Seat::Gunner),
+                    "weapons": seat(Seat::Weapons),
                     "gun": gun,
+                    "mount": s.mount.map(|g| serde_json::json!({"pivot": v(g.pivot), "barrel": g.barrel})),
+                    "pylons": if kind == Vehicle::Gunship {
+                        shared::vehicle::MISSILE_PYLONS.iter().map(|p| v(*p)).collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    },
                 }),
             )
         })

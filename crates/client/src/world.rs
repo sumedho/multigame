@@ -49,31 +49,144 @@ impl Plugin for WorldPlugin {
         app.insert_resource(ClearColor(HORIZON))
             .insert_resource(DirectionalLightShadowMap { size: 2048 })
             .add_systems(Startup, spawn_world)
-            .add_systems(Update, (show_rubble, fly_debris));
+            .add_observer(grade_camera)
+            .add_systems(Update, (show_rubble, fly_debris, apply_graphics));
     }
 }
+
+/// Follow the graphics setting (at startup, and when it's changed in the menu): the sun's
+/// shadows, and bloom and anti-aliasing on the game camera.
+fn apply_graphics(
+    settings: Res<crate::settings::Settings>,
+    mut applied: Local<Option<crate::settings::Graphics>>,
+    mut suns: Query<(&mut DirectionalLight, &mut bevy::light::CascadeShadowConfig)>,
+    cameras: Query<Entity, With<crate::player::FpsCamera>>,
+    mut commands: Commands,
+) {
+    let graphics = settings.graphics();
+    if *applied == Some(graphics) || suns.is_empty() || cameras.is_empty() {
+        return;
+    }
+    *applied = Some(graphics);
+    for (mut sun, mut cascades) in &mut suns {
+        sun.shadow_maps_enabled = graphics.shadow_cascades() > 0;
+        *cascades = CascadeShadowConfigBuilder {
+            maximum_distance: SHADOW_DISTANCE,
+            num_cascades: graphics.shadow_cascades().max(1),
+            ..default()
+        }
+        .build();
+    }
+    for camera in &cameras {
+        let mut camera = commands.entity(camera);
+        // Never MSAA: the decals need it off. SMAA instead.
+        camera.insert(Msaa::Off);
+        if graphics.bloom() {
+            camera.insert(bevy::post_process::bloom::Bloom::NATURAL);
+        } else {
+            camera.remove::<bevy::post_process::bloom::Bloom>();
+        }
+        if graphics.smaa() {
+            camera.insert(bevy::anti_alias::smaa::Smaa::default());
+        } else {
+            camera.remove::<bevy::anti_alias::smaa::Smaa>();
+        }
+    }
+}
+
+/// The look of the game camera: ambient light from the sky above and the ground below (an
+/// environment map, so faces turned away from the sun still show their colour, bluish from the
+/// sky on top and dimmer, warmer underneath), the tonemapper, a colour grade and a light vignette.
+fn grade_camera(add: On<Add<crate::player::FpsCamera>>, mut images: ResMut<Assets<Image>>, mut commands: Commands) {
+    use bevy::core_pipeline::tonemapping::Tonemapping;
+    use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+    let sky = images.add(sky_light());
+    commands.entity(add.entity).insert((
+        bevy::light::EnvironmentMapLight { diffuse_map: sky.clone(), specular_map: sky, intensity: 1700.0, ..default() },
+        Tonemapping::TonyMcMapface,
+        ColorGrading {
+            global: ColorGradingGlobal { post_saturation: 1.15, ..default() },
+            shadows: ColorGradingSection { contrast: 1.1, ..default() },
+            midtones: ColorGradingSection { contrast: 1.2, ..default() },
+            highlights: ColorGradingSection { saturation: 0.9, ..default() },
+        },
+        bevy::post_process::effect_stack::Vignette { intensity: 0.22, radius: 1.0, smoothness: 3.0, ..default() },
+        Msaa::Off,
+    ));
+}
+
+/// The sky's light as a small cube map: sky blue overhead, pale at the horizon, the ground's
+/// dull green-brown below. Smooth enough to serve as both the diffuse (irradiance) and the
+/// specular map.
+fn sky_light() -> Image {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
+    const N: usize = 16;
+    let zenith = Vec3::new(0.60, 0.68, 0.84);
+    let horizon = Vec3::new(0.80, 0.81, 0.82);
+    let ground = Vec3::new(0.42, 0.41, 0.34);
+    let mut data = Vec::with_capacity(N * N * 6 * 4);
+    for face in 0..6 {
+        for row in 0..N {
+            for col in 0..N {
+                let u = (col as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+                let v = (row as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+                // Cube faces in the usual order (+X, -X, +Y, -Y, +Z, -Z); only "up" matters.
+                let dir = match face {
+                    0 => Vec3::new(1.0, -v, -u),
+                    1 => Vec3::new(-1.0, -v, u),
+                    2 => Vec3::new(u, 1.0, v),
+                    3 => Vec3::new(u, -1.0, -v),
+                    4 => Vec3::new(u, -v, 1.0),
+                    _ => Vec3::new(-u, -v, -1.0),
+                };
+                let y = dir.normalize().y;
+                let c = if y >= 0.0 { horizon.lerp(zenith, y.sqrt()) } else { horizon.lerp(ground, (-y).sqrt()) };
+                let c = Color::srgb(c.x, c.y, c.z).to_srgba().to_u8_array();
+                data.extend_from_slice(&c);
+            }
+        }
+    }
+    let mut image = Image::new(
+        Extent3d { width: N as u32, height: N as u32, depth_or_array_layers: 6 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
+    image
+}
+
+/// How far from the camera the sun's shadows reach.
+const SHADOW_DISTANCE: f32 = 160.0;
 
 fn spawn_world(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut block_materials: ResMut<Assets<BlockMaterial>>,
+    mut ground_materials: ResMut<Assets<crate::ground::GroundMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(0.75, 0.82, 1.0),
-        // Fairly strong, so faces turned away from the sun still show their colour (team colours
-        // must read from any side).
-        brightness: 1100.0,
-        ..default()
-    });
+    // Most of the ambient light comes from the sky / ground environment map on the camera
+    // (`grade_camera`); this is a little even fill on top, so nothing goes black.
+    commands.insert_resource(GlobalAmbientLight { color: Color::srgb(0.75, 0.82, 1.0), brightness: 150.0, ..default() });
     commands.spawn((
-        DirectionalLight { illuminance: 9_000.0, shadow_maps_enabled: true, ..default() },
+        // A warm afternoon sun (against the cool sky fill, so lit and shaded sides differ in
+        // colour as well as brightness).
+        DirectionalLight {
+            color: Color::srgb(1.0, 0.93, 0.82),
+            illuminance: 11_000.0,
+            shadow_maps_enabled: true,
+            ..default()
+        },
         Transform::from_translation(SUN).looking_at(Vec3::ZERO, Vec3::Y),
-        CascadeShadowConfigBuilder { maximum_distance: 160.0, ..default() }.build(),
+        CascadeShadowConfigBuilder { maximum_distance: SHADOW_DISTANCE, ..default() }.build(),
     ));
 
     // The terrain: a faceted low-poly mesh from the same height grid the simulation uses.
-    let ground = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, ..default() });
+    let ground = ground_materials.add(crate::ground::ground_material(&mut images));
     commands.spawn((Name::new("Terrain"), Mesh3d(meshes.add(terrain_mesh())), MeshMaterial3d(ground)));
 
     // (Rivers, lakes and the sea: see `water.rs`.)
@@ -116,73 +229,57 @@ fn spawn_world(
             ));
         }
     }
-    // Caps on wall tops, rebar, masts, rubble (see `dressing.rs`).
-    {
-        use crate::dressing::DressingKind as K;
-        let plain = |c: Color| StandardMaterial { base_color: c, perceptual_roughness: 0.9, ..default() };
-        let earth_cap = materials.add(plain(Color::srgb(0.46, 0.42, 0.36)));
-        let concrete_cap = materials.add(plain(Color::srgb(0.58, 0.58, 0.56)));
-        let rebar = materials.add(plain(Color::srgb(0.42, 0.24, 0.14)));
-        let mast = materials.add(StandardMaterial { base_color: Color::srgb(0.25, 0.27, 0.3), metallic: 0.6, perceptual_roughness: 0.5, ..default() });
-        let lamp = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.2, 0.15), emissive: LinearRgba::rgb(6.0, 0.6, 0.4), ..default() });
-        let frame = materials.add(StandardMaterial { base_color: Color::srgb(0.30, 0.32, 0.35), metallic: 0.4, perceptual_roughness: 0.6, ..default() });
-        let rubble = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
-        let chunk = meshes.add(crate::dressing::rock_mesh(Vec3::splat(0.5), 7));
-        for d in crate::dressing::dressing(shared::movement::level_blocks()) {
-            let (mesh, material) = match d.kind {
-                K::EarthCap => (cube.clone(), earth_cap.clone()),
-                K::ConcreteCap => (cube.clone(), concrete_cap.clone()),
-                K::Rebar => (cube.clone(), rebar.clone()),
-                K::Mast => (cube.clone(), mast.clone()),
-                K::Lamp => (cube.clone(), lamp.clone()),
-                K::Rubble => (chunk.clone(), rubble.clone()),
-                K::Frame => (cube.clone(), frame.clone()),
-            };
-            let mut e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), d.transform));
-            if let Some(i) = d.block {
-                e.insert(BlockView(i));
-            }
-            if matches!(d.kind, K::Rebar | K::Mast | K::Lamp | K::Frame) {
-                e.insert(bevy::light::NotShadowCaster);
-            }
-        }
-    }
-
-    // Boulders are their own meshes (coloured per facet), not boxes.
+    // The blocks and their dressing (caps on wall tops, rebar, masts, rubble: `dressing.rs`),
+    // merged into a mesh per look per square of the map (`chunks.rs`).
+    let plain = |c: Color| StandardMaterial { base_color: c, perceptual_roughness: 0.9, ..default() };
+    let earth_cap = materials.add(plain(Color::srgb(0.46, 0.42, 0.36)));
+    let concrete_cap = materials.add(plain(Color::srgb(0.58, 0.58, 0.56)));
+    let rebar = materials.add(plain(Color::srgb(0.42, 0.24, 0.14)));
+    let mast = materials.add(StandardMaterial { base_color: Color::srgb(0.25, 0.27, 0.3), metallic: 0.6, perceptual_roughness: 0.5, ..default() });
+    let lamp = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.2, 0.15), emissive: LinearRgba::rgb(6.0, 0.6, 0.4), ..default() });
+    let frame = materials.add(StandardMaterial { base_color: Color::srgb(0.30, 0.32, 0.35), metallic: 0.4, perceptual_roughness: 0.6, ..default() });
+    // Boulders and rubble are coloured per facet in the mesh.
     let rock = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
-    for (i, block) in shared::movement::level_blocks().iter().enumerate() {
-        if block.palette == level::PALETTE_ROCK {
-            commands.spawn((
-                BlockView(i),
-                Mesh3d(meshes.add(crate::dressing::rock_mesh(block.half_size, i as u32))),
-                MeshMaterial3d(rock.clone()),
-                Transform::from_translation(block.center),
-            ));
+    let mut level = LevelChunks::default();
+    for chunk in crate::chunks::chunks(crate::chunks::parts(shared::movement::level_blocks())) {
+        use crate::chunks::Look;
+        let Some(mesh) = chunk.mesh(&level::NO_RUBBLE) else {
             continue;
+        };
+        let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), Transform::IDENTITY));
+        match chunk.look {
+            Look::Palette(p) => e.insert(MeshMaterial3d(palette[p as usize % palette.len()].clone())),
+            Look::Trim => e.insert(MeshMaterial3d(trim.clone())),
+            Look::Rock => e.insert(MeshMaterial3d(rock.clone())),
+            Look::EarthCap => e.insert(MeshMaterial3d(earth_cap.clone())),
+            Look::ConcreteCap => e.insert(MeshMaterial3d(concrete_cap.clone())),
+            Look::Rebar => e.insert(MeshMaterial3d(rebar.clone())),
+            Look::Mast => e.insert(MeshMaterial3d(mast.clone())),
+            Look::Lamp => e.insert(MeshMaterial3d(lamp.clone())),
+            Look::Frame => e.insert(MeshMaterial3d(frame.clone())),
+        };
+        if !chunk.look.casts_shadows() {
+            e.insert(bevy::light::NotShadowCaster);
         }
-        commands.spawn((
-            BlockView(i),
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(palette[block.palette as usize % palette.len()].clone()),
-            Transform::from_translation(block.center).with_scale(block.half_size * 2.0),
-        ));
-        let structure = matches!(block.palette, 0 | 2);
-        if structure && block.half_size.y > 0.8 && block.half_size.x.max(block.half_size.z) > 1.5 {
-            let top = block.center + Vec3::Y * (block.half_size.y - 0.3);
-            commands.spawn((
-                BlockView(i),
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(trim.clone()),
-                Transform::from_translation(top)
-                    .with_scale(Vec3::new(block.half_size.x * 2.0 + 0.06, 0.14, block.half_size.z * 2.0 + 0.06)),
-            ));
+        let entity = e.id();
+        for b in chunk.blocks() {
+            let of = level.of_block.entry(b).or_default();
+            if of.last() != Some(&level.chunks.len()) {
+                of.push(level.chunks.len());
+            }
         }
+        level.chunks.push((entity, chunk));
     }
+    commands.insert_resource(level);
 }
 
-/// Draws level block `.0` (hidden once it's destroyed).
-#[derive(Component)]
-struct BlockView(usize);
+/// The merged meshes drawing the level's blocks (`chunks.rs`), and which of them each block is
+/// in: those are rebuilt when it's destroyed or comes back.
+#[derive(Resource, Default)]
+struct LevelChunks {
+    chunks: Vec<(Entity, crate::chunks::Chunk)>,
+    of_block: bevy::platform::collections::HashMap<usize, Vec<usize>>,
+}
 
 /// A low heap of rubble where block `.0` stood (cosmetic: you walk through it).
 #[derive(Component)]
@@ -207,7 +304,8 @@ struct RubbleAssets {
 /// new round.
 fn show_rubble(
     rubble: Query<&level::Rubble, Changed<level::Rubble>>,
-    mut views: Query<(&BlockView, &mut Visibility)>,
+    level: Res<LevelChunks>,
+    mut meshes: ResMut<Assets<Mesh>>,
     piles: Query<(Entity, &RubblePile)>,
     mut seen: Local<level::Rubble>,
     assets: Res<RubbleAssets>,
@@ -218,8 +316,20 @@ fn show_rubble(
         return;
     };
     let blocks = shared::movement::level_blocks();
-    for (view, mut visibility) in &mut views {
-        visibility.set_if_neq(if rubble.is_destroyed(view.0) { Visibility::Hidden } else { Visibility::Inherited });
+    // Build again the chunks that have lost a block, or (a new round) got one back.
+    let mut stale: Vec<usize> = (0..blocks.len())
+        .filter(|i| rubble.is_destroyed(*i) != seen.is_destroyed(*i))
+        .filter_map(|i| level.of_block.get(&i))
+        .flatten()
+        .copied()
+        .collect();
+    stale.sort_unstable();
+    stale.dedup();
+    for (entity, chunk) in stale.into_iter().map(|i| &level.chunks[i]) {
+        match chunk.mesh(rubble) {
+            Some(mesh) => commands.entity(*entity).insert((Mesh3d(meshes.add(mesh)), Visibility::Inherited)),
+            None => commands.entity(*entity).insert(Visibility::Hidden),
+        };
     }
     for (e, pile) in &piles {
         if !rubble.is_destroyed(pile.0) {

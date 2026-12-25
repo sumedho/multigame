@@ -71,10 +71,17 @@ pub fn collides_with_level(feet: Vec3, rubble: &Rubble) -> bool {
 pub const FLOAT_DEPTH: f32 = 1.25;
 const SWIM_SPEED: f32 = 2.6;
 
-/// Jetpack thrust on top of cancelling gravity (m/s²), and the fastest it'll climb.
-const JET_ACCEL: f32 = 9.0;
-const JET_MAX_CLIMB: f32 = 7.0;
-const JET_AIR_ACCEL: f32 = 35.0;
+/// Jetpack, gravity cancelled while it burns. With no keys held it lifts you straight up: thrust
+/// (m/s²; more while you're still falling, so it catches a drop quickly) and the fastest it'll
+/// climb. With keys held it drives you along your view instead (look up to climb, level to fly
+/// flat, down to dive): this fast, turning your motion round this sharply, plus a little lift so
+/// flying level still gets you off the ground and holds your height.
+const JET_ACCEL: f32 = 26.0;
+const JET_BRAKE: f32 = 45.0;
+const JET_MAX_CLIMB: f32 = 10.0;
+const JET_SPEED: f32 = 13.0;
+const JET_AIR_ACCEL: f32 = 60.0;
+const JET_LIFT: f32 = 2.0;
 
 /// Advance one player by one tick. Dead players still fall and can look around, but can't move.
 /// `obstacles` are the vehicles in the world: you bump into them, and can ride on their roofs.
@@ -132,12 +139,16 @@ pub fn step_player(
     let wish = (forward * input.forward as f32 + right * input.strafe as f32).normalize_or_zero();
     let speed = if swimming {
         SWIM_SPEED
+    } else if jetting {
+        JET_SPEED
     } else if input.sprint && input.forward > 0 {
         SPRINT_SPEED
     } else {
         WALK_SPEED
     };
     let target = wish * speed;
+    // Jetting with keys held: thrust along the view, in three dimensions (below).
+    let aimed = jetting && wish != Vec3::ZERO;
 
     // Steer horizontal velocity towards the target velocity, limited by acceleration.
     let accel = if swimming {
@@ -155,12 +166,18 @@ pub fn step_player(
     // In the air with no keys held you keep your momentum (so a blast can throw you); otherwise
     // steer towards where you want to go.
     let coasting = !grounded && !swimming && !jetting && wish == Vec3::ZERO;
-    let horiz = if coasting { horiz } else { horiz + delta.clamp_length_max(max_change) };
+    let horiz = if coasting || aimed { horiz } else { horiz + delta.clamp_length_max(max_change) };
     vel.x = horiz.x;
     vel.z = horiz.z;
 
-    if jetting {
-        vel.y = (vel.y + JET_ACCEL * DT).min(JET_MAX_CLIMB);
+    if aimed {
+        let view = Quat::from_euler(EulerRot::YXZ, look.yaw, look.pitch, 0.0) * Vec3::NEG_Z;
+        let wish = (view * input.forward as f32 + right * input.strafe as f32).normalize_or_zero();
+        let target = wish * JET_SPEED + Vec3::Y * JET_LIFT;
+        vel.0 += (target - vel.0).clamp_length_max(JET_AIR_ACCEL * DT);
+    } else if jetting {
+        let thrust = if vel.y < 0.0 { JET_BRAKE } else { JET_ACCEL };
+        vel.y = (vel.y + thrust * DT).min(JET_MAX_CLIMB);
     } else if swimming {
         // Float with your head up; a jump from there is a hop, enough to climb out over a bank.
         let float = terrain::water_level(pos.x, pos.z).unwrap_or(pos.y) - FLOAT_DEPTH;

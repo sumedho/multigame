@@ -215,7 +215,7 @@ pub fn spawn(commands: &mut Commands) {
                                 h.spawn((Text::new(team.name().to_uppercase()), bold(22.0), TextColor(team.color())));
                                 h.spawn((ScoreHeader(team), Text::new(""), font(16.0), TextColor(MUTED)));
                             });
-                            col.spawn(score_row(("NAME", "CLASS", "K", "D"), MUTED, true));
+                            col.spawn(score_row(("NAME", "CLASS", "SCORE", "K", "D"), MUTED, true));
                             col.spawn((ScoreColumn(team), Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() }));
                         });
                 }
@@ -223,8 +223,8 @@ pub fn spawn(commands: &mut Commands) {
         });
 }
 
-/// A scoreboard row: name, class, kills, deaths.
-fn score_row(cells: (&str, &str, &str, &str), color: Color, header: bool) -> impl Bundle {
+/// A scoreboard row: name, class, score, kills, deaths.
+fn score_row(cells: (&str, &str, &str, &str, &str), color: Color, header: bool) -> impl Bundle {
     let f = |size| if header { bold(12.0) } else { font(size) };
     let cell = |text: &str, width: f32, end: bool| {
         (
@@ -235,7 +235,13 @@ fn score_row(cells: (&str, &str, &str, &str), color: Color, header: bool) -> imp
     (
         Node { padding: UiRect::axes(px(6), px(1)), border_radius: BorderRadius::all(px(2)), ..default() },
         BackgroundColor(Color::NONE),
-        children![cell(cells.0, 170.0, false), cell(cells.1, 90.0, false), cell(cells.2, 34.0, true), cell(cells.3, 34.0, true)],
+        children![
+            cell(cells.0, 170.0, false),
+            cell(cells.1, 90.0, false),
+            cell(cells.2, 56.0, true),
+            cell(cells.3, 34.0, true),
+            cell(cells.4, 34.0, true)
+        ],
     )
 }
 
@@ -401,8 +407,8 @@ fn update_scoreboard(
     }
     for (column, ScoreColumn(team)) in &columns {
         let mut rows: Vec<_> = players.iter().filter(|(t, ..)| *t == team).collect();
-        // Most kills first, then fewest deaths.
-        rows.sort_by_key(|(_, score, ..)| (core::cmp::Reverse(score.kills), score.deaths));
+        // Highest score first, then most kills, then fewest deaths.
+        rows.sort_by_key(|(_, score, ..)| (core::cmp::Reverse(score.points), core::cmp::Reverse(score.kills), score.deaths));
         commands.entity(column).despawn_related::<Children>();
         commands.entity(column).with_children(|list| {
             for (_, score, health, name, class, me) in rows {
@@ -413,8 +419,9 @@ fn update_scoreboard(
                 } else {
                     MUTED
                 };
-                let (k, d) = (score.kills.to_string(), score.deaths.to_string());
-                let mut row = list.spawn(score_row((name.map_or("?", |n| n.0.as_str()), class.map_or("", |c| c.name()), &k, &d), color, false));
+                let (s, k, d) = (score.points.to_string(), score.kills.to_string(), score.deaths.to_string());
+                let cells = (name.map_or("?", |n| n.0.as_str()), class.map_or("", |c| c.name()), s.as_str(), k.as_str(), d.as_str());
+                let mut row = list.spawn(score_row(cells, color, false));
                 if me {
                     row.insert(BackgroundColor(ACCENT.with_alpha(0.12)));
                 }

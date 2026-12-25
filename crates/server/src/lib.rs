@@ -6,6 +6,7 @@
 // Bevy systems routinely have "complex" query types and many parameters.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
+pub mod admin;
 pub mod bots;
 pub mod cert;
 pub mod combat;
@@ -16,9 +17,11 @@ pub mod events;
 pub mod gadgets;
 pub mod names;
 pub mod pings;
+pub mod score;
 pub mod sim;
 pub mod supplies;
 pub mod vehicles;
+pub mod web;
 
 use bevy::prelude::*;
 use lightyear::prelude::*;
@@ -45,6 +48,7 @@ impl Plugin for GamePlugin {
             names::NamesPlugin,
             supplies::SuppliesPlugin,
             pings::PingsPlugin,
+            score::ScorePlugin,
         ));
     }
 }
@@ -62,6 +66,7 @@ pub fn player_bundle(peer: PeerId, spawn: Vec3, team: shared::conquest::Team) ->
         Look { yaw: shared::level::yaw_towards_center(spawn), pitch: 0.0 },
         combat::new_player_bundle(),
         vehicles::InteractLatch::default(),
+        vehicles::SeatSwitch::default(),
         gadgets::GadgetLatch::default(),
     )
 }

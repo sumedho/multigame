@@ -104,6 +104,10 @@ pub enum ShotKind {
     Grenade,
     /// The tank's coaxial machine gun.
     Coax,
+    /// The gunship's wing missiles, fired and steered by the gunner in the front seat.
+    WingMissile,
+    /// The buggy's deck gun.
+    Mounted,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -168,20 +172,31 @@ impl ShotKind {
             arm_distance: 0.0,
         };
         let mut spec = match self {
-            ShotKind::Rifle => bullet(PROJECTILE_SPEED, BODY_DAMAGE, HEAD_DAMAGE, BODY_DAMAGE),
-            ShotKind::Carbine => bullet(140.0, 10, 24, 10),
+            // Fast enough that you lead a runner by a body's width at 50 m, not three (they were
+            // half this speed, and people, unlike bots, couldn't hit anything that moved). The
+            // reach is what it was: about 300 m for the rifle, 210 m for the carbine.
+            ShotKind::Rifle => ShotSpec { lifetime_ticks: 64, ..bullet(PROJECTILE_SPEED, BODY_DAMAGE, HEAD_DAMAGE, BODY_DAMAGE) },
+            // Full damage to 25 m, fading to 60% by 55 m: up close it out-shoots the rifle (10 hits
+            // in 0.84 s against 9 in 0.88 s), so the rifle has to be the better gun further out.
+            // (Without this the carbine classes had the best kill/death ratios on every map.)
+            ShotKind::Carbine => ShotSpec { lifetime_ticks: 52, falloff: (25.0, 55.0, 0.6), ..bullet(260.0, 10, 24, 10) },
             // Three body shots, or one to the head.
-            ShotKind::Marksman => ShotSpec { gravity: 2.0, lifetime_ticks: 128, ..bullet(320.0, 45, 120, 30) },
+            ShotKind::Marksman => ShotSpec { gravity: 2.0, lifetime_ticks: 80, ..bullet(520.0, 45, 120, 30) },
             ShotKind::Shell => ShotSpec {
-                speed: 90.0,
-                gravity: 9.0,
+                // Faster than it was (90 m/s), with the drop scaled to match (speed squared over
+                // gravity is the same), so it flies the same arc and reaches as far: it just
+                // gets there sooner, before someone on foot has run out from under it.
+                speed: 130.0,
+                gravity: 18.8,
                 // Long enough to come back down when lobbed at the gun's highest elevation.
                 lifetime_ticks: 16 * 64,
                 body_damage: 150,
                 head_damage: 150,
                 vehicle_damage: 280,
+                // Kills within 3 m (measured to the chest: about 2.8 m from where it lands at
+                // someone's feet), half a health bar at 4.5 m.
                 splash_radius: 6.0,
-                splash_damage: 150,
+                splash_damage: 200,
                 push: 14.0,
                 // Knocks a hole a piece or two wide in a wall.
                 wreck: 130,
@@ -219,9 +234,11 @@ impl ShotKind {
             },
             // Close quarters only: 12 hits kill up close (0.7 s, faster than the rifle), but past
             // 12 m it fades to a third of that by 32 m (so 25+ hits), and it's gone at ~40 m.
-            ShotKind::Smg => ShotSpec { lifetime_ticks: 20, falloff: (12.0, 32.0, 0.35), ..bullet(130.0, 9, 20, 4) },
+            ShotKind::Smg => ShotSpec { lifetime_ticks: 12, falloff: (12.0, 32.0, 0.35), ..bullet(220.0, 9, 20, 4) },
             // A rifle's punch, a bit faster and further: it's bolted to a tank.
             ShotKind::Coax => ShotSpec { lifetime_ticks: 112, ..bullet(190.0, 12, 28, 5) },
+            // The same against people, and some use against light vehicles.
+            ShotKind::Mounted => ShotSpec { lifetime_ticks: 112, ..bullet(190.0, 12, 28, 9) },
             // Fast and homing, but it takes three to bring a gunship down (two engineers, or one
             // that keeps at it): an answer to aircraft, not an instant kill.
             ShotKind::Missile => ShotSpec {
@@ -235,6 +252,23 @@ impl ShotKind {
                 splash_damage: 40,
                 push: 4.0,
                 wreck: 20,
+                falloff: (0.0, 0.0, 1.0),
+                arm_distance: 0.0,
+            },
+            // The gunship's: steered like the engineer's rocket, a little faster, and lighter (a
+            // buggy in two, the tank in five), since there are six on the racks and they come
+            // from above.
+            ShotKind::WingMissile => ShotSpec {
+                speed: 75.0,
+                gravity: 1.5,
+                lifetime_ticks: 6 * 64,
+                body_damage: 120,
+                head_damage: 120,
+                vehicle_damage: 300,
+                splash_radius: 3.5,
+                splash_damage: 70,
+                push: 8.0,
+                wreck: 80,
                 falloff: (0.0, 0.0, 1.0),
                 arm_distance: 0.0,
             },
@@ -286,7 +320,7 @@ impl ShotKind {
 /// cover or get healed.
 pub const BODY_DAMAGE: u16 = 12;
 pub const HEAD_DAMAGE: u16 = 30;
-pub const PROJECTILE_SPEED: f32 = 150.0;
+pub const PROJECTILE_SPEED: f32 = 300.0;
 
 impl WeaponSpec {
     /// The most spare rounds you can carry.
@@ -535,7 +569,18 @@ pub fn hitboxes(feet: Vec3) -> [(Aabb, bool); 2] {
 
 /// Where the segment `a -> b` first hits a player standing at `feet`, and whether it was the head.
 pub fn player_hit(a: Vec3, b: Vec3, feet: Vec3) -> Option<(f32, bool)> {
-    hitboxes(feet)
+    player_hit_in(a, b, feet, false)
+}
+
+/// [`player_hit`], for someone who may be `sitting` in a vehicle: then only from the hips up (the
+/// sitting poses keep the hips where they are standing and fold the legs away, so a seat's
+/// position is well below the body: under the Wasp's hull, even).
+pub fn player_hit_in(a: Vec3, b: Vec3, feet: Vec3, sitting: bool) -> Option<(f32, bool)> {
+    let mut boxes = hitboxes(feet);
+    if sitting {
+        boxes[0].0 = Aabb::new(feet + Vec3::Y * 1.09, Vec3::new(0.45, 0.25, 0.45));
+    }
+    boxes
         .into_iter()
         .filter_map(|(aabb, head)| aabb.segment_hit(a, b).map(|t| (t, head)))
         .min_by(|x, y| x.0.total_cmp(&y.0))
@@ -544,6 +589,17 @@ pub fn player_hit(a: Vec3, b: Vec3, feet: Vec3) -> Option<(f32, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn someone_sitting_is_only_hit_from_the_hips_up() {
+        let feet = Vec3::ZERO;
+        let at = |y: f32, sitting: bool| player_hit_in(Vec3::new(0.0, y, 5.0), Vec3::new(0.0, y, -5.0), feet, sitting);
+        // Where their legs would be standing: a hit standing, nothing sitting.
+        assert!(at(0.4, false).is_some() && at(0.4, true).is_none());
+        // The chest and the head, either way.
+        assert_eq!(at(1.1, true).map(|h| h.1), Some(false));
+        assert_eq!(at(1.6, true).map(|h| h.1), Some(true));
+    }
 
     fn firing() -> PlayerInput {
         PlayerInput { fire: true, ..default() }
@@ -711,6 +767,18 @@ mod tests {
         assert!((35.0..45.0).contains(&smg.reach()), "{}", smg.reach());
         // Others don't fall off.
         assert_eq!(rifle.damage_at(rifle.body_damage, 80.0), rifle.body_damage);
+    }
+
+    #[test]
+    fn the_carbine_wins_up_close_and_the_rifle_further_out() {
+        let secs_to_kill = |w: WeaponKind, d: f32| {
+            let s = w.spec();
+            let shot = s.shot.spec();
+            (MAX_HEALTH.div_ceil(shot.damage_at(shot.body_damage, d)) - 1) as f32 * s.fire_interval as f32 * DT
+        };
+        assert!(secs_to_kill(WeaponKind::Carbine, 15.0) < secs_to_kill(WeaponKind::Rifle, 15.0));
+        assert!(secs_to_kill(WeaponKind::Carbine, 40.0) > secs_to_kill(WeaponKind::Rifle, 40.0) * 1.15);
+        assert!(secs_to_kill(WeaponKind::Carbine, 60.0) > secs_to_kill(WeaponKind::Rifle, 60.0) * 1.4);
     }
 
     #[test]

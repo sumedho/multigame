@@ -18,6 +18,69 @@ pub struct Settings {
     pub volume: f32,
     /// Multiplier on the base mouse sensitivity.
     pub sensitivity: f32,
+    /// "high", "medium" or "low": see [`Graphics`].
+    pub graphics: String,
+    /// Whether the camera shakes (blasts, being hit, heavy guns).
+    pub shake: bool,
+}
+
+/// How much the picture costs to draw. Shadows are the dear part (about a quarter of a frame at
+/// four cascades), then bloom, then anti-aliasing; the rest of a frame is much the same whatever
+/// the setting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Graphics {
+    /// No shadows, bloom or anti-aliasing.
+    Low,
+    /// Shadows near you only (two cascades instead of four), bloom and anti-aliasing (SMAA).
+    Medium,
+    /// Everything: shadows out to the full distance.
+    High,
+}
+
+impl Graphics {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::High => Self::Medium,
+            Self::Medium => Self::Low,
+            Self::Low => Self::High,
+        }
+    }
+
+    /// Shadow cascades for the sun (0 = no shadows).
+    pub fn shadow_cascades(self) -> usize {
+        match self {
+            Self::Low => 0,
+            Self::Medium => 2,
+            Self::High => 4,
+        }
+    }
+
+    pub fn bloom(self) -> bool {
+        self != Self::Low
+    }
+
+    /// Anti-aliasing (SMAA: a post-process, so it smooths the shaders' detail too, and it's
+    /// cheaper than MSAA, which the decals can't have anyway).
+    pub fn smaa(self) -> bool {
+        self != Self::Low
+    }
 }
 
 impl Default for Settings {
@@ -29,6 +92,8 @@ impl Default for Settings {
             class: "assault".into(),
             volume: 0.8,
             sensitivity: 1.0,
+            graphics: "high".into(),
+            shake: true,
         }
     }
 }
@@ -37,6 +102,11 @@ pub const MIN_SENSITIVITY: f32 = 0.2;
 pub const MAX_SENSITIVITY: f32 = 3.0;
 
 impl Settings {
+    /// The graphics setting (anything unreadable is "high").
+    pub fn graphics(&self) -> Graphics {
+        Graphics::parse(&self.graphics).unwrap_or(Graphics::High)
+    }
+
     pub fn load() -> Self {
         let Some(json) = storage::read() else {
             return Self::default();

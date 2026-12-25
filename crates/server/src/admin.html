@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multigame Server</title>
+<style>
+:root {
+  --bg: #f3f4f6; --panel: #ffffff; --line: #dfe2e8; --text: #16191f; --muted: #5d6573;
+  --accent: #1f6feb; --accent-text: #ffffff; --danger: #c2410c; --ok: #15803d;
+  --cobalt: #2f6fe0; --ember: #e3631f; --neutral: #9aa1ad; --field: #f7f8fa;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1216; --panel: #171b21; --line: #2a3039; --text: #e7eaef; --muted: #959eab;
+    --accent: #4c8dff; --accent-text: #0b0d10; --danger: #ff8a4c; --ok: #4ade80;
+    --cobalt: #5b8fff; --ember: #ff8a4c; --neutral: #6b7380; --field: #11151a;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px;
+  padding: 18px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+h1 { font-size: 20px; margin: 0; letter-spacing: .01em; }
+h2 { font-size: 13px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.meta { color: var(--muted); font-variant-numeric: tabular-nums; }
+.pill { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 13px; font-weight: 600;
+  background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.pill.warn { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px;
+  padding: 18px 24px 40px; max-width: 1240px; margin: 0 auto; }
+@media (max-width: 860px) { main { grid-template-columns: 1fr; padding: 16px; } header { padding: 16px; } }
+.col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+.tickets { display: grid; grid-template-columns: 70px 1fr 52px; gap: 8px 12px; align-items: center; }
+.bar { height: 10px; border-radius: 5px; background: var(--field); overflow: hidden; border: 1px solid var(--line); }
+.bar > div { height: 100%; transition: width .4s; }
+.num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.points { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+.pt { width: 46px; height: 46px; border-radius: 8px; display: grid; place-items: center; font-weight: 700;
+  border: 2px solid var(--neutral); color: var(--text); position: relative; }
+.pt.home::after { content: "base"; position: absolute; bottom: -18px; font-size: 11px; font-weight: 500; color: var(--muted); }
+.banner { margin-top: 14px; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+td.r, th.r { text-align: right; }
+.table-wrap { overflow-x: auto; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
+.tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
+.dead { opacity: .55; }
+form { display: grid; grid-template-columns: 1fr auto; gap: 14px 16px; align-items: center; }
+label { font-weight: 500; }
+label small { display: block; font-weight: 400; color: var(--muted); font-size: 12.5px; }
+input[type=number], select { width: 150px; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--line);
+  background: var(--field); color: var(--text); font: inherit; }
+input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.actions { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+button { font: inherit; font-weight: 600; padding: 8px 14px; border-radius: 7px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--field); color: var(--text); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.danger { border-color: var(--danger); color: var(--danger); }
+button.danger.armed { background: var(--danger); color: var(--accent-text); }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.msg { font-size: 13.5px; color: var(--muted); min-height: 1.4em; }
+.msg.err { color: var(--danger); } .msg.good { color: var(--ok); }
+.maps { display: grid; gap: 8px; margin-bottom: 14px; }
+.maps label { display: flex; gap: 10px; align-items: center; padding: 9px 12px; border: 1px solid var(--line);
+  border-radius: 8px; cursor: pointer; }
+.maps label.current { border-color: var(--accent); }
+.maps input { accent-color: var(--accent); }
+code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--field);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; display: block; overflow-x: auto; white-space: nowrap; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; margin: 0; align-items: center; }
+dt { color: var(--muted); font-size: 13px; }
+dd { margin: 0; min-width: 0; }
+dd a { word-break: break-all; }
+a { color: var(--accent); }
+#auth { display: none; padding: 14px 24px; background: color-mix(in srgb, var(--danger) 12%, var(--panel));
+  border-bottom: 1px solid var(--line); gap: 10px; align-items: center; flex-wrap: wrap; }
+#auth input { padding: 7px 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--field); color: var(--text); font: inherit; }
+#offline { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Multigame server</h1>
+  <span id="mapname" class="meta">…</span>
+  <span id="state" class="pill">connecting</span>
+  <span id="offline" class="pill warn">not answering</span>
+  <span id="uptime" class="meta"></span>
+</header>
+<div id="auth">
+  <span>This server needs its admin token.</span>
+  <input id="token" type="password" placeholder="Admin token" autocomplete="off">
+  <button id="tokenbtn" class="primary">Unlock</button>
+</div>
+<main>
+  <div class="col">
+    <section aria-labelledby="h-match">
+      <h2 id="h-match">Match</h2>
+      <div class="tickets">
+        <span>Cobalt</span><div class="bar"><div id="bar-cobalt" style="background:var(--cobalt);width:0"></div></div><span id="t-cobalt" class="num">–</span>
+        <span>Ember</span><div class="bar"><div id="bar-ember" style="background:var(--ember);width:0"></div></div><span id="t-ember" class="num">–</span>
+      </div>
+      <div id="points" class="points"></div>
+      <div id="banner" class="banner"></div>
+      <div class="actions" style="margin-top:22px">
+        <button id="round" class="danger">Restart round</button>
+        <span id="round-msg" class="msg"></span>
+      </div>
+    </section>
+    <section aria-labelledby="h-players">
+      <h2 id="h-players">Players <span id="counts" class="meta" style="text-transform:none;letter-spacing:0"></span></h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name</th><th>Team</th><th class="r">Points</th><th class="r">Kills</th><th class="r">Deaths</th></tr></thead>
+          <tbody id="players"><tr><td colspan="5" class="meta">Nobody yet</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <div class="col">
+    <section aria-labelledby="h-settings">
+      <h2 id="h-settings">Settings</h2>
+      <form id="settings">
+        <label for="bots">Bots<small>Added and removed straight away, keeping teams even</small></label>
+        <input id="bots" name="bots" type="number" min="0" step="1">
+        <label for="bot_skill">Bot skill<small>1 recruit … 5 veteran</small></label>
+        <select id="bot_skill" name="bot_skill">
+          <option value="1">1 · Recruit</option><option value="2">2</option><option value="3">3 · Regular</option>
+          <option value="4">4</option><option value="5">5 · Veteran</option>
+        </select>
+        <label for="bots_shoot">Bots shoot back</label>
+        <input id="bots_shoot" name="bots_shoot" type="checkbox">
+        <label for="bots_move">Bots play<small>The match, or strafe on the spot as targets</small></label>
+        <select id="bots_move" name="bots_move"><option value="wander">Conquest</option><option value="strafe">Range targets</option></select>
+        <label for="tickets">Tickets per team<small>From the next round</small></label>
+        <input id="tickets" name="tickets" type="number" min="1" step="10">
+        <div class="actions">
+          <button id="apply" class="primary" type="submit" disabled>Apply</button>
+          <label class="row" style="font-weight:400"><input id="andround" type="checkbox"> and restart the round</label>
+          <button id="revert" type="button" disabled>Undo</button>
+        </div>
+        <div class="actions"><span id="settings-msg" class="msg"></span></div>
+      </form>
+    </section>
+    <section aria-labelledby="h-map">
+      <h2 id="h-map">Map</h2>
+      <div id="maps" class="maps" role="radiogroup" aria-label="Map"></div>
+      <div class="actions">
+        <button id="switch" class="danger" disabled>Switch map</button>
+        <span id="map-msg" class="msg">The server restarts on the new map; players reconnect by themselves.</span>
+      </div>
+    </section>
+    <section aria-labelledby="h-join">
+      <h2 id="h-join">Joining</h2>
+      <dl>
+        <dt>Browser</dt><dd><a id="browser" href="#" target="_blank" rel="noopener">–</a>
+          <div id="trunk-hint" class="meta" style="font-size:12.5px;margin-top:4px">Needs the browser client served: <code style="display:inline;padding:1px 5px">cd crates/client &amp;&amp; trunk serve</code></div></dd>
+        <dt id="public-dt" hidden>Players</dt><dd id="public-dd" hidden><a id="public" href="#" target="_blank" rel="noopener">–</a></dd>
+        <dt>Native</dt><dd><code id="native">–</code></dd>
+        <dt>Game port</dt><dd id="port" class="meta">–</dd>
+        <dt>Dev API</dt><dd id="devapi" class="meta">–</dd>
+        <dt>Start as now</dt><dd><code id="command">–</code></dd>
+      </dl>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem(k, v); } catch {} },
+};
+const hashToken = new URLSearchParams(location.hash.slice(1)).get("token");
+let token = hashToken || store.get("admin-token") || "";
+if (hashToken) store.set("admin-token", hashToken);
+
+let last = null;           // last status from the server
+let dirty = false;         // settings form edited and not applied
+let chosenMap = null;
+let samples = [];          // recent (tick, uptime), for the tick rate
+const fields = ["bots", "bot_skill", "bots_shoot", "bots_move", "tickets"];
+
+async function api(path, body) {
+  const opts = { method: body === undefined ? "GET" : "POST", headers: {} };
+  if (token) opts.headers["X-Admin-Token"] = token;
+  if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+  const res = await fetch(path, opts);
+  const json = await res.json().catch(() => ({ ok: false, error: "bad reply" }));
+  if (res.status === 401) { $("auth").style.display = "flex"; throw new Error(json.error); }
+  if (!res.ok || json.ok === false) throw new Error(json.error || res.statusText);
+  $("auth").style.display = "none";
+  return json;
+}
+
+function say(id, text, kind) {
+  const el = $(id);
+  el.textContent = text;
+  el.className = "msg" + (kind ? " " + kind : "");
+}
+
+function fmtTime(s) {
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
+}
+
+function teamColor(name) { return name === "Cobalt" ? "var(--cobalt)" : name === "Ember" ? "var(--ember)" : "var(--neutral)"; }
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "style") e.style.cssText = v; else if (k === "class") e.className = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+function fillForm(s) {
+  $("bots").value = s.bots; $("bot_skill").value = s.bot_skill; $("bots_shoot").checked = s.bots_shoot;
+  $("bots_move").value = s.bots_move; $("tickets").value = s.tickets;
+}
+
+function formValues() {
+  return {
+    bots: Number($("bots").value), bot_skill: Number($("bot_skill").value), bots_shoot: $("bots_shoot").checked,
+    bots_move: $("bots_move").value, tickets: Number($("tickets").value),
+  };
+}
+
+function setDirty(d) {
+  dirty = d;
+  $("apply").disabled = !d;
+  $("revert").disabled = !d;
+}
+
+function render(st) {
+  last = st;
+  $("offline").style.display = "none";
+  $("mapname").textContent = st.map_name;
+  const state = $("state");
+  if (st.changing_to) { state.textContent = "switching map…"; state.className = "pill warn"; }
+  else if (st.round && st.round.winner) { state.textContent = "round over"; state.className = "pill warn"; }
+  else { state.textContent = "live"; state.className = "pill"; }
+
+  // Ticks per second over the last few seconds (the server restarting starts again).
+  if (samples.length && st.server.uptime < samples[samples.length - 1].uptime) samples = [];
+  samples.push({ tick: st.server.tick, uptime: st.server.uptime });
+  while (samples.length > 1 && st.server.uptime - samples[0].uptime > 6) samples.shift();
+  const first = samples[0];
+  const rate = st.server.uptime - first.uptime >= 2
+    ? ` · ${Math.round((st.server.tick - first.tick) / (st.server.uptime - first.uptime))} ticks/s` : "";
+  $("uptime").textContent = `up ${fmtTime(st.server.uptime)}${rate}`;
+
+  // Match
+  const max = st.settings.tickets;
+  if (st.round) {
+    for (const t of ["cobalt", "ember"]) {
+      const n = st.round.tickets[t];
+      $("t-" + t).textContent = n;
+      $("bar-" + t).style.width = Math.min(100, (100 * n) / Math.max(max, n, 1)) + "%";
+    }
+    $("banner").textContent = st.round.winner
+      ? `${st.round.winner} won. Next round in ${Math.ceil(st.round.restart_in)} s.`
+      : "";
+  }
+  $("points").replaceChildren(...st.points.map((p) => {
+    const c = teamColor(p.owner);
+    return el("div", {
+      class: "pt" + (p.home ? " home" : ""),
+      style: `border-color:${c};background:color-mix(in srgb, ${c} ${p.owner ? 18 : 0}%, transparent)`,
+      title: `${p.name}: ${p.owner || "neutral"}${p.contested ? ", contested" : ""}`,
+    }, p.name);
+  }));
+
+  // Players
+  const bots = st.players.length - st.humans;
+  $("counts").textContent = `· ${st.humans} ${st.humans === 1 ? "person" : "people"}, ${bots} bot${bots === 1 ? "" : "s"}`;
+  const rows = st.players.map((p) => el("tr", { class: p.alive ? "" : "dead" },
+    el("td", {}, el("span", { class: "dot", style: `background:${teamColor(p.team)}` }), p.name,
+      ...(p.bot ? [] : [el("span", { class: "tag" }, "player")]),
+      ...(p.in_vehicle ? [el("span", { class: "tag" }, "vehicle")] : [])),
+    el("td", {}, p.team), el("td", { class: "r" }, p.points), el("td", { class: "r" }, p.kills), el("td", { class: "r" }, p.deaths)));
+  $("players").replaceChildren(...(rows.length ? rows : [el("tr", {}, el("td", { colspan: 5, class: "meta" }, "Nobody yet"))]));
+
+  // Settings (left alone while being edited)
+  $("bots").max = st.limits.bots; $("tickets").max = st.limits.tickets;
+  if (!dirty) fillForm(st.settings);
+
+  // Maps
+  if (!chosenMap) chosenMap = st.map;
+  const maps = $("maps");
+  if (maps.childElementCount !== st.maps.length) {
+    maps.replaceChildren(...st.maps.map((m) => {
+      const input = el("input", { type: "radio", name: "map", value: m.id });
+      input.addEventListener("change", () => { chosenMap = m.id; disarm("switch"); updateSwitch(); });
+      return el("label", { "data-id": m.id }, input, el("span", {}, m.name), el("span", { class: "meta", "data-cur": "" }));
+    }));
+  }
+  for (const label of maps.children) {
+    const id = label.dataset.id, current = id === st.map;
+    label.className = current ? "current" : "";
+    label.querySelector("input").checked = id === chosenMap;
+    label.querySelector("[data-cur]").textContent = current ? "· playing now" : st.changing_to === id ? "· starting…" : "";
+  }
+  updateSwitch();
+
+  // Joining
+  const b = $("browser");
+  b.textContent = st.server.browser_url || "–"; b.href = st.server.browser_url || "#";
+  $("native").textContent = st.server.native_command || "–";
+  $("trunk-hint").hidden = !!st.server.hosted;
+  const pub = st.server.public_url;
+  $("public-dt").hidden = $("public-dd").hidden = !pub;
+  if (pub) { $("public").textContent = pub; $("public").href = pub; }
+  $("port").textContent = st.server.game_port ? `UDP ${st.server.game_port}` : "–";
+  $("devapi").textContent = st.server.dev_api || "–";
+  $("command").textContent = "cargo run -p server -- " + st.server.command;
+}
+
+function updateSwitch() {
+  const btn = $("switch");
+  if (!last) return;
+  btn.disabled = !!last.changing_to || chosenMap === last.map;
+  if (!btn.classList.contains("armed")) {
+    const name = (last.maps.find((m) => m.id === chosenMap) || {}).name || chosenMap;
+    btn.textContent = chosenMap === last.map ? "Switch map" : `Switch to ${name}`;
+  }
+}
+
+// Two-step buttons for things that interrupt play (no browser dialogs).
+const armedLabels = {};
+function arm(id, label) {
+  const btn = $(id);
+  if (btn.classList.contains("armed")) return true;
+  armedLabels[id] = btn.textContent;
+  btn.classList.add("armed");
+  btn.textContent = label;
+  setTimeout(() => disarm(id), 4000);
+  return false;
+}
+function disarm(id) {
+  const btn = $(id);
+  if (!btn.classList.contains("armed")) return;
+  btn.classList.remove("armed");
+  btn.textContent = armedLabels[id];
+  updateSwitch();
+}
+
+$("settings").addEventListener("input", () => setDirty(true));
+$("revert").addEventListener("click", () => { setDirty(false); if (last) fillForm(last.settings); say("settings-msg", ""); });
+$("settings").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const st = await api("/api/settings", formValues());
+    if ($("andround").checked) await api("/api/round", {});
+    $("andround").checked = false;
+    setDirty(false);
+    render(st);
+    say("settings-msg", "Applied.", "good");
+  } catch (err) { say("settings-msg", err.message, "err"); }
+});
+
+$("round").addEventListener("click", async () => {
+  if (!arm("round", "Click again to restart")) return;
+  disarm("round");
+  try { render(await api("/api/round", {})); say("round-msg", "New round started.", "good"); }
+  catch (err) { say("round-msg", err.message, "err"); }
+});
+
+$("switch").addEventListener("click", async () => {
+  if (!arm("switch", "Click again: everyone reconnects")) return;
+  disarm("switch");
+  try {
+    render(await api("/api/map", { map: chosenMap }));
+    say("map-msg", "Restarting the server…");
+  } catch (err) { say("map-msg", err.message, "err"); }
+});
+
+$("tokenbtn").addEventListener("click", () => { token = $("token").value; store.set("admin-token", token); poll(); });
+$("token").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tokenbtn").click(); });
+
+let wasChanging = false;
+async function poll() {
+  try {
+    const st = await api("/api/status");
+    if (wasChanging && !st.changing_to) { say("map-msg", `Now on ${st.map_name}.`, "good"); chosenMap = st.map; }
+    wasChanging = !!st.changing_to;
+    render(st);
+  } catch (err) {
+    $("offline").style.display = "inline-block";
+    if (wasChanging) say("map-msg", "Restarting the server…");
+  }
+}
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

@@ -10,12 +10,15 @@
 //! - `--look yaw,pitch` (degrees): hold the camera on that view (for staged screenshots).
 //! - `--bench <secs> [--bench-out file.json]`: a rendering benchmark (see `bench.rs`,
 //!   `scripts/bench.sh`).
+//! - `--map <id>`: the map to load (the server's wins: on another, the client restarts on it).
 //! - `--play` skips the start menu (so do `--headless`, `--script` and `--screenshot`; `--menu`
 //!   forces it); `--name` sets your name.
 //!
-//! Browser: `trunk serve` from `crates/client`, then open the URL the server prints. It contains
-//! the server certificate digest, e.g. `http://localhost:8090/#digest=ABCD...`.
-//! Add `&server=1.2.3.4:5888` to the hash to connect to a server that isn't on the page's host.
+//! Browser: a packaged server (`scripts/package.sh`) serves the client itself: open the address it
+//! prints (it adds the game `port=`, certificate `digest=` and `map=` to the URL's `#`). In
+//! development, `trunk serve` from `crates/client`, then the URL the server prints
+//! (`http://localhost:8090/#digest=ABCD...`). Add `&server=1.2.3.4:5888` (or a name and port) to
+//! the hash to connect to a server that isn't the page's host.
 // Bevy systems routinely have "complex" query types and many parameters.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
@@ -38,9 +41,14 @@ mod vehicles;
 mod supplies;
 mod warmup;
 mod block;
+mod chunks;
 mod sky;
 mod water;
 mod world;
+mod ground;
+mod model_material;
+mod effects;
+mod mapsync;
 
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
@@ -55,6 +63,10 @@ use std::net::SocketAddr;
 pub struct Args {
     /// Server address.
     pub server: Option<SocketAddr>,
+    /// The name `server` was given by, when it was (set by the start menu; in the browser the
+    /// connection goes to the name).
+    #[cfg_attr(not(target_family = "wasm"), arg(skip))]
+    pub server_host: Option<String>,
     /// Run without a window or rendering (for scripted test clients).
     #[cfg_attr(not(target_family = "wasm"), arg(long))]
     pub headless: bool,
@@ -96,6 +108,13 @@ pub struct Args {
     /// Where to write the benchmark's results (JSON).
     #[cfg_attr(not(target_family = "wasm"), arg(long))]
     pub bench_out: Option<std::path::PathBuf>,
+    /// Graphics quality for this run: low, medium or high (otherwise the saved setting).
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub graphics: Option<String>,
+    /// The map to load (highlands, atoll, narrows). The server's map wins: on a different one the
+    /// client restarts itself on the server's (`mapsync.rs`). In the browser, `#map=` in the URL.
+    #[cfg_attr(not(target_family = "wasm"), arg(long))]
+    pub map: Option<String>,
 }
 
 impl Args {
@@ -126,6 +145,7 @@ fn parse_args() -> Args {
     {
         Args {
             server: None,
+            server_host: None,
             headless: false,
             script: None,
             screenshot: None,
@@ -139,6 +159,8 @@ fn parse_args() -> Args {
             look: None,
             bench: None,
             bench_out: None,
+            graphics: None,
+            map: net::url_param("map"),
         }
     }
 }
@@ -147,8 +169,18 @@ fn main() {
     #[cfg(target_family = "wasm")]
     console_error_panic_hook::set_once();
     let mut args = parse_args();
+    // The map, before anything builds the terrain or the level from it.
+    if let Some(map) = &args.map
+        && let Err(e) = shared::map::select(map)
+    {
+        // (Logging hasn't started yet.)
+        eprintln!("--map: {e}");
+    }
     // Test clients use their own settings, not the player's.
-    let settings = if args.headless || args.script.is_some() { settings::Settings::default() } else { settings::Settings::load() };
+    let mut settings = if args.headless || args.script.is_some() { settings::Settings::default() } else { settings::Settings::load() };
+    if let Some(graphics) = &args.graphics {
+        settings.graphics = graphics.clone();
+    }
     if args.skip_menu() && args.name.is_none() && !settings.name.is_empty() {
         args.name = Some(settings.name.clone());
     }
@@ -179,7 +211,7 @@ fn main() {
     app.add_plugins(ClientPlugins { tick_duration: shared::TICK_DURATION });
     app.add_plugins(shared::SharedPlugin);
     // Simulation: connection, input, prediction, vehicle timelines.
-    app.add_plugins((net::NetPlugin, player::PlayerPlugin, vehicles::VehiclesPlugin, conquest::ConquestPlugin));
+    app.add_plugins((net::NetPlugin, player::PlayerPlugin, vehicles::VehiclesPlugin, conquest::ConquestPlugin, mapsync::MapSyncPlugin));
     if args.headless {
         // Nobody reads the cosmetic messages without a renderer, so drop them.
         app.add_systems(Last, combat::drain_cosmetic_messages);
@@ -190,7 +222,8 @@ fn main() {
             soldier::SoldierPlugin,
             world::WorldPlugin,
             water::WaterPlugin,
-            (sky::SkyPlugin, block::BlockMaterialPlugin),
+            (sky::SkyPlugin, block::BlockMaterialPlugin, ground::GroundPlugin, model_material::ModelMaterialPlugin),
+            effects::EffectsPlugin,
             warmup::WarmupPlugin,
             player::PlayerViewPlugin,
             combat::CombatPlugin,
@@ -263,6 +296,15 @@ fn add_window_plugins(app: &mut App, offscreen: bool, uncapped: bool) {
     app.insert_resource(bevy::winit::WinitSettings::continuous());
 }
 
+/// The size of the offscreen image: 1280x720, or `MULTIGAME_RES=2560x1440` (to benchmark or
+/// screenshot at a player's real resolution: the shaders' cost goes with the pixel count).
+pub fn offscreen_size() -> [u32; 2] {
+    std::env::var("MULTIGAME_RES")
+        .ok()
+        .and_then(|r| r.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])))
+        .unwrap_or([1280, 720])
+}
+
 /// Where the camera renders in screenshot mode.
 #[derive(Resource)]
 struct Offscreen(Handle<Image>);
@@ -272,7 +314,8 @@ struct Offscreen(Handle<Image>);
 /// asleep) isn't rendered at all, so capturing the window would often give a black image.
 fn setup_offscreen(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     use bevy::render::render_resource::TextureFormat;
-    let image = Image::new_target_texture(1280, 720, TextureFormat::Rgba8UnormSrgb, None);
+    let [w, h] = offscreen_size();
+    let image = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
     commands.insert_resource(Offscreen(images.add(image)));
 }
 

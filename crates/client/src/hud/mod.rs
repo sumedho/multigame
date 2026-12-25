@@ -9,6 +9,7 @@ mod markers;
 mod minimap;
 pub(crate) mod pings;
 mod reticle;
+mod score;
 mod screens;
 mod style;
 mod vehicle;
@@ -43,6 +44,7 @@ impl Plugin for HudPlugin {
                 markers::MarkersPlugin,
                 minimap::MinimapPlugin,
                 pings::PingsPlugin,
+                score::ScoreHudPlugin,
             ))
             .add_systems(OnEnter(crate::GameState::Playing), spawn_hud)
             .add_systems(
@@ -109,6 +111,7 @@ fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     lockon::spawn(&mut commands);
     conquest::spawn(&mut commands);
     screens::spawn(&mut commands);
+    score::spawn(&mut commands);
 
     // Scope view (marksman rifle, fully aimed): black all round a circle, with a fine crosshair.
     // The circle is a round node with a huge black outline.
@@ -209,6 +212,9 @@ fn receive_combat_messages(
     teams: Query<(&PlayerId, &Team, Option<&PlayerName>)>,
     mut hud: ResMut<HudState>,
     mut sfx: MessageWriter<PlaySfx>,
+    mut shake: Option<ResMut<crate::player::Shake>>,
+    mut kill_shots: Option<ResMut<crate::soldier::KillShots>>,
+    time: Res<Time>,
     mut commands: Commands,
 ) {
     for mut r in &mut hits {
@@ -226,6 +232,9 @@ fn receive_combat_messages(
     for mut r in &mut damaged {
         for d in r.receive() {
             hud.damage_flash = 1.0;
+            if let Some(shake) = &mut shake {
+                shake.add(0.45);
+            }
             sfx.write(PlaySfx::local(Sfx::Hurt).volume(0.8));
             commands.spawn((
                 DamageIndicator { from: d.from, life: INDICATOR_SECS },
@@ -247,6 +256,9 @@ fn receive_combat_messages(
     let me = local.single().ok().map(|id| id.0);
     for mut r in &mut feed {
         for k in r.receive() {
+            if let Some(shots) = &mut kill_shots {
+                shots.note(k.victim, k.from, time.elapsed_secs());
+            }
             let name = |p: PeerId| {
                 let found = teams.iter().find(|(id, ..)| id.0 == p);
                 let team = found.map(|(_, t, _)| *t);

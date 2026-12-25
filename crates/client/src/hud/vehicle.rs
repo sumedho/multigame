@@ -13,7 +13,7 @@ use shared::protocol::*;
 use shared::conquest::{ControlPoint, POINT_COUNT, PointState};
 use shared::map::SupplyKind;
 use shared::supply::{CRATE_RANGE, in_reach, on_pad, supplies};
-use shared::vehicle::{ENTER_RANGE, HEAT_MAX, Seat, Seated, Vehicle, VehicleHealth, VehicleWeapon};
+use shared::vehicle::{ENTER_RANGE, HEAT_MAX, MISSILE_RACK, MissileRack, MountedGun, Seat, Seated, Vehicle, VehicleHealth, VehicleWeapon};
 
 const HULL_SEGMENTS: usize = 20;
 /// The most rounds any vehicle gun shows as pips (the tank's 12 shells).
@@ -35,6 +35,8 @@ struct HullSeg(usize);
 struct HullPercent;
 #[derive(Component)]
 struct ShellsRow;
+#[derive(Component)]
+struct ShellsLabel;
 #[derive(Component)]
 struct ShellPip(usize);
 #[derive(Component)]
@@ -131,7 +133,7 @@ pub fn spawn(commands: &mut Commands) {
                 p.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|r| {
                     r.spawn((VehicleName, Text::new(""), bold(19.0), TextColor(TEXT)));
                     r.spawn((SeatName, Text::new(""), light(14.0), TextColor(MUTED), Node { flex_grow: 1.0, ..default() }));
-                    for i in 0..2 {
+                    for i in 0..Seat::ALL.len() {
                         r.spawn((
                             SeatDot(i),
                             Node { width: px(9), height: px(9), border: UiRect::all(px(1)), border_radius: BorderRadius::MAX, ..default() },
@@ -156,7 +158,7 @@ pub fn spawn(commands: &mut Commands) {
                 });
                 // The tank's shells.
                 p.spawn((ShellsRow, Node { column_gap: px(6), align_items: AlignItems::Center, ..default() })).with_children(|r| {
-                    r.spawn(label("SHELLS"));
+                    r.spawn((ShellsLabel, label("SHELLS")));
                     r.spawn(Node { column_gap: px(3), ..default() }).with_children(|pips| {
                         for i in 0..MAX_SHELLS {
                             pips.spawn((
@@ -201,15 +203,20 @@ type Info<'a> = (
     &'a VehicleHealth,
     &'a VehicleWeapon,
     Option<&'a shared::vehicle::BikeState>,
+    Option<&'a MissileRack>,
+    Option<&'a MountedGun>,
 );
 
 fn controls(kind: Vehicle, seat: Seat) -> &'static str {
     match (kind, seat) {
-        (Vehicle::Buggy, Seat::Driver) => "W/S throttle   A/D steer   Shift boost   Space hop   E get out",
-        (Vehicle::Tank, Seat::Driver) => "W/S throttle   A/D steer   mouse aims the turret   LMB fire   1 cannon / 2 machine gun   RMB sight (3x)   E get out",
-        (Vehicle::Gunship, Seat::Driver) => "W/S/A/D thrust   Space up   Shift down   mouse steers   LMB fire in bursts   RMB sight   X flares   E get out",
+        (Vehicle::Buggy, Seat::Driver) => "W/S throttle   A/D steer   Shift boost   Space hop   C to the gun   E get out",
+        (Vehicle::Buggy, Seat::Weapons) => "mouse aims the gun   LMB fire in bursts   C to the wheel   E get out",
+        (Vehicle::Tank, Seat::Driver) => "W/S throttle   A/D steer   mouse aims the turret (it takes a moment to come round)   LMB fire   1 cannon / 2 machine gun   RMB sight (3x)   C change seat   E get out",
+        (Vehicle::Gunship, Seat::Driver) => "W/S/A/D thrust   Space up   Shift down   mouse steers   LMB fire in bursts   RMB sight   X flares   C change seat   E get out",
+        (Vehicle::Bike, Seat::Gunner) => "fire at will (you're the passenger)   C change seat   E get out",
         (Vehicle::Bike, Seat::Driver) => "W throttle   S brake   mouse steers (pull up at speed to climb)   Space boost   A/D dodge   LMB fire   X flares   E get out",
-        (_, Seat::Gunner) => "fire at will   E get out",
+        (_, Seat::Gunner) => "fire at will   C change seat   E get out",
+        (_, Seat::Weapons) => "mouse aims   LMB fire a missile, keep it held to steer it   RMB zoom   C change seat   E get out",
     }
 }
 
@@ -228,6 +235,7 @@ fn update_panel(
         Single<&mut Text, With<HeatStatus>>,
         Single<&mut Text, With<Stats>>,
         Single<(&mut Text, &mut TextColor), With<ControlsHint>>,
+        Single<&mut Text, With<ShellsLabel>>,
     )>,
     mut dots: Query<(&SeatDot, &mut BackgroundColor, &mut Visibility), (Without<HullSeg>, Without<ShellPip>, Without<HeatFill>, Without<VehiclePanel>, Without<BoostFill>)>,
     // Everything whose size or colour changes (they all touch `Node`, so they share a set).
@@ -242,7 +250,7 @@ fn update_panel(
     )>,
 ) {
     let seated = local.single().ok().filter(|(h, ..)| h.is_alive()).and_then(|(_, team, s)| s.map(|s| (*s, *team)));
-    let Some((seated, team, (e, kind, pos, vel, hp, gun, bike))) =
+    let Some((seated, team, (e, kind, pos, vel, hp, gun, bike, rack, mounted))) =
         seated.and_then(|(s, team)| vehicles.get(s.vehicle).ok().map(|v| (s, team, v)))
     else {
         panel.set_if_neq(Visibility::Hidden);
@@ -281,10 +289,34 @@ fn update_panel(
     let gun_spec = spec.gun.filter(|_| driver);
     let shells = gun_spec.filter(|g| g.magazine > 0);
     // Heat: the gunship's autocannon, or the tank's machine gun.
-    let heats = gun_spec.filter(|g| g.heat_per_shot > 0).or(spec.coax.filter(|g| driver && g.heat_per_shot > 0));
-    nodes.p1().display = if shells.is_some() { Display::Flex } else { Display::None };
+    // (And a mounted gun's, for whoever's at it.)
+    let mounted = mounted.filter(|_| seated.seat == Seat::Weapons);
+    let heats = gun_spec
+        .filter(|g| g.heat_per_shot > 0)
+        .or(spec.coax.filter(|g| driver && g.heat_per_shot > 0))
+        .or(spec.mount.filter(|_| mounted.is_some()));
+    // The missiles (for the gunship's gunner), in the same row.
+    let rack = rack.filter(|_| seated.seat == Seat::Weapons);
+    nodes.p1().display = if shells.is_some() || rack.is_some() { Display::Flex } else { Display::None };
     nodes.p2().display = if heats.is_some() { Display::Flex } else { Display::None };
-    if let Some(g) = shells {
+    let row_label = if rack.is_some() { "MISSILES" } else { "SHELLS" };
+    if texts.p7().0 != row_label {
+        texts.p7().0 = row_label.into();
+    }
+    if let Some(r) = rack {
+        for (pip, mut node, mut bg) in &mut nodes.p3() {
+            node.display = if pip.0 < MISSILE_RACK as usize { Display::Flex } else { Display::None };
+            bg.0 = if (pip.0 as u16) < r.ammo { WARN } else { TRACK };
+        }
+        let mut status = texts.p3();
+        (status.0.0, status.1.0) = if r.ammo == 0 {
+            ("EMPTY: rearm on a pad".into(), DANGER)
+        } else if r.cooldown == 0 {
+            ("READY".into(), ACCENT)
+        } else {
+            (format!("{:.1}s", r.cooldown as f32 / shared::FIXED_TIMESTEP_HZ as f32), WARN)
+        };
+    } else if let Some(g) = shells {
         for (pip, mut node, mut bg) in &mut nodes.p3() {
             node.display = if pip.0 < g.magazine as usize { Display::Flex } else { Display::None };
             bg.0 = if (pip.0 as u16) < gun.ammo { WARN } else { TRACK };
@@ -301,17 +333,18 @@ fn update_panel(
         };
     }
     if heats.is_some() {
-        let h = gun.heat as f32 / HEAT_MAX as f32;
+        let (heat, overheated) = mounted.map_or((gun.heat, gun.overheated), |m| (m.heat, m.overheated));
+        let h = heat as f32 / HEAT_MAX as f32;
         let mut heat = nodes.p4();
         heat.0.width = percent(100.0 * h);
-        heat.1.0 = if gun.overheated {
+        heat.1.0 = if overheated {
             DANGER
         } else if h > 0.7 {
             mix(WARN, DANGER, (h - 0.7) / 0.3)
         } else {
             mix(ACCENT, WARN, h / 0.7)
         };
-        texts.p4().0 = if gun.overheated { "OVERHEATED".into() } else { String::new() };
+        texts.p4().0 = if overheated { "OVERHEATED".into() } else { String::new() };
     }
 
     nodes.p5().display = if bike.is_some() { Display::Flex } else { Display::None };
@@ -360,7 +393,9 @@ fn update_prompt(
     let name = kind.spec().name.to_lowercase();
     text.0 = if !taken(Seat::Driver) {
         format!("{} {name}", if kind.is_aircraft() { "fly" } else { "drive" })
-    } else if !taken(Seat::Gunner) {
+    } else if kind.has_seat(Seat::Weapons) && !taken(Seat::Weapons) {
+        format!("{} ({name})", if *kind == Vehicle::Gunship { "take the gunner's seat" } else { "man the gun" })
+    } else if kind.has_seat(Seat::Gunner) && !taken(Seat::Gunner) {
         format!("ride as gunner ({name})")
     } else {
         format!("the {name} is full")

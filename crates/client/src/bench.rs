@@ -181,7 +181,7 @@ fn record(
         entities: entities.iter().count() as u32,
         meshes: meshes.len(),
         adapter: adapter.map_or("unknown".into(), |a| a.name.clone()),
-        resolution: [1280, 720],
+        resolution: crate::offscreen_size(),
         spikes: {
             let mut s = bench.spikes.clone();
             s.sort_by(|a, b| b.1.total_cmp(&a.1));

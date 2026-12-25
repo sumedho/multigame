@@ -48,10 +48,15 @@ fn noise3(p: vec3<f32>) -> f32 {
     return mix(a, b, u.z);
 }
 
-// A thin line every `size` metres along `s`, antialiased (1 at the line, 0 elsewhere).
-fn seam(s: f32, size: f32, width: f32) -> f32 {
+// A thin line every `size` metres along `s`, antialiased over `fw` (`fwidth(s)`: how much `s`
+// changes across a pixel; 1 at the line, 0 elsewhere).
+//
+// Derivatives (`fwidth`, `dpdx`) are all taken at the top of `fragment`, outside any branch on a
+// per-pixel value: browsers' WebGPU rejects them in non-uniform control flow (native doesn't
+// check), and this shader failing to build quit the game in the browser.
+fn seam(s: f32, size: f32, width: f32, fw: f32) -> f32 {
     let d = abs(fract(s / size + 0.5) - 0.5) * size;
-    let aa = max(fwidth(s), 0.001);
+    let aa = max(fw, 0.001);
     return 1.0 - smoothstep(width, width + aa, d);
 }
 
@@ -97,10 +102,14 @@ fn fragment(
     let side = abs(n.y) < 0.5;
     let along = select(p.x, select(p.x, p.z, abs(n.x) > abs(n.z)), side);
     let across = select(p.z, p.y, side);
+    // (Here, not in the branches below: see `seam`.)
+    let fw_along = fwidth(along);
+    let fw_across = fwidth(across);
+    let fw_y = fwidth(p.y);
 
     if style == 1u && size > 0.0 {
         // Panels: seams both ways, and each panel a touch different.
-        let lines = max(seam(along, size, 0.025), seam(across, size, 0.025));
+        let lines = max(seam(along, size, 0.025, fw_along), seam(across, size, 0.025, fw_across));
         let cell = floor(vec3<f32>(along, across, dot(p, n)) / size);
         color *= 0.94 + 0.1 * hash3(cell);
         color = mix(color, color * block.accent.rgb, lines);
@@ -110,7 +119,7 @@ fn fragment(
         let alt = f32(u32(abs(course)) % 2u);
         color = mix(color, color * block.accent.rgb, alt * 0.6);
         if side {
-            color = mix(color, color * 0.8, seam(p.y, size, 0.02));
+            color = mix(color, color * 0.8, seam(p.y, size, 0.02, fw_y));
         }
     } else if style == 3u {
         // Rock: a different tint for each rough patch (it reads as facets), and strata.
@@ -122,14 +131,14 @@ fn fragment(
         // Sandbags: rows of bags, offset every other row, each bag darker at its seams.
         let row = floor(p.y / size);
         let shift = f32(u32(abs(row)) % 2u) * 0.5;
-        let bag = seam(along / (size * 2.2) + shift, 1.0, 0.04) ;
-        color = mix(color, color * block.accent.rgb, max(bag, seam(p.y, size, 0.03)));
+        let bag = seam(along / (size * 2.2) + shift, 1.0, 0.04, fw_along / (size * 2.2));
+        color = mix(color, color * block.accent.rgb, max(bag, seam(p.y, size, 0.03, fw_y)));
         color *= 0.92 + 0.12 * hash3(vec3<f32>(floor(along / (size * 2.2) + shift), row, 0.0));
     } else if style == 5u && size > 0.0 && side {
         // Corrugated metal: a dark groove every `size` metres, fading out where the ribs get
         // finer than a pixel or two (no shimmer in the distance).
         let r = abs(fract(along / size) - 0.5) * 2.0;
-        let fade = 1.0 - clamp(fwidth(along / size) * 2.0, 0.0, 1.0);
+        let fade = 1.0 - clamp(fw_along / size * 2.0, 0.0, 1.0);
         color *= mix(0.94, 0.86 + 0.14 * smoothstep(0.25, 0.75, r), fade);
     }
 

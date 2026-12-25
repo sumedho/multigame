@@ -90,7 +90,12 @@ struct Tracer {
     kind: ShotKind,
     /// Seconds until the next puff of smoke (tank shells trail smoke).
     smoke_in: f32,
+    /// It has already been heard going past.
+    whizzed: bool,
 }
+
+/// Someone else's round passing within this of your head makes a sound.
+const WHIZZ_RANGE: f32 = 2.5;
 
 /// How each shot looks: (width, length) of the bolt.
 fn bolt_size(kind: ShotKind) -> (f32, f32) {
@@ -104,12 +109,12 @@ fn bolt_size(kind: ShotKind) -> (f32, f32) {
         ShotKind::Shell => (7.0, 1.6),
         ShotKind::Autocannon => (1.8, 1.0),
         // Rockets are drawn as models (see `rocket_model`), never as bolts.
-        ShotKind::Rocket | ShotKind::Missile => (3.0, 0.5),
+        ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile => (3.0, 0.5),
         // Fat and long, so the Wasp's stream reads at a distance and at speed.
         ShotKind::Pulse => (2.6, 3.5),
         // Drawn as a grenade (see `spawn_tracer`), not a bolt.
         ShotKind::Grenade => (1.0, 0.0),
-        ShotKind::Coax => (0.9, 1.3),
+        ShotKind::Coax | ShotKind::Mounted => (0.9, 1.3),
     }
 }
 
@@ -125,6 +130,10 @@ struct Viewmodel;
 
 #[derive(Component)]
 struct MuzzleFlash;
+
+/// A point light at the muzzle, lit for a moment with each shot.
+#[derive(Component)]
+struct MuzzleLight;
 
 fn init_assets(
     mut commands: Commands,
@@ -193,7 +202,7 @@ fn spawn_tracer(
         _ if friendly => &assets.friendly_bolt,
         _ => &assets.enemy_bolt,
     };
-    let tracer = Tracer { pos: origin, vel: velocity, age: 0.0, offset, shooter, kind, smoke_in: 0.0 };
+    let tracer = Tracer { pos: origin, vel: velocity, age: 0.0, offset, shooter, kind, smoke_in: 0.0, whizzed: false };
     if kind == ShotKind::Grenade {
         // A glowing grenade you can follow round its arc (with a thin smoke trail).
         commands.spawn((
@@ -233,26 +242,35 @@ fn spawn_local_tracers(
     assets: Res<CombatAssets>,
     mut recoil: ResMut<Recoil>,
     mut sfx: MessageWriter<crate::sound::PlaySfx>,
+    mut shake: Option<ResMut<crate::player::Shake>>,
     mut commands: Commands,
 ) {
     let me = local.single().ok().map(|id| id.0);
     for shot in shots.0.drain(..) {
         sfx.write(crate::sound::PlaySfx::local(crate::sound::Sfx::shot(shot.kind)).volume(0.45));
         recoil.0 = 1.0;
+        // The big guns kick.
+        if let Some(shake) = &mut shake {
+            match shot.kind {
+                ShotKind::Shell => shake.add(0.6),
+                ShotKind::Grenade | ShotKind::Rocket | ShotKind::Missile => shake.add(0.3),
+                _ => {}
+            }
+        }
         // A rocket is replicated from the server (it's steered), and drawn from that.
-        if matches!(shot.kind, ShotKind::Rocket | ShotKind::Missile) {
+        if matches!(shot.kind, ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile) {
             continue;
         }
         // The true path starts at the eye; draw it starting at the gun barrel instead. (Vehicle
         // guns' shots already start at their barrel.)
         let offset = match shot.kind {
-            ShotKind::Shell | ShotKind::Autocannon | ShotKind::Coax => Vec3::ZERO,
+            ShotKind::Shell | ShotKind::Autocannon | ShotKind::Coax | ShotKind::Mounted => Vec3::ZERO,
             ShotKind::Rifle => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Rifle)),
             ShotKind::Carbine => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Carbine)),
             ShotKind::Marksman => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Marksman)),
             ShotKind::Smg => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::Smg)),
             ShotKind::Grenade => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::GrenadeLauncher)),
-            ShotKind::Rocket | ShotKind::Missile | ShotKind::Pulse => Vec3::ZERO,
+            ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile | ShotKind::Pulse => Vec3::ZERO,
         };
         spawn_tracer(&mut commands, &assets, shot.origin, shot.velocity, offset, me, true, shot.kind);
     }
@@ -263,15 +281,23 @@ fn spawn_remote_tracers(
     assets: Res<CombatAssets>,
     mut sfx: MessageWriter<crate::sound::PlaySfx>,
     mut recent: ResMut<crate::hud::pings::RecentShots>,
+    flashes: crate::effects::FlashQuery,
     mut commands: Commands,
 ) {
+    let mut flash_count = flashes.iter().count();
     for mut receiver in &mut receivers {
         for shot in receiver.receive() {
+            // The big guns light up their surroundings for a moment.
+            if matches!(shot.kind, ShotKind::Shell | ShotKind::Autocannon | ShotKind::Pulse) {
+                let strength = if shot.kind == ShotKind::Shell { 400_000.0 } else { 120_000.0 };
+                crate::effects::flash(&mut commands, shot.origin, Color::srgb(1.0, 0.7, 0.35), strength, 14.0, 0.08, flash_count);
+                flash_count += 1;
+            }
             sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::shot(shot.kind), shot.origin));
             // For the minimap: whoever fires gives themselves away for a moment.
             recent.0.retain(|s| s.0 != shot.shooter);
             recent.0.push((shot.shooter, shot.origin, 0.0));
-            if matches!(shot.kind, ShotKind::Rocket | ShotKind::Missile) {
+            if matches!(shot.kind, ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile) {
                 continue;
             }
             // Start at roughly where their gun would be (right of and below the eye).
@@ -290,15 +316,32 @@ fn fly_tracers(
     vehicles: Query<(&Vehicle, &av::Position, &av::Rotation)>,
     rubble: Query<&shared::level::Rubble>,
     assets: Res<CombatAssets>,
+    camera: Query<&GlobalTransform, With<FpsCamera>>,
+    local: Query<&PlayerId, With<LocalPlayer>>,
+    mut sfx: MessageWriter<crate::sound::PlaySfx>,
     mut commands: Commands,
 ) {
     let dt = time.delta_secs();
     let rubble = rubble.iter().next().unwrap_or(&shared::level::NO_RUBBLE);
+    let ear = camera.single().ok().map(|c| c.translation());
+    let me = local.single().ok().map(|id| id.0);
     for (entity, mut tracer, mut transform) in &mut tracers {
         let t = &mut *tracer;
         let spec = t.kind.spec();
         let (a, b) = weapon::step_projectile(&mut t.pos, &mut t.vel, spec.gravity, dt);
         t.age += dt;
+        // Someone else's round going past your head: you hear it (once), louder the nearer.
+        if let Some(ear) = ear.filter(|_| !t.whizzed && t.shooter != me && t.shooter.is_some()) {
+            let along = (b - a).length_squared().max(1e-6);
+            let f = (ear - a).dot(b - a) / along;
+            if (0.0..=1.0).contains(&f) {
+                let miss = a.lerp(b, f).distance(ear);
+                if miss < WHIZZ_RANGE {
+                    t.whizzed = true;
+                    sfx.write(crate::sound::PlaySfx::local(crate::sound::Sfx::Whizz).volume(1.0 - 0.6 * miss / WHIZZ_RANGE));
+                }
+            }
+        }
         // Tank shells leave a trail of smoke, so you can follow the arc; launched grenades a thin
         // one.
         if matches!(t.kind, ShotKind::Shell | ShotKind::Grenade) {
@@ -395,6 +438,12 @@ fn attach_viewmodel(
     commands.entity(trigger.entity).with_children(|cam| {
         cam.spawn((Viewmodel, Transform::from_translation(VIEWMODEL_REST), Visibility::default()))
             .with_children(|gun| {
+                // Lights your hands and what's right in front of you as you fire.
+                gun.spawn((
+                    MuzzleLight,
+                    PointLight { color: Color::srgb(0.5, 0.95, 1.0), intensity: 0.0, range: 9.0, shadow_maps_enabled: false, ..default() },
+                    Transform::from_xyz(0.0, 0.05, -0.7),
+                ));
                 gun.spawn((
                     MuzzleFlash,
                     Mesh3d(meshes.add(Cuboid::new(0.08, 0.08, 0.08))),
@@ -439,6 +488,7 @@ fn animate_viewmodel(
     local: Query<(&Weapon, &Health, Option<&Seated>, &Position), With<LocalPlayer>>,
     mut gun: Single<(&mut Transform, &mut Visibility), (With<Viewmodel>, Without<MuzzleFlash>)>,
     mut flash: Single<&mut Visibility, With<MuzzleFlash>>,
+    mut light: Single<&mut PointLight, With<MuzzleLight>>,
 ) {
     let (weapon, alive) = match local.single() {
         // Drivers have their hands on the controls; swimmers can't shoot either.
@@ -454,6 +504,7 @@ fn animate_viewmodel(
 
     let r = recoil.0;
     **flash = if r > 0.75 { Visibility::Inherited } else { Visibility::Hidden };
+    light.intensity = if alive && !scoped { 10_000.0 * ((r - 0.5) * 2.0).max(0.0) } else { 0.0 };
     recoil.0 = (r - time.delta_secs() * 9.0).max(0.0);
 
     // Reload: dip the gun down and tilt it, then bring it back up.
@@ -486,7 +537,9 @@ pub fn drain_cosmetic_messages(
     mut feed: Query<&mut MessageReceiver<KillFeed>>,
     mut exploded: Query<&mut MessageReceiver<Exploded>>,
     mut pings: Query<&mut MessageReceiver<PingPlaced>>,
+    mut scores: Query<&mut MessageReceiver<ScoreAwarded>>,
 ) {
+    scores.iter_mut().for_each(|mut r| r.receive().for_each(drop));
     pings.iter_mut().for_each(|mut r| r.receive().for_each(drop));
     shots.iter_mut().for_each(|mut r| r.receive().for_each(drop));
     hits.iter_mut().for_each(|mut r| r.receive().for_each(drop));

@@ -7,6 +7,10 @@
     {"kind":"ridge","points":[[138,52],[100,58],[58,50]],"width":18,"height":7},
     {"kind":"ridge","points":[[-138,-52],[-100,-58],[-58,-50]],"width":18,"height":7},
     {"kind":"ridge","points":[[138,-52],[100,-58],[58,-50]],"width":18,"height":7},
+    {"kind":"ridge","points":[[-92,16],[-88,44]],"width":14,"height":5},
+    {"kind":"ridge","points":[[92,-16],[88,-44]],"width":14,"height":5},
+    {"kind":"ridge","points":[[-90,-24],[-94,-48]],"width":14,"height":5},
+    {"kind":"ridge","points":[[90,24],[94,48]],"width":14,"height":5},
     {"kind":"plateau","x":-25,"z":105,"radius":24,"height":6},
     {"kind":"plateau","x":25,"z":-105,"radius":24,"height":6},
     {"kind":"trench","points":[[-28,80],[-24,40],[-24,-40],[-16.8,-78]],"width":6,"depth":2.5},
@@ -123,5 +127,5 @@
     {"kind":"pad","x":25,"z":-128}
   ],
   "crates": {"count":60,"seed":3},
-  "test_range": {"x":45,"z":140,"radius":28}
+  "test_range": {"x":70,"z":140,"radius":28}
 }

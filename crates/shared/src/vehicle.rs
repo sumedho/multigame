@@ -6,7 +6,8 @@
 //!
 //! Ground vehicles float on four spring "hover pads" (raycasts down from their corners), so they
 //! pitch and roll over edges and can be launched off ramps. On top of that are arcade controls:
-//! throttle, yaw steering, sideways grip, a boost and (buggy only) a hop, and a self-righting
+//! throttle, yaw steering, sideways grip, a boost and (buggy only) a hop high enough to clear a
+//! wall or a one-storey building, floating down after it (`glide`), and a self-righting
 //! torque. The gunship has an arcade VTOL flight model instead (see `fly`), and the Wasp its own
 //! (see `fly_bike`): a skimmer that can climb only while it's going fast.
 //!
@@ -52,6 +53,10 @@ pub struct VehicleWeapon {
     /// The second gun (the tank's machine gun) is selected, and its time to the next shot.
     pub coax_active: bool,
     pub coax_cooldown: u16,
+    /// Where the gun is pointing (world yaw and pitch): it swings towards the driver's view at
+    /// the gun's [`GunSpec::traverse`] rate, and shots go where it points. See [`step_turret`].
+    pub aim_yaw: f32,
+    pub aim_pitch: f32,
 }
 
 impl VehicleWeapon {
@@ -74,6 +79,169 @@ impl VehicleWeapon {
         self.ammo += add;
         add > 0
     }
+}
+
+/// Missiles on a vehicle's racks (the gunship's), fired by whoever is in its [`Seat::Weapons`]
+/// seat: one per pull of the trigger, steered towards their crosshair while they keep it held
+/// (`ShotKind::WingMissile`). Server-side, replicated for the HUD. Rearmed on a pad or by an
+/// engineer, like the tank's shells.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct MissileRack {
+    pub ammo: u16,
+    pub cooldown: u16,
+    /// The trigger was down last tick (holding it steers; it doesn't fire the next one).
+    pub held: bool,
+}
+
+/// How many missiles the gunship carries, and the ticks between launches.
+pub const MISSILE_RACK: u16 = 6;
+pub const MISSILE_INTERVAL: u16 = 64;
+/// Where they leave from: the racks under the stub wings (alternating), in the vehicle's frame.
+pub const MISSILE_PYLONS: [Vec3; 2] = [Vec3::new(-1.55, -0.1, -0.3), Vec3::new(1.55, -0.1, -0.3)];
+/// A missile leaves at most this far off the nose (radians); steering does the rest.
+pub const MISSILE_LAUNCH_CONE: f32 = 0.6;
+/// The gunner's sight: a sensor on the nose, in the vehicle's frame. They look (and steer
+/// missiles) from here.
+pub const WEAPONS_SIGHT: Vec3 = Vec3::new(0.0, -0.05, -3.7);
+
+impl MissileRack {
+    /// Full racks for vehicles that have them.
+    pub fn for_vehicle(kind: Vehicle) -> Option<Self> {
+        (kind == Vehicle::Gunship).then_some(Self { ammo: MISSILE_RACK, cooldown: 0, held: false })
+    }
+
+    pub fn needs_ammo(&self) -> bool {
+        self.ammo < MISSILE_RACK
+    }
+
+    /// Load `n` more (up to full racks). Returns whether anything was added.
+    pub fn rearm(&mut self, n: u16) -> bool {
+        let add = n.min(MISSILE_RACK - self.ammo.min(MISSILE_RACK));
+        self.ammo += add;
+        add > 0
+    }
+
+    /// One tick. Returns `true` if a missile leaves: on a fresh pull of the trigger, with one
+    /// left and the last one clear.
+    pub fn step(&mut self, fire: bool) -> bool {
+        self.cooldown = self.cooldown.saturating_sub(1);
+        let pulled = fire && !self.held;
+        self.held = fire;
+        if !pulled || self.cooldown > 0 || self.ammo == 0 {
+            return false;
+        }
+        self.ammo -= 1;
+        self.cooldown = MISSILE_INTERVAL;
+        true
+    }
+}
+
+/// The state of a vehicle's mounted gun ([`VehicleSpec::mount`], the buggy's): fired by whoever
+/// is in its [`Seat::Weapons`] seat, aimed where they look. Server-side, replicated for the HUD
+/// (it isn't on the predicted [`VehicleWeapon`], which is the driver's).
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct MountedGun {
+    pub cooldown: u16,
+    pub heat: u16,
+    pub overheated: bool,
+}
+
+impl MountedGun {
+    pub fn for_vehicle(kind: Vehicle) -> Option<Self> {
+        kind.spec().mount.map(|_| Self::default())
+    }
+
+    /// One tick. Returns `true` if it fires.
+    pub fn step(&mut self, gun: &GunSpec, fire: bool) -> bool {
+        self.cooldown = self.cooldown.saturating_sub(1);
+        self.heat = self.heat.saturating_sub(HEAT_COOL);
+        if self.heat == 0 {
+            self.overheated = false;
+        }
+        if !fire || self.cooldown > 0 || self.overheated {
+            return false;
+        }
+        self.cooldown = gun.interval;
+        self.heat = (self.heat + gun.heat_per_shot).min(HEAT_MAX);
+        self.overheated = self.heat == HEAT_MAX;
+        true
+    }
+}
+
+/// Swing a vehicle's gun towards where its driver is looking, one tick's worth (straight there
+/// for guns with no [`GunSpec::traverse`] limit). Only arithmetic, so the driver's client and the
+/// server agree.
+pub fn step_turret(kind: Vehicle, weapon: &mut VehicleWeapon, look: &Look) {
+    let Some(gun) = kind.spec().gun else {
+        return;
+    };
+    let pitch = look.pitch.clamp(gun.min_pitch, gun.max_pitch);
+    if gun.traverse <= 0.0 {
+        (weapon.aim_yaw, weapon.aim_pitch) = (look.yaw, pitch);
+        return;
+    }
+    let step = gun.traverse * crate::movement::DT;
+    // The short way round.
+    let turn = look.yaw - weapon.aim_yaw;
+    let turn = turn - core::f32::consts::TAU * (turn / core::f32::consts::TAU).round();
+    weapon.aim_yaw += turn.clamp(-step, step);
+    weapon.aim_pitch += (pitch - weapon.aim_pitch).clamp(-step, step);
+}
+
+/// Where a vehicle's gun is pointing, as a view direction (for [`gun_shot`]).
+pub fn turret_look(weapon: &VehicleWeapon) -> Look {
+    Look { yaw: weapon.aim_yaw, pitch: weapon.aim_pitch }
+}
+
+/// How much more a direct hit does for where it lands: `hit` (world) on a vehicle at `pos` /
+/// `rot`, from a shot travelling along `dir`. Into the back, or down onto the top, of a vehicle
+/// with thinner armour there (the tank).
+pub fn armor_factor(kind: Vehicle, pos: Vec3, rot: Quat, hit: Vec3, dir: Vec3) -> f32 {
+    let spec = kind.spec();
+    let inv = rot.inverse();
+    let (at, dir) = (inv * (hit - pos), inv * dir);
+    if at.z > spec.half.z - 0.05 && dir.z < 0.0 {
+        spec.rear_armor
+    } else if at.y > spec.half.y - 0.05 && dir.y < 0.0 {
+        spec.top_armor
+    } else {
+        1.0
+    }
+}
+
+/// The free seat to move to from `current`: the next one round that nobody's in.
+pub fn next_seat(kind: Vehicle, current: Seat, taken: impl Fn(Seat) -> bool) -> Option<Seat> {
+    let seats = kind.spec().seats;
+    let at = seats.iter().position(|(s, _)| *s == current)?;
+    (1..seats.len()).map(|i| seats[(at + i) % seats.len()].0).find(|s| !taken(*s))
+}
+
+/// Seconds between changing seats (so a lone pilot can't flick to the gunner's seat and back).
+pub const SEAT_SWITCH_TICKS: u16 = 96;
+
+/// Where the gunner in a [`Seat::Weapons`] seat looks from.
+pub fn weapons_eye(vehicle_pos: Vec3, vehicle_rot: Quat) -> Vec3 {
+    vehicle_pos + vehicle_rot * WEAPONS_SIGHT
+}
+
+/// `aim`, or as near to it as lies within `cone` radians of `axis`.
+pub fn within_cone(axis: Vec3, aim: Vec3, cone: f32) -> Vec3 {
+    let off = axis.angle_between(aim);
+    if off <= cone {
+        aim
+    } else if cone <= 0.0 {
+        axis
+    } else {
+        (Quat::IDENTITY.slerp(Quat::from_rotation_arc(axis, aim), cone / off) * axis).normalize()
+    }
+}
+
+/// Origin and velocity of the next missile off a rack holding `left` (after this one), aimed
+/// along `look` as far as the launch cone allows.
+pub fn missile_shot(vehicle_pos: Vec3, vehicle_rot: Quat, look: &Look, left: u16) -> (Vec3, Vec3) {
+    let dir = within_cone(vehicle_rot * Vec3::NEG_Z, look_direction(look), MISSILE_LAUNCH_CONE);
+    let origin = vehicle_pos + vehicle_rot * MISSILE_PYLONS[left as usize % 2] + dir * 0.8;
+    (origin, dir * ShotKind::WingMissile.spec().speed)
 }
 
 /// An overheating gun locks at this much heat...
@@ -140,10 +308,13 @@ pub enum Seat {
     Driver,
     /// Rides exposed and fires their own weapon.
     Gunner,
+    /// Works one of the vehicle's weapons instead of their own: the gunship's missiles from its
+    /// front seat ([`MissileRack`]), the buggy's deck gun ([`MountedGun`]).
+    Weapons,
 }
 
 impl Seat {
-    pub const ALL: [Seat; 2] = [Seat::Driver, Seat::Gunner];
+    pub const ALL: [Seat; 3] = [Seat::Driver, Seat::Gunner, Seat::Weapons];
 
     /// Whether you can fire your own weapon from this seat.
     pub fn can_shoot(self) -> bool {
@@ -175,6 +346,11 @@ pub struct GunSpec {
     pub heat_per_shot: u16,
     /// Rounds leave up to this far off the aim (radians; 0 = dead straight). See [`with_spread`].
     pub spread: f32,
+    /// How fast the gun swings round to where its crew is looking (radians a second; 0 = it's
+    /// always there). See [`step_turret`].
+    pub traverse: f32,
+    /// For a `fixed` gun: how far off the nose (radians) it can point to follow the view.
+    pub gimbal: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,6 +370,9 @@ pub struct VehicleSpec {
     pub steer_rate: f32,
     /// Instant upward speed from Space (0 = can't hop).
     pub hop: f32,
+    /// With a driver, it comes down no faster than this (m/s) once off the ground: the buggy's
+    /// hover engines float it down after a hop (0 = it just falls).
+    pub glide: f32,
     /// The seats it has (and where you sit: feet position in its frame).
     pub seats: &'static [(Seat, Vec3)],
     pub gun: Option<GunSpec>,
@@ -204,6 +383,12 @@ pub struct VehicleSpec {
     /// How much of the damage aimed at its riders gets through (1 = all; the Wasp's fairing
     /// shields its rider from half). The vehicle being destroyed with you in it still kills.
     pub rider_damage: f32,
+    /// A gun for whoever is in its [`Seat::Weapons`] seat (the buggy's deck gun): see [`MountedGun`].
+    pub mount: Option<GunSpec>,
+    /// Direct hits from behind, and from above, do this many times the damage (1 = no weak spot):
+    /// see [`armor_factor`].
+    pub rear_armor: f32,
+    pub top_armor: f32,
 }
 
 const BUGGY_PADS: [Vec3; 4] = [
@@ -213,10 +398,10 @@ const BUGGY_PADS: [Vec3; 4] = [
     Vec3::new(0.95, -0.45, 1.65),
 ];
 const TANK_PADS: [Vec3; 4] = [
-    Vec3::new(-1.5, -0.9, -2.5),
-    Vec3::new(1.5, -0.9, -2.5),
-    Vec3::new(-1.5, -0.9, 2.5),
-    Vec3::new(1.5, -0.9, 2.5),
+    Vec3::new(-1.5, -0.75, -2.5),
+    Vec3::new(1.5, -0.75, -2.5),
+    Vec3::new(-1.5, -0.75, 2.5),
+    Vec3::new(1.5, -0.75, 2.5),
 ];
 
 pub const BUGGY_HALF: Vec3 = Vec3::new(1.1, 0.45, 1.9);
@@ -235,32 +420,53 @@ impl Vehicle {
                 density: 80.0,
                 pads: &BUGGY_PADS,
                 hover_rest: 1.0,
-                engine: 15.0,
-                boost: 24.0,
+                engine: 20.0,
+                boost: 32.0,
                 reverse: 0.55,
                 drag: 0.6,
                 grip: 5.0,
                 steer_rate: 2.2,
-                hop: 6.0,
+                // Over a wall or a one-storey building (about 6 m up), then float down.
+                hop: 11.0,
+                glide: 3.0,
                 seats: const {
                     &[
                         // Sitting: feet down inside the chassis, head and shoulders above it.
                         (Seat::Driver, Vec3::new(-0.45, -0.55, -0.35)),
-                        // Standing on the rear deck, more exposed.
-                        (Seat::Gunner, Vec3::new(0.0, -0.1, 1.15)),
+                        // Standing on the rear deck at its gun, more exposed.
+                        (Seat::Weapons, Vec3::new(0.0, -0.1, 1.15)),
                     ]
                 },
                 gun: None,
                 coax: None,
                 roadkill_speed: 7.0,
                 rider_damage: 1.0,
+                // The gun on the rear deck, worked by whoever stands at it.
+                mount: Some(GunSpec {
+                    shot: ShotKind::Mounted,
+                    // Like the tank's machine gun: bursts, or it overheats (about 4 s).
+                    interval: 6,
+                    pivot: Vec3::new(0.0, 1.15, 0.7),
+                    barrel: 0.9,
+                    min_pitch: -0.5,
+                    max_pitch: 0.9,
+                    fixed: false,
+                    magazine: 0,
+                    heat_per_shot: 60,
+                    spread: 0.012,
+                    traverse: 0.0,
+                    gimbal: 0.0,
+                }),
+                rear_armor: 1.0,
+                top_armor: 1.0,
             },
             Vehicle::Tank => VehicleSpec {
                 name: "Tank",
-                half: Vec3::new(1.7, 0.9, 2.8),
+                // Low and wide: with the turret it stands 2.25 m.
+                half: Vec3::new(1.7, 0.75, 2.8),
                 max_health: 1500,
                 // About 5 tonnes: it shoves buggies around.
-                density: 150.0,
+                density: 180.0,
                 pads: &TANK_PADS,
                 hover_rest: 0.9,
                 engine: 7.0,
@@ -270,19 +476,20 @@ impl Vehicle {
                 grip: 8.0,
                 steer_rate: 1.1,
                 hop: 0.0,
+                glide: 0.0,
                 seats: const {
                     &[
                         // Inside the hull, fully protected.
                         (Seat::Driver, Vec3::new(0.0, -1.5, 0.4)),
                         // Head and shoulders out of the top hatch.
-                        (Seat::Gunner, Vec3::new(0.8, 0.25, 1.2)),
+                        (Seat::Gunner, Vec3::new(0.8, 0.1, 1.2)),
                     ]
                 },
                 gun: Some(GunSpec {
                     shot: ShotKind::Shell,
                     // 2.5s reload.
                     interval: 160,
-                    pivot: Vec3::new(0.0, 1.3, -0.2),
+                    pivot: Vec3::new(0.0, 1.1, -0.2),
                     barrel: 3.8,
                     min_pitch: -0.25,
                     // About 49 degrees: up at the hilltops, the tower and the mast's lookout.
@@ -292,6 +499,8 @@ impl Vehicle {
                     magazine: 12,
                     heat_per_shot: 0,
                     spread: 0.0,
+                    traverse: 1.6,
+                    gimbal: 0.0,
                 }),
                 // The coaxial machine gun, beside the cannon and aimed with it: for infantry.
                 coax: Some(GunSpec {
@@ -299,7 +508,7 @@ impl Vehicle {
                     // ~10.7 rounds a second, a little scattered; it overheats after about 4 s of
                     // steady fire (then it's locked for ~2.5 s), so fire it in bursts.
                     interval: 6,
-                    pivot: Vec3::new(0.0, 1.45, -0.2),
+                    pivot: Vec3::new(0.0, 1.2, -0.2),
                     barrel: 2.4,
                     min_pitch: -0.25,
                     max_pitch: 0.85,
@@ -307,9 +516,14 @@ impl Vehicle {
                     magazine: 0,
                     heat_per_shot: 60,
                     spread: 0.012,
+                    traverse: 1.6,
+                    gimbal: 0.0,
                 }),
                 roadkill_speed: 4.0,
                 rider_damage: 1.0,
+                mount: None,
+                rear_armor: 1.75,
+                top_armor: 1.4,
             },
             Vehicle::Gunship => VehicleSpec {
                 name: "Gunship",
@@ -326,12 +540,15 @@ impl Vehicle {
                 grip: 0.0,
                 steer_rate: 0.0,
                 hop: 0.0,
+                glide: 0.0,
                 seats: const {
                     &[
-                        // The pilot sits in the enclosed cockpit.
-                        (Seat::Driver, Vec3::new(0.0, -0.8, -1.4)),
-                        // A door gunner in the open side door.
-                        (Seat::Gunner, Vec3::new(1.5, -0.7, 0.4)),
+                        // A tandem cockpit: the pilot sits behind and above...
+                        (Seat::Driver, Vec3::new(0.0, -0.75, -1.05)),
+                        // ...the gunner, low in the nose, who fires the wing missiles. (Both low
+                        // enough that the hull, not the crew, takes what's fired at it: only the
+                        // pilot's head, under the taller canopy, shows above the collision box.)
+                        (Seat::Weapons, Vec3::new(0.0, -1.0, -2.25)),
                     ]
                 },
                 gun: Some(GunSpec {
@@ -346,18 +563,24 @@ impl Vehicle {
                     // Bursts: about 4s of steady fire (28 rounds) overheats it.
                     heat_per_shot: 90,
                     spread: 0.0,
+                    traverse: 3.5,
+                    gimbal: 0.0,
                 }),
                 coax: None,
                 roadkill_speed: 12.0,
                 rider_damage: 1.0,
+                mount: None,
+                rear_armor: 1.0,
+                top_armor: 1.0,
             },
             Vehicle::Bike => VehicleSpec {
                 name: "Wasp",
-                half: Vec3::new(0.55, 0.45, 1.5),
+                // A slim open hull for two, one behind the other.
+                half: Vec3::new(0.55, 0.45, 1.8),
                 // Light armour: a rocket (just), a tank shell plus a bit, or about 34 rifle hits.
                 max_health: 400,
                 // About 180 kg.
-                density: 60.0,
+                density: 50.0,
                 pads: &[],
                 hover_rest: BIKE_RIDE_HEIGHT,
                 // Top speed engine / drag: 40 m/s, 72 boosting.
@@ -369,17 +592,21 @@ impl Vehicle {
                 grip: 1.0,
                 steer_rate: 2.0,
                 hop: 0.0,
+                glide: 0.0,
                 seats: const {
                     &[
-                        // Astride it, leaning forward.
-                        (Seat::Driver, Vec3::new(0.0, -0.3, 0.3)),
+                        // Sitting down in the hull like in a canoe (the sitting pose has its
+                        // hips 0.95 m above its origin), the rider in front...
+                        (Seat::Driver, Vec3::new(0.0, -1.05, -0.4)),
+                        // ...and a passenger behind, who fires their own weapon.
+                        (Seat::Gunner, Vec3::new(0.0, -1.05, 0.8)),
                     ]
                 },
                 gun: Some(GunSpec {
                     shot: ShotKind::Pulse,
                     // 16 rounds a second.
                     interval: 4,
-                    pivot: Vec3::new(0.0, -0.1, -1.4),
+                    pivot: Vec3::new(0.0, -0.1, -1.7),
                     barrel: 0.3,
                     min_pitch: -1.0,
                     max_pitch: 1.0,
@@ -388,18 +615,31 @@ impl Vehicle {
                     // About 6 s of steady fire overheats it.
                     heat_per_shot: 34,
                     // A little scatter, so a fast, twitchy bike can still land its rounds.
-                    spread: 0.022,
+                    spread: 0.014,
+                    traverse: 0.0,
+                    // It follows the crosshair a few degrees off the nose, so small corrections
+                    // don't mean swinging the whole craft round.
+                    gimbal: 0.14,
                 }),
                 coax: None,
                 roadkill_speed: 10.0,
                 rider_damage: 0.5,
+                mount: None,
+                rear_armor: 1.0,
+                top_armor: 1.0,
             },
         }
     }
 
-    /// Whether it has this seat (the Wasp has no gunner's).
+    /// Whether it has this seat (only the gunship has a weapons station; it has no gunner's).
     pub fn has_seat(self, seat: Seat) -> bool {
         self.spec().seats.iter().any(|(s, _)| *s == seat)
+    }
+
+    /// Whether whoever is in this seat is sitting down (their hitbox is then just the upper body:
+    /// see `weapon::player_hit_in`), not standing.
+    pub fn seat_sits(self, seat: Seat) -> bool {
+        matches!((self, seat), (Vehicle::Buggy | Vehicle::Gunship, Seat::Driver) | (Vehicle::Bike, _) | (Vehicle::Gunship, Seat::Weapons))
     }
 
     /// Half the size of its collision box.
@@ -433,6 +673,11 @@ const HOVER_STIFFNESS: f32 = 8.0;
 const HOVER_DAMPING: f32 = 2.2;
 /// Unattended ground vehicles slide to a stop.
 const PARKED_BRAKE: f32 = 2.5;
+/// Gravity (Avian's default), and how much of it a gliding buggy holds up, and how hard it
+/// brakes a fall faster than its `glide` speed.
+const GRAVITY: f32 = 9.81;
+const GLIDE_HOLD: f32 = 0.8;
+const GLIDE_CATCH: f32 = 15.0;
 const STEER_RESPONSE: f32 = 9.0;
 const UPRIGHT_STRENGTH: f32 = 22.0;
 const UPRIGHT_DAMPING: f32 = 5.0;
@@ -580,7 +825,7 @@ fn drive(entity: Entity, s: &VehicleSpec, forces: &mut ForcesItem, input: Option
 
     // Hover pads: a damped spring per corner, pushing straight up.
     let filter = SpatialQueryFilter::from_excluded_entities([entity]);
-    let mut contacts = 0;
+    let (mut contacts, mut pushing) = (0, 0);
     for pad in s.pads {
         let p = pos + rot * *pad;
         // Hover pads push off the ground, or off water (so hover vehicles skim across it).
@@ -594,6 +839,7 @@ fn drive(entity: Entity, s: &VehicleSpec, forces: &mut ForcesItem, input: Option
         if compression <= 0.0 {
             continue;
         }
+        pushing += 1;
         let point_vel = forces.velocity_at_point(p).y;
         let accel = (HOVER_STIFFNESS * compression - HOVER_DAMPING * point_vel).clamp(0.0, 60.0);
         forces.apply_linear_acceleration_at_point(Vec3::Y * accel, p);
@@ -601,6 +847,12 @@ fn drive(entity: Entity, s: &VehicleSpec, forces: &mut ForcesItem, input: Option
     let grounded = contacts >= 2;
 
     upright(forces, Vec3::Y);
+    // With a driver, the hover engines slow a fall until the pads take its weight: most of
+    // gravity held up on the way down, and no faster than `glide`.
+    if s.glide > 0.0 && input.is_some() && pushing == 0 && vel.y < 0.0 {
+        let hold = GRAVITY * GLIDE_HOLD + ((-s.glide - vel.y) * GLIDE_CATCH).max(0.0);
+        forces.apply_linear_acceleration(Vec3::Y * hold);
+    }
     if !grounded {
         return; // No control in the air.
     }
@@ -868,7 +1120,7 @@ pub fn vehicle_shot(kind: Vehicle, pos: Vec3, rot: Quat, look: &Look) -> Option<
 
 /// Origin and velocity of a shot from one of a vehicle's guns.
 pub fn gun_shot(gun: &GunSpec, pos: Vec3, rot: Quat, look: &Look) -> (ShotKind, Vec3, Vec3) {
-    let dir = if gun.fixed { rot * Vec3::NEG_Z } else { gun_aim(gun, look) };
+    let dir = if gun.fixed { within_cone(rot * Vec3::NEG_Z, look_direction(look), gun.gimbal) } else { gun_aim(gun, look) };
     let origin = pos + rot * gun.pivot + dir * gun.barrel;
     (gun.shot, origin, dir * gun.shot.spec().speed)
 }
@@ -945,6 +1197,38 @@ mod tests {
 
     fn fire_for(kind: Vehicle, w: &mut VehicleWeapon, ticks: u32) -> u32 {
         (0..ticks).map(|_| step_vehicle_gun(kind, w, true, 0) as u32).sum()
+    }
+
+    #[test]
+    fn missiles_go_one_per_pull_until_the_racks_are_empty() {
+        let mut rack = MissileRack::for_vehicle(Vehicle::Gunship).unwrap();
+        assert!(MissileRack::for_vehicle(Vehicle::Tank).is_none());
+        // Held down: just the one.
+        assert_eq!((0..400).filter(|_| rack.step(true)).count(), 1);
+        // Pulled again and again (faster than they can leave): the rest, spaced out.
+        let mut fired = 0;
+        for tick in 0..(MISSILE_INTERVAL as u32 * 2 * MISSILE_RACK as u32) {
+            fired += rack.step(tick % 2 == 0) as u16;
+        }
+        assert_eq!(fired, MISSILE_RACK - 1);
+        assert_eq!(rack.ammo, 0);
+        assert!(rack.rearm(2) && rack.ammo == 2);
+        assert!(rack.rearm(99) && rack.ammo == MISSILE_RACK);
+        assert!(!rack.rearm(1));
+    }
+
+    #[test]
+    fn a_missile_leaves_within_the_launch_cone() {
+        let (pos, rot) = (Vec3::new(3.0, 20.0, -4.0), Quat::from_rotation_y(0.7));
+        let nose = rot * Vec3::NEG_Z;
+        // Looking ahead: where you look.
+        let ahead = Look { yaw: 0.9, pitch: -0.2 };
+        let (_, vel) = missile_shot(pos, rot, &ahead, 0);
+        assert!(vel.normalize().dot(look_direction(&ahead)) > 0.999);
+        // Looking behind: as far round as the cone allows, never back through the aircraft.
+        let behind = Look { yaw: 0.7 + 3.0, pitch: 0.0 };
+        let (_, vel) = missile_shot(pos, rot, &behind, 1);
+        assert!((nose.angle_between(vel) - MISSILE_LAUNCH_CONE).abs() < 1e-3);
     }
 
     #[test]

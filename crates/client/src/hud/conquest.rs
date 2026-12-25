@@ -190,7 +190,7 @@ fn update_badges(
 
 fn update_score(local: Query<&Score, With<LocalPlayer>>, mut text: Single<&mut Text, With<ScoreText>>) {
     if let Ok(score) = local.single() {
-        text.0 = format!("{} KILLS   {} DEATHS", score.kills, score.deaths);
+        text.0 = format!("SCORE {}     {} KILLS   {} DEATHS", score.points, score.kills, score.deaths);
     }
 }
 

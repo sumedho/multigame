@@ -12,7 +12,7 @@ use shared::conquest::{ControlPoint, POINT_COUNT, PointState, Team};
 use shared::map::SupplyKind;
 use shared::protocol::*;
 use shared::supply::*;
-use shared::vehicle::{Seated, Vehicle, VehicleHealth, VehicleWeapon};
+use shared::vehicle::{MissileRack, Seated, Vehicle, VehicleHealth, VehicleWeapon};
 use shared::weapon::MAX_HEALTH;
 
 pub struct SuppliesPlugin;
@@ -140,14 +140,14 @@ fn resupply_players(
 
 /// Vehicles parked on a pad their side holds rearm and slowly repair.
 fn resupply_vehicles(
-    mut vehicles: Query<(Entity, &Vehicle, &av::Position, &mut VehicleHealth, &mut VehicleWeapon)>,
+    mut vehicles: Query<(Entity, &Vehicle, &av::Position, &mut VehicleHealth, &mut VehicleWeapon, Option<&mut MissileRack>)>,
     crew: Query<(&Seated, &Team)>,
     points: Query<(&ControlPoint, &PointState)>,
     timeline: Res<LocalTimeline>,
 ) {
     let tick = timeline.tick().0;
     let owners = owners(&points);
-    for (vehicle, kind, pos, mut hp, mut weapon) in &mut vehicles {
+    for (vehicle, kind, pos, mut hp, mut weapon, rack) in &mut vehicles {
         let Some(pad) = supplies().iter().find(|s| s.kind == SupplyKind::Pad && on_pad(s.pos, *kind, pos.0)) else {
             continue;
         };
@@ -160,6 +160,9 @@ fn resupply_vehicles(
         }
         if tick.is_multiple_of(PAD_REARM_TICKS) {
             weapon.rearm(*kind, 1);
+            if let Some(mut rack) = rack.filter(|r| r.needs_ammo()) {
+                rack.rearm(1);
+            }
         }
         if tick.is_multiple_of(PAD_REPAIR_TICKS) && hp.0 > 0 {
             hp.0 = (hp.0 + 1).min(kind.max_health());

@@ -21,18 +21,20 @@ from mathutils import Matrix, Quaternion, Vector
 
 # name: (base colour sRGB, roughness, metallic, emission strength)
 PALETTE = {
-    "PaintGrey": ((0.47, 0.50, 0.53), 0.65, 0.15, 0.0),  # gunship
-    "PaintOlive": ((0.40, 0.44, 0.35), 0.75, 0.10, 0.0),  # tank
-    "PaintSand": ((0.66, 0.58, 0.43), 0.75, 0.10, 0.0),  # buggy
-    "PaintWasp": ((0.80, 0.56, 0.14), 0.45, 0.25, 0.0),  # the Wasp bike
+    "PaintGraphite": ((0.30, 0.33, 0.37), 0.55, 0.3, 0.0),  # tank, gunship
+    "PaintSlate": ((0.44, 0.48, 0.52), 0.55, 0.3, 0.0),  # buggy, Wasp
     "Trim": ((0.30, 0.32, 0.34), 0.6, 0.3, 0.0),  # secondary panels
     "Dark": ((0.11, 0.12, 0.13), 0.55, 0.5, 0.0),  # metal, guns, intakes
     "Rubber": ((0.07, 0.07, 0.08), 0.9, 0.0, 0.0),
+    # Guns: bare machined metal for receivers and barrels, a matt polymer for furniture.
+    "GunMetal": ((0.21, 0.23, 0.26), 0.42, 0.65, 0.0),
+    "Polymer": ((0.10, 0.105, 0.115), 0.8, 0.05, 0.0),
     "Glass": ((0.10, 0.16, 0.20), 0.08, 0.6, 0.0),
     "Glow": ((0.25, 0.90, 1.00), 0.4, 0.0, 6.0),  # engines, hover pads, energy cells
     "Hazard": ((0.85, 0.62, 0.12), 0.6, 0.0, 0.0),  # warning stripes
     "Light": ((1.00, 0.85, 0.55), 0.4, 0.0, 4.0),  # lamps
-    # Players: "Team" pieces are recoloured in the game to the player's team colour.
+    # "Team" pieces are recoloured in the game to the team colour: a player's plates, and the
+    # light lines of the tank and buggy (which take their crew's colour).
     "Team": ((0.80, 0.80, 0.80), 0.6, 0.1, 0.0),
     "TeamGlow": ((0.90, 0.90, 0.90), 0.4, 0.0, 3.0),
     "Armor": ((0.20, 0.22, 0.24), 0.55, 0.35, 0.0),
@@ -148,6 +150,23 @@ class Part:
             else:
                 rings.append(rect_ring(cx, cy, z, hw, hh, ch))
         self.ring_strip(rings, mat, cap_start, cap_end)
+
+    def hull(self, sections, mat, cx=0.0, cap_start=True, cap_end=True):
+        """A hull lofted along Z through sections (z, profile), symmetric about x = cx. A profile
+        is the right-hand half of the cross-section, bottom to top, as (x offset, y) points (the
+        same number in every section): e.g. bottom edge, shoulder, deck edge for a faceted wedge."""
+        rings = []
+        for z, profile in sections:
+            right = [V(cx + x, y, z) for x, y in profile]
+            left = [V(cx - x, y, z) for x, y in reversed(profile)]
+            rings.append(right + left)
+        self.ring_strip(rings, mat, cap_start, cap_end)
+
+    def strip(self, points, half_w, half_h, mat):
+        """A thin bar following a line of points that runs mostly along Z: light lines along a
+        hull's edges."""
+        rings = [rect_ring(x, y, z, half_w, half_h, 0.0) for x, y, z in points]
+        self.ring_strip(rings, mat)
 
     def cylinder(self, a, b, radius, mat, sides=8, radius_b=None):
         """A cylinder (or cone, with radius_b) from point a to point b."""

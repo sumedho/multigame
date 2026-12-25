@@ -7617,10 +7617,12 @@ dependencies = [
  "bevy",
  "clap",
  "lightyear",
+ "rustls",
  "serde",
  "serde_json",
  "shared",
  "tiny_http",
+ "tokio",
  "wtransport",
 ]
 

@@ -13,6 +13,8 @@ use bevy::world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady};
 use shared::vehicle::Vehicle;
 use shared::weapon::WeaponKind;
 
+use crate::model_material::{Detail, ModelMaterial, model_material};
+
 pub struct ModelsPlugin;
 
 impl Plugin for ModelsPlugin {
@@ -29,6 +31,7 @@ impl Plugin for ModelsPlugin {
         embedded_asset!(app, "models/grenade_launcher.glb");
         embedded_asset!(app, "models/soldier.glb");
         app.init_resource::<TintMaterials>()
+            .init_resource::<DetailMaterials>()
             .add_systems(PreStartup, load_models)
             .add_observer(on_model_ready)
             .add_systems(Update, retint);
@@ -77,6 +80,19 @@ impl Models {
             }
             .clone(),
         )
+    }
+}
+
+impl Models {
+    /// How a model's surfaces are detailed (see `model_material.rs`).
+    fn detail(&self, asset: &Handle<WorldAsset>) -> Detail {
+        if asset == &self.soldier {
+            Detail::SOLDIER
+        } else if [&self.buggy, &self.tank, &self.gunship, &self.wasp].contains(&asset) {
+            Detail::VEHICLE
+        } else {
+            Detail::GUN
+        }
     }
 }
 
@@ -163,59 +179,89 @@ struct TeamPaint {
 }
 
 #[derive(Resource, Default)]
-struct TintMaterials(HashMap<([u8; 4], bool), Handle<StandardMaterial>>);
+struct TintMaterials(HashMap<([u8; 4], bool), Handle<ModelMaterial>>);
 
 impl TintMaterials {
-    fn get(&mut self, color: Color, glow: bool, materials: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
+    fn get(&mut self, color: Color, glow: bool, materials: &mut Assets<ModelMaterial>) -> Handle<ModelMaterial> {
         let key = (color.to_srgba().to_u8_array(), glow);
         self.0
             .entry(key)
             .or_insert_with(|| {
                 materials.add(if glow {
-                    StandardMaterial { base_color: color, emissive: LinearRgba::from(color) * 4.0, ..default() }
+                    model_material(StandardMaterial { base_color: color, emissive: LinearRgba::from(color) * 4.0, ..default() }, Detail::GLOW)
                 } else {
-                    StandardMaterial { base_color: color, perceptual_roughness: 0.6, metallic: 0.1, ..default() }
+                    model_material(StandardMaterial { base_color: color, perceptual_roughness: 0.6, metallic: 0.1, ..default() }, Detail::PAINT)
                 })
             })
             .clone()
     }
 }
 
-/// A model has spawned: find its recolourable parts.
+/// The models' own materials, redone as [`ModelMaterial`]s (by source material and detail).
+#[derive(Resource, Default)]
+struct DetailMaterials(HashMap<(AssetId<StandardMaterial>, [u32; 3]), Handle<ModelMaterial>>);
+
+/// A model has spawned: give its parts the detailed model material (see `model_material.rs`),
+/// and find its recolourable parts.
+#[allow(clippy::too_many_arguments)]
 fn on_model_ready(
     ready: On<WorldInstanceReady>,
-    tints: Query<&TeamTint>,
+    roots: Query<(Option<&TeamTint>, Option<&WorldAssetRoot>)>,
     children: Query<&Children>,
-    names: Query<&GltfMaterialName>,
-    mut cache: ResMut<TintMaterials>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    parts: Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
+    models: Option<Res<Models>>,
+    mut tint_cache: ResMut<TintMaterials>,
+    mut detail_cache: ResMut<DetailMaterials>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<ModelMaterial>>,
     mut commands: Commands,
 ) {
     let root = ready.entity;
-    let Ok(tint) = tints.get(root) else {
+    let Ok((tint, asset)) = roots.get(root) else {
         return;
     };
+    let detail = match (&models, asset) {
+        (Some(models), Some(asset)) => models.detail(&asset.0),
+        _ => Detail::VEHICLE,
+    };
     for e in children.iter_descendants(root) {
-        let Ok(name) = names.get(e) else {
+        let Ok((MeshMaterial3d(source), name)) = parts.get(e) else {
             continue;
         };
-        let glow = match name.0.as_str() {
-            "Team" => false,
-            "TeamGlow" => true,
-            _ => continue,
+        let glow = match name.map(|n| n.0.as_str()) {
+            Some("Team") => Some(false),
+            Some("TeamGlow") => Some(true),
+            _ => None,
         };
-        commands
-            .entity(e)
-            .insert((TeamPaint { root, glow }, MeshMaterial3d(cache.get(tint.0, glow, &mut materials))));
+        if let (Some(glow), Some(tint)) = (glow, tint) {
+            commands
+                .entity(e)
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert((TeamPaint { root, glow }, MeshMaterial3d(tint_cache.get(tint.0, glow, &mut materials))));
+            continue;
+        }
+        let Some(base) = standard.get(source) else {
+            continue;
+        };
+        // Glowing and see-through parts stay as they are.
+        if base.emissive != LinearRgba::BLACK || base.alpha_mode != AlphaMode::Opaque {
+            continue;
+        }
+        let handle = detail_cache
+            .0
+            .entry((source.id(), detail.key()))
+            .or_insert_with(|| materials.add(model_material(base.clone(), detail)))
+            .clone();
+        commands.entity(e).remove::<MeshMaterial3d<StandardMaterial>>().insert(MeshMaterial3d(handle));
     }
 }
 
 /// Follow team changes.
 fn retint(
     changed: Query<(Entity, &TeamTint), Changed<TeamTint>>,
-    mut parts: Query<(&TeamPaint, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut parts: Query<(&TeamPaint, &mut MeshMaterial3d<ModelMaterial>)>,
     mut cache: ResMut<TintMaterials>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<ModelMaterial>>,
 ) {
     for (root, tint) in &changed {
         for (paint, mut material) in &mut parts {
@@ -256,7 +302,7 @@ mod tests {
             assert!(nodes.iter().any(|n| n == bone), "soldier.glb has no '{bone}' node");
         }
         let anims: Vec<_> = json["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
-        for anim in ["idle", "run", "sprint", "jump", "sit", "death"] {
+        for anim in ["idle", "run", "sprint", "jump", "sit", "ride", "death", "facedown"] {
             assert!(anims.contains(&anim), "soldier.glb has no '{anim}' animation (has {anims:?})");
         }
     }
