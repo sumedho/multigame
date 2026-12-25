@@ -184,6 +184,13 @@ fn main() {
     if let Some(graphics) = &args.graphics {
         settings.graphics = graphics.clone();
     }
+    // (So the start menu shows what was asked for.)
+    if let Some(class) = &args.class {
+        settings.class = class.clone();
+    }
+    if let Some(team) = &args.team {
+        settings.team = team.clone();
+    }
     if args.skip_menu() && args.name.is_none() && !settings.name.is_empty() {
         args.name = Some(settings.name.clone());
     }

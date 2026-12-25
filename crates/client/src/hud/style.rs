@@ -29,12 +29,21 @@ fn load_fonts(mut fonts: ResMut<Assets<Font>>, mut commands: Commands) {
 #[derive(Resource)]
 pub struct HudFonts(#[allow(dead_code)] [Handle<Font>; 3]);
 
-/// The HUD is laid out for an 800-pixel-tall window and scaled to fit.
-fn scale_with_window(window: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
+/// The HUD is laid out for an 800-pixel-tall window and scaled to fit. The start menu may go
+/// smaller than the HUD, since all of it has to fit.
+fn scale_with_window(
+    window: Query<&Window, With<PrimaryWindow>>,
+    offscreen: Option<Res<crate::Offscreen>>,
+    state: Res<State<crate::GameState>>,
+    mut scale: ResMut<UiScale>,
+) {
     let Ok(window) = window.single() else {
         return;
     };
-    let s = (window.height() / 800.0).clamp(0.75, 1.8);
+    // Screenshots and benchmarks draw into an image of their own size, not the (hidden) window.
+    let height = if offscreen.is_some() { crate::offscreen_size()[1] as f32 } else { window.height() };
+    let smallest = if *state.get() == crate::GameState::Menu { 0.45 } else { 0.75 };
+    let s = (height / 800.0).clamp(smallest, 1.8);
     if (scale.0 - s).abs() > 0.01 {
         scale.0 = s;
     }

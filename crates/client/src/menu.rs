@@ -146,13 +146,12 @@ fn spawn_menu(mut commands: Commands, settings: Res<Settings>, args: Res<Args>) 
                 row(panel, "Class", |r| {
                     r.spawn(button(Action::Class, 3, 240.0)).with_child((Label::Class, Text::new(""), font(18.0)));
                 });
-                panel.spawn((
-                    Label::ClassBlurb,
-                    Text::new(""),
-                    font(13.0),
-                    TextColor(DIM),
-                    Node { margin: UiRect::left(px(150)), min_height: px(34), ..default() },
-                ));
+                // In a column of its own exact width: with a margin instead, its height is measured
+                // as if it had the whole panel's width, and it ran into the row below. Room for the
+                // longest, so the rows don't move as you click through the classes.
+                panel
+                    .spawn(Node { margin: UiRect::left(px(150)), width: px(314), min_height: px(50), flex_shrink: 0.0, ..default() })
+                    .with_child((Label::ClassBlurb, Text::new(""), font(13.0), TextColor(DIM)));
                 row(panel, "Volume", |r| {
                     r.spawn(button(Action::VolumeDown, 4, 44.0)).with_child((Text::new("-"), font(20.0)));
                     r.spawn((Label::Volume, Text::new(""), font(18.0), Node { width: px(80), ..default() }))
@@ -280,10 +279,10 @@ fn class_of(settings: &Settings) -> Class {
 
 fn blurb(class: Class) -> &'static str {
     match class {
-        Class::Assault => "Plasma rifle (right mouse zooms 2x), and a grenade launcher (2): it lobs grenades in an arc that burst on impact once they've flown 12 m. Aim with the range marks on its sight. G throws a hand grenade (2).",
-        Class::Engineer => "Carbine, and a guided launcher (2): hold the trigger to steer the rocket, or hold it on an enemy aircraft to lock on and fire a homing missile. G repairs (and reloads) a vehicle you're next to, otherwise sticks a demolition charge (3) on whatever you're looking at; F sets them off. Charges blow holes in walls and bridges, and go off under enemy vehicles.",
+        Class::Assault => "Plasma rifle, and a grenade launcher (2): aim with the range marks on its sight; grenades arm after 12 m. G throws a hand grenade.",
+        Class::Engineer => "Carbine, and a rocket launcher (2): hold fire to steer, or to lock onto aircraft. G repairs a vehicle or sticks a charge on a wall; F sets charges off.",
         Class::Medic => "Carbine. Hold G to heal and hand ammo to the nearest teammate who needs it, or heal yourself.",
-        Class::Recon => "Marksman rifle (right mouse to zoom), and an SMG (2) for close quarters: deadly up close, weak past 15 m. Hold G for the jetpack.",
+        Class::Recon => "Marksman rifle, and an SMG (2): deadly up close, weak past 15 m. Hold G for the jetpack.",
     }
 }
 
