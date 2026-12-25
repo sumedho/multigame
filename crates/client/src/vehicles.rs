@@ -148,6 +148,10 @@ fn aim_turrets(
             None => (0.0, 0.0),
         };
         turret.rotation = Quat::from_rotation_y(yaw);
+        // A gun on a ring is carried round it.
+        if let Some(gun) = spec.mount {
+            turret.translation = gun.pivot_towards(turret.rotation * Vec3::NEG_Z);
+        }
         for c in children.iter() {
             if let Ok(mut b) = barrels.get_mut(c) {
                 b.rotation = Quat::from_rotation_x(pitch);

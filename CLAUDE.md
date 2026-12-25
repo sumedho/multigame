@@ -383,6 +383,9 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   each tick, and shots, the HUD's landing ring and the model use that (`turret_look`), never the
   look itself. Bots hold fire until it has come round. The Wasp's fixed gun instead follows the
   view within `GunSpec::gimbal` of the nose (`vehicle::within_cone`).
+- **The buggy's deck gun is on a ring** (`GunSpec::ring`, `GunSpec::pivot_towards`): its pivot runs
+  round a rail with the gunner in the middle, so it's always 0.45 m in front of them and the
+  `gunner` pose's hands stay on its grips. Use `pivot_towards`, not `pivot`, for where it is.
 - **Armour** (`vehicle::armor_factor`, `VehicleSpec::rear_armor` / `top_armor`): direct hits into
   the tank's rear do 1.75x, down onto its top 1.4x; splash is unaffected. Tests that shoot a tank
   need to know which way it's facing.

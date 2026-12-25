@@ -552,7 +552,7 @@ def buggy(spec):
         for i in range(3):
             body.box((s * 0.955, 0.04 + i * 0.08, 0.402), (0.12, 0.018, 0.02), "Trim")
 
-    # -- the bed: treads, a turntable for the gun, rails, stowage
+    # -- the bed: treads, rails, stowage
     body.box((0, gy + 0.006, 1.22), (0.9, 0.012, 1.26), "Trim")
     for i in range(6):
         body.box((0, gy + 0.016, 1.0 + i * 0.15), (0.8, 0.014, 0.03), "Dark")
@@ -579,23 +579,41 @@ def buggy(spec):
         body.box((s * 0.47, 0.06, z + 0.012), (0.06, 0.12, 0.03), "Light", chamfer=0.01)
     body.cylinder((-0.52, 0.16, hz - 0.12), (-0.52, 0.24, hz - 0.12), 0.03, "Dark", sides=6)
     body.limb([((-0.52, 0.22, hz - 0.12), 0.009, 0.009), ((-0.53, 0.85, hz - 0.08), 0.007, 0.007), ((-0.55, 1.35, hz + 0.04), 0.004, 0.004)], "Dark", up=(1, 0, 0))
+    # The gun's ring: a rail round the gunner at waist height, on four legs.
+    ring, rail_y = spec["mount"]["ring"], gy + 0.93
+    centre = V(px, rail_y, pz + ring)
+    turn = lambda a: V(math.sin(a), 0, -math.cos(a))
+    count = 20
+    hoops = []
+    for i in range(count + 1):
+        out = turn(2 * math.pi * i / count)
+        hoops.append([centre + out * (ring + 0.032 * math.cos(t)) + V(0, 0.028 * math.sin(t), 0) for t in (2 * math.pi * (k + 0.5) / 6 for k in range(6))])
+    body.ring_strip(hoops, "Trim", cap_start=False, cap_end=False)
+    for i in range(4):
+        out = turn(math.pi / 4 + math.pi / 2 * i)
+        body.limb([(centre + out * ring, 0.024, 0.024), (centre + out * (ring + 0.03) + V(0, -0.5, 0), 0.024, 0.024), (V(px, gy, pz + ring) + out * (ring + 0.10), 0.028, 0.028)], "Trim", up=(-out.z, 0, out.x))
+        body.box(V(px, gy + 0.02, pz + ring) + out * (ring + 0.10), (0.12, 0.03, 0.12), "Dark", chamfer=0.02)
     obj = body.to_object()
 
-    # The deck gun, on a post in front of whoever stands at it: "Turret" turns, "Barrel" tilts.
+    # The deck gun, on a carriage that runs round the ring: "Turret" turns, and the game carries it
+    # round so it's always in front of the gunner (`GunSpec::pivot_towards`); "Barrel" tilts.
     length = spec["mount"]["barrel"]
     turret = Part("Turret")
-    turret.cylinder((px, gy, pz), (px, gy + 0.05, pz), 0.21, "Trim", sides=12)
-    turret.cylinder((px, gy + 0.05, pz), (px, gy + 0.09, pz), 0.17, "Dark", sides=12)
-    turret.cylinder((px, gy + 0.08, pz), (px, gy + 0.55, pz), 0.095, "Trim", sides=8, radius_b=0.06)
-    turret.cylinder((px, gy + 0.5, pz), (px, py - 0.12, pz), 0.045, "Dark", sides=8)
-    for i in range(3):  # braces round the foot
-        a = 2 * math.pi * i / 3 + math.pi / 2
-        turret.limb([((px + 0.17 * math.cos(a), gy + 0.08, pz + 0.17 * math.sin(a)), 0.018, 0.018), ((px + 0.06 * math.cos(a), gy + 0.38, pz + 0.06 * math.sin(a)), 0.018, 0.018)], "Dark", up=(math.cos(a), 0, math.sin(a)))
-    turret.cylinder((px, py - 0.30, pz), (px, py - 0.18, pz), 0.07, "Trim", sides=8)
-    turret.mirror_x(lambda s: turret.limb([((px, py - 0.17, pz), 0.03, 0.05), ((px + s * 0.12, py - 0.13, pz), 0.03, 0.05), ((px + s * 0.125, py + 0.03, pz), 0.02, 0.045)], "Dark", up=(0, 0, 1)))  # yoke
+    turret.box((px, rail_y, pz), (0.24, 0.10, 0.12), "Trim", chamfer=0.02)  # the carriage, on its rollers
+    turret.mirror_x(lambda s: turret.cylinder((px + s * 0.09, rail_y + 0.045, pz + 0.05), (px + s * 0.09, rail_y + 0.045, pz - 0.05), 0.03, "Dark", sides=8))
+    turret.cylinder((px, rail_y + 0.04, pz), (px, py - 0.12, pz), 0.055, "Dark", sides=8, radius_b=0.045)
+    turret.mirror_x(lambda s: turret.limb([((px, py - 0.15, pz), 0.03, 0.05), ((px + s * 0.12, py - 0.12, pz), 0.03, 0.05), ((px + s * 0.125, py + 0.03, pz), 0.02, 0.045)], "Dark", up=(0, 0, 1)))  # yoke
+
+    # Spade grips, on the carriage: they stay put as the gun tilts, and the "gunner" pose in
+    # soldier.py has its hands on them.
+    def grips(s):
+        turret.limb([((px + s * 0.125, py - 0.10, pz + 0.03), 0.016, 0.02), ((px + s * 0.15, py - 0.07, pz + 0.13), 0.016, 0.016), ((px + s * 0.13, py - 0.07, pz + 0.19), 0.016, 0.016)], "Dark")
+        turret.cylinder((px + s * 0.13, py - 0.10, pz + 0.19), (px + s * 0.13, py + 0.05, pz + 0.19), 0.021, "Rubber", sides=6)
+
+    turret.mirror_x(grips)
     t_obj = turret.to_object(origin=pivot, parent=obj)
     barrel = Part("Barrel")
-    barrel.loft([(pz - 0.30, px, py, 0.055, 0.065, 0.02), (pz - 0.20, px, py, 0.075, 0.085, 0.025), (pz + 0.14, px, py, 0.075, 0.085, 0.025), (pz + 0.22, px, py - 0.01, 0.05, 0.06, 0.02)], "Dark")
+    barrel.loft([(pz - 0.30, px, py, 0.055, 0.065, 0.02), (pz - 0.20, px, py, 0.075, 0.085, 0.025), (pz + 0.08, px, py, 0.075, 0.085, 0.025), (pz + 0.14, px, py - 0.01, 0.05, 0.06, 0.02)], "Dark")
     barrel.box((px, py + 0.088, pz - 0.04), (0.10, 0.03, 0.30), "Trim", chamfer=0.01)
     barrel.box((px, py + 0.106, pz - 0.04), (0.035, 0.014, 0.24), "TeamGlow")
     # A finned jacket, the barrel, and a slotted brake.
@@ -615,9 +633,6 @@ def buggy(spec):
         for quad in ((0, 1, 4, 5), (1, 2, 3, 4)):
             barrel.ring_strip([[a[i] for i in quad], [b[i] for i in quad]], panel)
         barrel.box((px + s * 0.21, py - 0.02, pz - 0.235), (0.09, 0.04, 0.012), "Hazard")
-        # Spade grips.
-        barrel.limb([((px + s * 0.05, py - 0.02, pz + 0.18), 0.014, 0.014), ((px + s * 0.10, py - 0.02, pz + 0.30), 0.014, 0.014)], "Dark")
-        barrel.cylinder((px + s * 0.10, py - 0.08, pz + 0.30), (px + s * 0.10, py + 0.05, pz + 0.30), 0.021, "Rubber", sides=6)
     barrel.mirror_x(shield)
     barrel.box((px - 0.17, py - 0.06, pz - 0.02), (0.15, 0.20, 0.24), "Olive", chamfer=0.02)  # ammo, and its feed
     barrel.box((px - 0.17, py + 0.045, pz - 0.02), (0.16, 0.02, 0.25), "Trim", chamfer=0.008)

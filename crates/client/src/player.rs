@@ -461,6 +461,11 @@ fn place_remote_players(
         // upper body to look); anyone else faces where they look.
         transform.rotation = match seat {
             Some((kind, seat, _, vrot)) if kind.seat_sits(seat) => vrot,
+            // At a ring-mounted gun: standing on the deck as it tilts, squarely behind the gun.
+            Some((kind, Seat::Weapons, _, vrot)) if let Some(gun) = kind.spec().mount => {
+                let aim = vrot.inverse() * shared::vehicle::gun_aim(&gun, look);
+                vrot * Quat::from_rotation_y((-aim.x).atan2(-aim.z))
+            }
             _ => Quat::from_rotation_y(look.yaw),
         };
         // (The dead are hidden by `soldier.rs`, which leaves their body behind as a corpse.)

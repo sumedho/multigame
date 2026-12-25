@@ -10,7 +10,7 @@ Named nodes the game uses:
   pitched with it), "head".
 - "WeaponSocket" (on the chest): the gun goes here, origin at its grip, pointing forward.
 
-Animations (glTF names): idle, run, sprint, jump, sit, ride, drive, pilot, death (falling onto the back),
+Animations (glTF names): idle, run, sprint, jump, sit, ride, drive, pilot, gunner, death (falling onto the back),
 facedown (falling face down). The game plays run/sprint faster or
 slower with speed, and backwards when backpedalling.
 """
@@ -53,6 +53,8 @@ HAND_TARGETS = {
 # in vehicles.py), elbows down and out.
 CONTROLS = {
     "drive": {"R": ((0.15, 1.06, -0.40), (0.42, 0.95, -0.1)), "L": ((-0.15, 1.06, -0.40), (-0.42, 0.95, -0.1))},
+    # At the deck gun, standing: `0.45 - 0.19` m ahead, at the height of the grips.
+    "gunner": {"R": ((0.13, 1.225, -0.26), (0.45, 1.05, 0.05)), "L": ((-0.13, 1.225, -0.26), (-0.45, 1.05, 0.05))},
     "pilot": {"R": ((0.19, 1.20, -0.42), (0.45, 1.0, -0.1)), "L": ((-0.19, 1.20, -0.42), (-0.45, 1.0, -0.1))},
 }
 HAND_REACH = 0.07  # from the wrist to the middle of the palm
@@ -350,6 +352,9 @@ def actions():
     drive = [(0, seat, {}), (10, seat, {})]
     crouch = {"spine": (-9, 0, 0), "chest": (-7, 0, 0), "head": (13, 0, 0)}
     pilot = [(0, merged(legs_out, crouch), {}), (10, merged(legs_out, crouch), {})]
+    # Braced behind the deck gun: one foot forward, knees soft.
+    braced = {"thigh.L": (16, 0, 5), "shin.L": (-14, 0, 0), "thigh.R": (-10, 0, -7), "shin.R": (-10, 0, 0), "foot.R": (12, 0, 0), "head": (-5, 0, 0)}
+    gunner = [(f, merged(braced, {"chest": (-3 + 1.5 * math.sin(2 * math.pi * f / 60), 0, 0)}), {"hips": (0, -0.02, 0)}) for f in (0, 15, 30, 45, 60)]
     fallen = {
         "hips": (85, 0, 0),
         "spine": (8, 0, 0),
@@ -396,13 +401,14 @@ def actions():
         ("ride", 10, True, ride),
         ("drive", 10, True, drive),
         ("pilot", 10, True, pilot),
+        ("gunner", 60, True, gunner),
         ("death", 24, False, death),
         ("facedown", 24, False, death_front),
     ]
 
 
 # Frames rendered by `build.py --preview`: (action, frame).
-PREVIEWS = [("idle", 0), ("run", 5), ("sprint", 4), ("jump", 0), ("sit", 0), ("ride", 0), ("drive", 0), ("pilot", 0), ("death", 24), ("facedown", 24)]
+PREVIEWS = [("idle", 0), ("run", 5), ("sprint", 4), ("jump", 0), ("sit", 0), ("ride", 0), ("drive", 0), ("pilot", 0), ("gunner", 0), ("death", 24), ("facedown", 24)]
 
 
 # ---------------------------------------------------------------------------------------------

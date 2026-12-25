@@ -351,6 +351,10 @@ pub struct GunSpec {
     pub traverse: f32,
     /// For a `fixed` gun: how far off the nose (radians) it can point to follow the view.
     pub gimbal: f32,
+    /// Radius (m) of the rail it runs round, for a gun on a ring mount: whoever works it stands in
+    /// the middle, `ring` behind the `pivot`, and it's always in front of them (0 = it turns on
+    /// the spot).
+    pub ring: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -456,6 +460,7 @@ impl Vehicle {
                     spread: 0.012,
                     traverse: 0.0,
                     gimbal: 0.0,
+                    ring: 0.45,
                 }),
                 rear_armor: 1.0,
                 top_armor: 1.0,
@@ -501,6 +506,7 @@ impl Vehicle {
                     spread: 0.0,
                     traverse: 1.6,
                     gimbal: 0.0,
+                    ring: 0.0,
                 }),
                 // The coaxial machine gun, beside the cannon and aimed with it: for infantry.
                 coax: Some(GunSpec {
@@ -518,6 +524,7 @@ impl Vehicle {
                     spread: 0.012,
                     traverse: 1.6,
                     gimbal: 0.0,
+                    ring: 0.0,
                 }),
                 roadkill_speed: 4.0,
                 rider_damage: 1.0,
@@ -565,6 +572,7 @@ impl Vehicle {
                     spread: 0.0,
                     traverse: 3.5,
                     gimbal: 0.0,
+                    ring: 0.0,
                 }),
                 coax: None,
                 roadkill_speed: 12.0,
@@ -620,6 +628,7 @@ impl Vehicle {
                     // It follows the crosshair a few degrees off the nose, so small corrections
                     // don't mean swinging the whole craft round.
                     gimbal: 0.14,
+                    ring: 0.0,
                 }),
                 coax: None,
                 roadkill_speed: 10.0,
@@ -1088,6 +1097,15 @@ pub fn gun_aim(gun: &GunSpec, look: &Look) -> Vec3 {
     look_direction(&Look { yaw: look.yaw, pitch: look.pitch.clamp(gun.min_pitch, gun.max_pitch) })
 }
 
+impl GunSpec {
+    /// Where the gun's pivot is on the vehicle when it's aiming along `dir` (both in the hull's
+    /// frame): its `pivot`, carried round the ring if it's on one.
+    pub fn pivot_towards(&self, dir: Vec3) -> Vec3 {
+        let ahead = dir.with_y(0.0).normalize_or(Vec3::NEG_Z);
+        self.pivot + (Vec3::Z + ahead) * self.ring
+    }
+}
+
 /// Scatter a shot's direction by up to `gun.spread`, picked from the tick it's fired on (not true
 /// randomness), so the shooter's own client draws its tracers where the server's rounds really go.
 pub fn with_spread(gun: &GunSpec, dir: Vec3, tick: u32) -> Vec3 {
@@ -1122,7 +1140,7 @@ pub fn vehicle_shot(kind: Vehicle, pos: Vec3, rot: Quat, look: &Look) -> Option<
 /// Origin and velocity of a shot from one of a vehicle's guns.
 pub fn gun_shot(gun: &GunSpec, pos: Vec3, rot: Quat, look: &Look) -> (ShotKind, Vec3, Vec3) {
     let dir = if gun.fixed { within_cone(rot * Vec3::NEG_Z, look_direction(look), gun.gimbal) } else { gun_aim(gun, look) };
-    let origin = pos + rot * gun.pivot + dir * gun.barrel;
+    let origin = pos + rot * gun.pivot_towards(rot.inverse() * dir) + dir * gun.barrel;
     (gun.shot, origin, dir * gun.shot.spec().speed)
 }
 
@@ -1198,6 +1216,25 @@ mod tests {
 
     fn fire_for(kind: Vehicle, w: &mut VehicleWeapon, ticks: u32) -> u32 {
         (0..ticks).map(|_| step_vehicle_gun(kind, w, true, 0) as u32).sum()
+    }
+
+    #[test]
+    fn a_ring_mounted_gun_stays_in_front_of_its_gunner() {
+        let spec = Vehicle::Buggy.spec();
+        let gun = spec.mount.unwrap();
+        let (_, feet) = *spec.seats.iter().find(|(s, _)| *s == Seat::Weapons).unwrap();
+        // Straight ahead (and with nothing to go by, straight up) it's where the spec says.
+        assert!(gun.pivot_towards(Vec3::NEG_Z).distance(gun.pivot) < 1e-5);
+        assert!(gun.pivot_towards(Vec3::Y).distance(gun.pivot) < 1e-5);
+        for dir in [Vec3::NEG_Z, Vec3::X, Vec3::Z, Vec3::new(-1.0, 0.7, 0.4)] {
+            let from_gunner = gun.pivot_towards(dir) - feet;
+            let ahead = dir.with_y(0.0).normalize();
+            assert!((from_gunner.with_y(0.0) - ahead * gun.ring).length() < 1e-4, "aiming {dir}: {from_gunner}");
+            assert_eq!(gun.pivot_towards(dir).y, gun.pivot.y);
+        }
+        // Guns that turn on the spot don't move.
+        let tank = Vehicle::Tank.spec().gun.unwrap();
+        assert_eq!(tank.pivot_towards(Vec3::X), tank.pivot);
     }
 
     #[test]

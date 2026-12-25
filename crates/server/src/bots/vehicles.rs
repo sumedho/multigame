@@ -376,7 +376,7 @@ pub(super) fn man_gun(bot: &mut Bot, me: Entity, team: Team, v: &VehicleInfo, se
     let Some(gun) = v.kind.spec().mount else {
         return input;
     };
-    let pivot = v.pos + v.rot * gun.pivot;
+    let pivot = v.pos + v.rot * gun.pivot_towards(v.rot.inverse() * shared::vehicle::gun_aim(&gun, &bot.aim));
     let enemy = if settings.shoot { spot_enemy(bot, me, team, pivot, 70.0, world) } else { None };
     track(bot, enemy.as_ref());
     bot.gunner.idle = if v.driver || enemy.is_some() { 0 } else { bot.gunner.idle + 1 };

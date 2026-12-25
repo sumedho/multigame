@@ -49,6 +49,8 @@ enum Anim {
     /// The same two, with the hands on the controls: the buggy's driver, the Wasp's rider.
     Drive,
     Pilot,
+    /// Standing at the buggy's deck gun, hands on its grips.
+    Gunner,
     /// Falling onto the back...
     Death,
     /// ...and face down.
@@ -56,7 +58,7 @@ enum Anim {
 }
 
 impl Anim {
-    const ALL: [Anim; 10] = [
+    const ALL: [Anim; 11] = [
         Anim::Idle,
         Anim::Run,
         Anim::Sprint,
@@ -65,9 +67,15 @@ impl Anim {
         Anim::Ride,
         Anim::Drive,
         Anim::Pilot,
+        Anim::Gunner,
         Anim::Death,
         Anim::Facedown,
     ];
+
+    /// Hands on something other than their own weapon, which is stowed.
+    fn hands_full(self) -> bool {
+        matches!(self, Anim::Drive | Anim::Pilot | Anim::Gunner)
+    }
 
     fn seated(self) -> bool {
         matches!(self, Anim::Sit | Anim::Ride | Anim::Drive | Anim::Pilot)
@@ -83,6 +91,7 @@ impl Anim {
             Anim::Ride => "ride",
             Anim::Drive => "drive",
             Anim::Pilot => "pilot",
+            Anim::Gunner => "gunner",
             Anim::Death => "death",
             Anim::Facedown => "facedown",
         }
@@ -440,6 +449,10 @@ fn choose_animations(
         if sits && driving {
             rig.pitch = look.pitch.clamp(-0.25, 0.25);
         }
+        if matches!(seat, Some((Vehicle::Buggy, Seat::Weapons))) {
+            // Upright at the gun: its grips don't tilt with it.
+            rig.pitch = 0.0;
+        }
         let (anim, rate) = if let Some((clip, _)) = falls {
             (clip, 1.0)
         } else if let Some((kind, seat)) = seat {
@@ -447,6 +460,7 @@ fn choose_animations(
                 // Down in the Wasp's hull, legs out under the deck.
                 (Vehicle::Bike, Seat::Driver) => (Anim::Pilot, 1.0),
                 (Vehicle::Bike, _) => (Anim::Ride, 1.0),
+                (Vehicle::Buggy, Seat::Weapons) => (Anim::Gunner, 1.0),
                 (Vehicle::Buggy, Seat::Driver) => (Anim::Drive, 1.0),
                 _ if kind.seat_sits(seat) => (Anim::Sit, 1.0),
                 _ => (Anim::Idle, 1.0),
@@ -644,7 +658,7 @@ fn pose_bones(rigs: Query<&Rig>, mut transforms: Query<&mut Transform>) {
 }
 
 /// Put the right gun in each soldier's hands (it changes with class). The dead drop theirs, and
-/// whoever's driving has it stowed.
+/// whoever's driving or at a vehicle's gun has it stowed.
 fn swap_weapons(
     mut rigs: Query<(&mut Rig, &Weapon)>,
     models: Res<Models>,
@@ -656,7 +670,7 @@ fn swap_weapons(
             continue;
         };
         if let Some(Ok(mut vis)) = rig.weapon.map(|(_, gun)| visibility.get_mut(gun)) {
-            let held = rig.alive && !matches!(rig.current, Some(Anim::Drive | Anim::Pilot));
+            let held = rig.alive && !rig.current.is_some_and(Anim::hands_full);
             vis.set_if_neq(if held { Visibility::Inherited } else { Visibility::Hidden });
         }
         if rig.weapon.is_some_and(|(kind, _)| kind == weapon.kind) {
