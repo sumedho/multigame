@@ -6,15 +6,9 @@ use bevy::prelude::*;
 use shared::level;
 
 use crate::block::{BlockMaterial, Style, block_material};
+use crate::look::look;
 
 pub struct WorldPlugin;
-
-/// The sky's colour at the horizon (see `sky.rs`), also the fog's, so distant things fade into it.
-pub const HORIZON: Color = Color::srgb(0.70, 0.80, 0.88);
-
-/// Towards the sun (not normalised): where the directional light comes from, and where the sky
-/// draws the sun.
-pub const SUN: Vec3 = Vec3::new(30.0, 60.0, 20.0);
 
 /// Sci-fi-ish palette, indexed by `Block::palette`: colour, surface style (see `block.rs`), edge
 /// wear, grime at the bottom, and the seams' / alternate bands' colour multiplier.
@@ -46,7 +40,7 @@ fn palette() -> [BlockMaterial; level::PALETTE_COUNT] {
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ClearColor(HORIZON))
+        app.insert_resource(ClearColor(look().horizon))
             .insert_resource(DirectionalLightShadowMap { size: 2048 })
             .add_systems(Startup, spawn_world)
             .add_observer(grade_camera)
@@ -102,12 +96,12 @@ fn grade_camera(add: On<Add<crate::player::FpsCamera>>, mut images: ResMut<Asset
     use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
     let sky = images.add(sky_light());
     commands.entity(add.entity).insert((
-        bevy::light::EnvironmentMapLight { diffuse_map: sky.clone(), specular_map: sky, intensity: 1700.0, ..default() },
+        bevy::light::EnvironmentMapLight { diffuse_map: sky.clone(), specular_map: sky, intensity: look().ambient_strength, ..default() },
         Tonemapping::TonyMcMapface,
         ColorGrading {
-            global: ColorGradingGlobal { post_saturation: 1.15, ..default() },
-            shadows: ColorGradingSection { contrast: 1.1, ..default() },
-            midtones: ColorGradingSection { contrast: 1.2, ..default() },
+            global: ColorGradingGlobal { post_saturation: look().saturation, ..default() },
+            shadows: ColorGradingSection { contrast: look().contrast[0], saturation: look().shadow_saturation, ..default() },
+            midtones: ColorGradingSection { contrast: look().contrast[1], ..default() },
             highlights: ColorGradingSection { saturation: 0.9, ..default() },
         },
         bevy::post_process::effect_stack::Vignette { intensity: 0.22, radius: 1.0, smoothness: 3.0, ..default() },
@@ -122,9 +116,7 @@ fn sky_light() -> Image {
     use bevy::asset::RenderAssetUsages;
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
     const N: usize = 16;
-    let zenith = Vec3::new(0.60, 0.68, 0.84);
-    let horizon = Vec3::new(0.80, 0.81, 0.82);
-    let ground = Vec3::new(0.42, 0.41, 0.34);
+    let [zenith, horizon, ground] = look().ambient;
     let mut data = Vec::with_capacity(N * N * 6 * 4);
     for face in 0..6 {
         for row in 0..N {
@@ -176,12 +168,12 @@ fn spawn_world(
         // A warm afternoon sun (against the cool sky fill, so lit and shaded sides differ in
         // colour as well as brightness).
         DirectionalLight {
-            color: Color::srgb(1.0, 0.93, 0.82),
-            illuminance: 11_000.0,
+            color: look().sun_color,
+            illuminance: look().sunlight,
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_translation(SUN).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_translation(look().sun).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder { maximum_distance: SHADOW_DISTANCE, ..default() }.build(),
     ));
 
@@ -210,10 +202,10 @@ fn spawn_world(
         let long = if w >= d { Vec3::X * w / 4.0 } else { Vec3::Z * d / 4.0 };
         let centre = Vec3::new(st.x, ground, st.z);
         let lights: Vec<(Vec3, f32)> = match st.kind {
-            shared::map::StructureKind::House => (0..2).map(|floor| (centre + Vec3::Y * (2.6 + floor as f32 * 3.2), 14.0)).collect(),
-            shared::map::StructureKind::Hab => vec![(centre + Vec3::Y * 2.5, 10.0)],
-            shared::map::StructureKind::Depot => vec![(centre + long + Vec3::Y * 5.0, 16.0), (centre - long + Vec3::Y * 5.0, 16.0)],
-            shared::map::StructureKind::Hangar => vec![(centre + long + Vec3::Y * 6.5, 18.0), (centre - long + Vec3::Y * 6.5, 18.0)],
+            shared::map::StructureKind::House => (0..2).map(|floor| (centre + Vec3::Y * (1.5 + floor as f32 * 3.2), 14.0)).collect(),
+            shared::map::StructureKind::Hab => vec![(centre + Vec3::Y * 1.5, 10.0)],
+            shared::map::StructureKind::Depot => vec![(centre + long + Vec3::Y * 3.0, 16.0), (centre - long + Vec3::Y * 3.0, 16.0)],
+            shared::map::StructureKind::Hangar => vec![(centre + long + Vec3::Y * 4.0, 18.0), (centre - long + Vec3::Y * 4.0, 18.0)],
             _ => vec![],
         };
         for (at, range) in lights {
@@ -419,7 +411,7 @@ fn fly_debris(time: Res<Time>, mut debris: Query<(Entity, &mut Debris, &mut Tran
 /// quite total (so the nearest mountains still show through it).
 pub fn fog() -> DistanceFog {
     DistanceFog {
-        color: HORIZON,
+        color: look().horizon,
         directional_light_color: Color::srgba(1.0, 0.88, 0.7, 0.35),
         directional_light_exponent: 10.0,
         falloff: FogFalloff::from_visibility_squared(1100.0),
@@ -444,7 +436,7 @@ fn terrain_mesh() -> Mesh {
                 let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize();
                 let centre = (tri[0] + tri[1] + tri[2]) / 3.0;
                 // A little per-triangle variation, so the low-poly facets read.
-                let jitter = (((centre.x * 12.9898 + centre.z * 78.233).sin() * 43758.547).fract() - 0.5) * 0.05;
+                let jitter = (((centre.x * 12.9898 + centre.z * 78.233).sin() * 43758.547).fract() - 0.5) * look().facets;
                 let color = ground_color(centre.y, n.y, jitter);
                 for v in tri {
                     positions.push(v.to_array());
@@ -463,12 +455,10 @@ fn terrain_mesh() -> Mesh {
 }
 
 pub fn ground_color(height: f32, up: f32, jitter: f32) -> [f32; 4] {
-    let sand = Vec3::new(0.62, 0.58, 0.42);
-    let grass = Vec3::new(0.33, 0.47, 0.30);
-    let high_grass = Vec3::new(0.42, 0.50, 0.32);
+    let &crate::look::Look { sand, grass, high_grass, rock, .. } = look();
     // Rock in layers: warm and cool strata a few metres thick, the way low-poly cliffs are drawn.
     let strata = ((height / 3.4 + jitter * 1.5).rem_euclid(1.0) < 0.5) as u8 as f32;
-    let rock = Vec3::new(0.50, 0.46, 0.40).lerp(Vec3::new(0.41, 0.40, 0.39), strata);
+    let rock = rock[0].lerp(rock[1], strata);
     let base = if height < -9.0 {
         sand.lerp(grass, ((height + 12.0) / 3.0).clamp(0.0, 1.0))
     } else {

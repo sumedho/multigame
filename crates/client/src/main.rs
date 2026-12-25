@@ -49,6 +49,7 @@ mod ground;
 mod model_material;
 mod effects;
 mod explosions;
+mod look;
 mod mapsync;
 
 use bevy::prelude::*;

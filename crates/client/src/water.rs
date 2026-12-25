@@ -59,7 +59,7 @@ impl MaterialExtension for Water {
     }
 }
 
-fn linear(r: f32, g: f32, b: f32, a: f32) -> Vec4 {
+fn linear([r, g, b, a]: [f32; 4]) -> Vec4 {
     Vec4::from_array(LinearRgba::from(Color::srgba(r, g, b, a)).to_f32_array())
 }
 
@@ -129,9 +129,9 @@ fn spawn_water(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mat
         },
         extension: Water {
             settings: WaterSettings {
-                shallow: linear(0.22, 0.6, 0.64, 0.7),
-                deep: linear(0.04, 0.18, 0.34, 0.94),
-                foam: linear(0.85, 0.95, 0.97, 0.9),
+                shallow: linear(crate::look::look().water[0]),
+                deep: linear(crate::look::look().water[1]),
+                foam: linear([0.85, 0.95, 0.97, 0.9]),
                 params: Vec4::new(2.2, 0.25, 1.0, 0.0),
             },
         },

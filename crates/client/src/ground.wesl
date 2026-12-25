@@ -19,6 +19,9 @@ import bevy_pbr::render::{
 struct GroundSettings {
     // xy: world x, z of the map's corner; z: 1 / its size (m).
     area: vec4<f32>,
+    // rgb: what the colour's multiplied by in the lush and the dry patches.
+    lush: vec4<f32>,
+    dry: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -61,7 +64,7 @@ fn fragment(
     let grass = smoothstep(0.66, 0.82, n.y);
     let broad = noise2(p.xz / 47.0 + 3.1) * 0.65 + noise2(p.xz / 13.0 + 17.3) * 0.35;
     let dry = smoothstep(0.38, 0.72, broad);
-    let tint = mix(vec3<f32>(0.8, 1.0, 0.82), vec3<f32>(1.22, 1.08, 0.72), dry);
+    let tint = mix(ground.lush.rgb, ground.dry.rgb, dry);
     color *= mix(vec3<f32>(1.0), tint, grass);
     color *= 1.0 + grass * 0.3 * (noise2(p.xz / 4.3 + 41.0) - 0.5);
 

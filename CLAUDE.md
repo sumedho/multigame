@@ -62,8 +62,8 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   `PingRequest`; the server (`pings.rs`) rate-limits it and sends `PingPlaced` to that team's
   players only. Bots queue spots in `PingQueue`. Events: `pinged`.
 - **Scenery look** (client, cosmetic only): `sky.rs` (a sky dome with its own shader `sky.wesl`
-  following the camera: gradient, sun where the `DirectionalLight` is (`world::SUN`), clouds; and
-  three rings of low-poly mountains beyond the map edge; the fog is the sky's `HORIZON` colour),
+  following the camera: gradient, sun where the `DirectionalLight` is (`Look::sun`), clouds; and
+  three rings of low-poly mountains beyond the map edge; the fog is the sky's `horizon` colour),
   `block.rs` (the blocks' material: `block.wesl` adds worn edges, grime and panels / bands / rock
   per palette entry, worked out per pixel from each box face's 0..1 UVs and world position),
   `chunks.rs` (the blocks, trim and dressing merged into one mesh per look per 64 m square, about
@@ -80,10 +80,15 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   (or in a helper called from one): Chrome's WebGPU rejects them in non-uniform control flow,
   native (naga) doesn't, and one bad shader quits the whole game in the browser. Test a shader
   change in the browser (`scripts/package.sh` then the served page, or `trunk serve`).
+- **Each map's look** (`look.rs`): the colours of ground, sky, clouds, sun, ambient light, grade
+  and far mountains, picked by map (`of_map`: golden late afternoon on Highlands and Atoll,
+  overcast on Narrows). Change scenery colours there, not where they're used. Keep the grade's
+  contrast low: it works per channel, and too much turned shaded grass emerald and ceilings black.
+  Keep the ground clear of the team colours, and a low sun to the north or south (a test checks).
 - **Light and materials** (cosmetic, no extra geometry): the camera (`world::grade_camera`) has
   an environment map made in code (`sky_light`: sky blue above, ground below) as its ambient
   light, so shaded sides keep their colour (the `GlobalAmbientLight` is only a little fill), plus
-  a colour grade and a light vignette; the sun is warm. The terrain's material (`ground.rs` +
+  a colour grade and a light vignette. The terrain's material (`ground.rs` +
   `ground.wesl`) adds lush / dry patches and speckle on grass, streaks on rock, damp banks, and a
   contact shadow round blocks' feet, from a map baked at startup (not updated as blocks fall).
   Models (vehicles, guns, soldiers) get `model_material.rs` + `model.wesl` (panel seams in the

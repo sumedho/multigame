@@ -39,6 +39,9 @@ pub struct GroundDetail {
 struct GroundSettings {
     /// xy: world x, z of the map's corner; z: 1 / its size (m); w: unused.
     area: Vec4,
+    /// rgb: what the colour's multiplied by in the lush and the dry patches.
+    lush: Vec4,
+    dry: Vec4,
 }
 
 impl MaterialExtension for GroundDetail {
@@ -53,7 +56,10 @@ pub fn ground_material(images: &mut Assets<Image>) -> GroundMaterial {
     ExtendedMaterial {
         base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, ..default() },
         extension: GroundDetail {
-            settings: GroundSettings { area: Vec4::new(origin, origin, 1.0 / size, 0.0) },
+            settings: GroundSettings { area: Vec4::new(origin, origin, 1.0 / size, 0.0),
+                lush: crate::look::look().lush.extend(0.0),
+                dry: crate::look::look().dry.extend(0.0),
+            },
             map: images.add(image),
         },
     }

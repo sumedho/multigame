@@ -17,7 +17,7 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
 use crate::player::FpsCamera;
-use crate::world::{HORIZON, SUN};
+use crate::look::look;
 
 pub struct SkyPlugin;
 
@@ -31,8 +31,6 @@ impl Plugin for SkyPlugin {
     }
 }
 
-/// Overhead.
-const ZENITH: Color = Color::srgb(0.26, 0.50, 0.84);
 /// Seen only through gaps low down.
 const BELOW: Color = Color::srgb(0.58, 0.66, 0.70);
 /// The sky sphere's radius: inside the camera's far plane (1000 m), beyond everything else.
@@ -76,17 +74,17 @@ fn linear(c: Color) -> Vec4 {
 
 /// The sky's material settings.
 fn sky_settings() -> SkySettings {
-    let sun = SUN.normalize();
+    let sun = look().sun.normalize();
     SkySettings {
-        zenith: linear(ZENITH),
-        horizon: linear(HORIZON),
+        zenith: linear(look().zenith),
+        horizon: linear(look().horizon),
         ground: linear(BELOW),
         // HDR, so the disc blooms; w: how strong the haze towards it is.
-        sun_color: Vec4::new(9.0, 7.6, 5.6, 0.035),
+        sun_color: (Vec3::new(9.0, 7.6, 5.6) * look().disc).extend(0.035),
         // The disc is about 1.3 degrees across.
         sun_dir: sun.extend(0.99975),
-        cloud_lit: linear(Color::srgb(0.98, 0.98, 0.97)).with_w(0.6),
-        cloud_shade: linear(Color::srgb(0.70, 0.76, 0.86)).with_w(0.006),
+        cloud_lit: linear(look().cloud[0]).with_w(look().clear),
+        cloud_shade: linear(look().cloud[1]).with_w(0.006),
     }
 }
 
@@ -203,12 +201,16 @@ fn to_edge(dir: Vec2) -> f32 {
     shared::map::map().half_size / dir.x.abs().max(dir.y.abs())
 }
 
+fn srgb(c: Vec3) -> LinearRgba {
+    Color::srgb(c.x, c.y, c.z).into()
+}
+
 fn ring_mesh(ring: &Ring) -> Mesh {
     let n = ring.segments;
-    let sun = SUN.normalize();
-    let horizon = LinearRgba::from(HORIZON);
-    let grass = LinearRgba::from(Color::srgb(0.40, 0.52, 0.34));
-    let rock = LinearRgba::from(Color::srgb(0.47, 0.47, 0.50));
+    let sun = look().sun.normalize();
+    let horizon = LinearRgba::from(look().horizon);
+    let grass = srgb(look().mountains[0]);
+    let rock = srgb(look().mountains[1]);
     let snow = LinearRgba::from(Color::srgb(0.93, 0.95, 0.98));
     // Rows from the foot up: (distance out from the foot, fraction of the crest's height).
     let rows = [(0.0, -0.4), (0.45, 0.55), (1.0, 1.0)];
