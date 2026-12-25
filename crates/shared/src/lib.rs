@@ -34,8 +34,10 @@ pub const SEND_INTERVAL: Duration = Duration::from_millis(33);
 
 pub const SERVER_PORT: u16 = 5888;
 
-/// Netcode.io protocol id: bump this whenever the protocol changes incompatibly.
-pub const PROTOCOL_ID: u64 = 0x5C1F_0001;
+/// Netcode.io protocol id: a hash of this crate's source, the maps and `Cargo.lock`, worked out by
+/// `build.rs`. Prediction needs the same code on both sides, not just the same messages, so a
+/// client and a server built from different source don't connect.
+pub const PROTOCOL_ID: u64 = include!(concat!(env!("OUT_DIR"), "/protocol_id.rs"));
 /// Netcode.io private key. Dev only: a real deployment issues connect tokens from a backend
 /// and keeps this secret on the server.
 pub const DEV_PRIVATE_KEY: [u8; 32] = [0; 32];

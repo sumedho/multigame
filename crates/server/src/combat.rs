@@ -1045,7 +1045,7 @@ fn respawn_players(
     mut log: ResMut<EventLog>,
     mut commands: Commands,
 ) {
-    let spawnable = crate::conquest::spawnable(&points);
+    let spawnable = shared::conquest::spawnable(points);
     // Who's alive where, for spawning out of the enemy's sight.
     let living: Vec<(Team, Vec3)> = players.iter().filter(|q| q.6.is_alive()).map(|q| (*q.2, q.7.0)).collect();
     for (player, id, team, input, mut class, mut gadget, mut health, mut pos, mut vel, mut look, mut weapon, mut loadout, mut history) in

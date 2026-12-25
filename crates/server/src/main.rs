@@ -5,7 +5,7 @@
 //! stays the same). Once listening it prints one machine-readable line:
 //!
 //! ```text
-//! READY port=5888 dev_api=http://127.0.0.1:5899 admin=http://127.0.0.1:5890 digest=ABCD... map=highlands url=http://localhost:8090/#digest=ABCD...&map=highlands
+//! READY port=5888 dev_api=http://127.0.0.1:5899 admin=http://127.0.0.1:5890 digest=ABCD... map=highlands protocol=0123... url=http://localhost:8090/#digest=ABCD...&map=highlands
 //! ```
 //!
 //! `--map <id>` picks the map (`shared::map::MAPS`: highlands, atoll, narrows). Clients learn it
@@ -354,7 +354,7 @@ fn on_started(
         native_command: native,
         dev_api: dev_api.clone(),
     });
-    println!("READY port={} dev_api={dev_api} admin={admin} digest={digest} map={map} url={url}", args.port);
+    println!("READY port={} dev_api={dev_api} admin={admin} digest={digest} map={map} protocol={:016x} url={url}", args.port, shared::PROTOCOL_ID);
 }
 
 /// An IPv6 address in brackets, for a URL.

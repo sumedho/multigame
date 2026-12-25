@@ -551,6 +551,7 @@ fn aim_down_sights(
 fn predict_vehicle_gun(
     driver: Query<(&Seated, &ActionState<PlayerInput>, &Health), (With<LocalPlayer>, With<Predicted>)>,
     mut vehicles: Query<(&Vehicle, &av::Position, &av::Rotation, &mut shared::vehicle::VehicleWeapon), With<Predicted>>,
+    matches: Query<&shared::conquest::MatchState>,
     rollback: Option<Res<Rollback>>,
     timeline: Res<LocalTimeline>,
     mut shots: ResMut<PendingLocalShots>,
@@ -566,7 +567,10 @@ fn predict_vehicle_gun(
     };
     // (As on the server: the gun swings round towards the view, and fires where it's pointing.)
     shared::vehicle::step_turret(*kind, &mut weapon, &input.0.look);
-    let fired = shared::vehicle::step_vehicle_gun(*kind, &mut weapon, input.0.fire && health.is_alive(), input.0.slot);
+    // Nobody fires between rounds.
+    let live = matches.iter().next().is_none_or(|m| m.live());
+    let fire = input.0.fire && health.is_alive() && live;
+    let fired = shared::vehicle::step_vehicle_gun(*kind, &mut weapon, fire, input.0.slot);
     if fired
         && rollback.is_none()
         && let Some(gun) = shared::vehicle::active_gun(*kind, &weapon)

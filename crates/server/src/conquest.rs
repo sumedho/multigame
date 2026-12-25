@@ -91,36 +91,9 @@ pub fn pick_team(world: &mut World) -> Team {
     smaller_team(counts)
 }
 
-/// Where to respawn. `choice` 1..=5 picks a point; it has to be one the team holds that isn't
-/// under attack (see [`spawnable`]) and has no enemy within [`SPAWN_CLEAR_RADIUS`] of it. If it
-/// isn't, the nearest one that is; with no choice (0), the base.
+/// Where to respawn: a spot round the point [`spawn_point`] gives that's out of the enemy's sight.
 pub fn spawn_position(team: Team, choice: u8, spawnable: &[Option<Team>; POINT_COUNT], seed: u64, enemies: &[Vec3]) -> Vec3 {
-    let defs = points();
-    let clear = |i: usize| {
-        defs[i].home.is_some() || !enemies.iter().any(|e| (*e - defs[i].pos).with_y(0.0).length() < SPAWN_CLEAR_RADIUS)
-    };
-    let ok = |i: usize| spawnable[i] == Some(team) && clear(i);
-    let point = match (choice as usize).checked_sub(1).filter(|&i| i < POINT_COUNT) {
-        Some(i) if ok(i) => i,
-        Some(i) => (0..POINT_COUNT)
-            .filter(|&j| ok(j))
-            .min_by(|&a, &b| defs[a].pos.distance(defs[i].pos).total_cmp(&defs[b].pos.distance(defs[i].pos)))
-            .unwrap_or(home_point(team)),
-        None => home_point(team),
-    };
-    // The spot round the point that's out of the enemy's sight.
-    shared::conquest::spawn_spot_safe(&defs[point], seed, enemies)
-}
-
-/// Who can spawn at each point: its owner, unless enemies are in the zone. A base is always open
-/// to its team.
-pub fn spawnable(points: &Query<(&ControlPoint, &PointState)>) -> [Option<Team>; POINT_COUNT] {
-    let mut out = [None; POINT_COUNT];
-    for (cp, state) in points {
-        let home = cp.def().home.is_some();
-        out[cp.0 as usize] = state.owner.filter(|_| home || !state.attacked);
-    }
-    out
+    spawn_spot_safe(&points()[spawn_point(team, choice, spawnable, enemies)], seed, enemies)
 }
 
 /// Current owner of each point, in order A..E.

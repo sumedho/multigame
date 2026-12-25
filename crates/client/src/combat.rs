@@ -312,7 +312,7 @@ fn spawn_remote_tracers(
 fn fly_tracers(
     time: Res<Time>,
     mut tracers: Query<(Entity, &mut Tracer, &mut Transform)>,
-    players: Query<(&PlayerId, &Position, &Health), Or<(With<Interpolated>, With<LocalPlayer>)>>,
+    players: Query<(&PlayerId, &Position, &Health, Option<&Seated>), Or<(With<Interpolated>, With<LocalPlayer>)>>,
     vehicles: Query<(&Vehicle, &av::Position, &av::Rotation)>,
     rubble: Query<&shared::level::Rubble>,
     assets: Res<CombatAssets>,
@@ -363,11 +363,13 @@ fn fly_tracers(
 
         // Stop at walls, and at any player body other than the shooter's.
         let mut hit = weapon::level_hit(a, b, rubble);
-        for (id, pos, health) in &players {
+        for (id, pos, health, seated) in &players {
             if Some(id.0) == t.shooter || !health.is_alive() {
                 continue;
             }
-            if let Some((th, _)) = weapon::player_hit(a, b, pos.0) {
+            // (Sitting in a vehicle: from the hips up, as on the server.)
+            let sitting = seated.is_some_and(|s| vehicles.get(s.vehicle).is_ok_and(|v| v.0.seat_sits(s.seat)));
+            if let Some((th, _)) = weapon::player_hit_in(a, b, pos.0, sitting) {
                 hit = Some(hit.map_or(th, |w| w.min(th)));
             }
         }

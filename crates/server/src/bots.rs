@@ -883,15 +883,31 @@ fn nav_walkable(x: f32, z: f32, rubble: &Rubble) -> bool {
     })
 }
 
+/// How long after a bridge deck goes the bots' new routes come into use. Working them out takes
+/// a few hundred ms (many ticks), so it's done on another thread; they're picked up at a fixed
+/// tick, not whenever they happen to be ready, so seeded matches (the balance tool) still replay
+/// exactly.
+const REROUTE_TICKS: u32 = 128;
+
 /// The flow fields to the control points, rebuilt when a bridge deck is destroyed (or comes back
 /// for a new round): places on it are gone, and the way round goes another way.
 #[derive(Default)]
 struct FieldsCache {
+    /// The decks missing from `fields`.
     decks_gone: Vec<usize>,
+    /// `None`: the intact level's.
     fields: Option<shared::nav::FieldSet>,
+    pending: Option<PendingFields>,
+}
+
+struct PendingFields {
+    decks_gone: Vec<usize>,
+    ticks_left: u32,
+    built: std::thread::JoinHandle<shared::nav::FieldSet>,
 }
 
 impl FieldsCache {
+    /// The fields to use this tick. Call it once a tick.
     fn get(&mut self, rubble: &Rubble) -> &shared::nav::FieldSet {
         let gone: Vec<usize> = shared::movement::level_blocks()
             .iter()
@@ -899,9 +915,29 @@ impl FieldsCache {
             .filter(|(i, b)| b.palette == shared::level::PALETTE_FLOOR && rubble.is_destroyed(*i))
             .map(|(i, _)| i)
             .collect();
-        if gone != self.decks_gone {
-            self.fields = (!gone.is_empty()).then(|| shared::nav::FieldSet::build(rubble));
-            self.decks_gone = gone;
+        if gone.is_empty() {
+            // Intact (perhaps a new round, making anything still being worked out useless).
+            *self = Self::default();
+            return shared::nav::fields();
+        }
+        if let Some(mut p) = self.pending.take() {
+            p.ticks_left -= 1;
+            if p.ticks_left == 0 {
+                // (Only waits if the machine is so slow that it isn't done yet.)
+                self.fields = Some(p.built.join().expect("working out the bots' routes panicked"));
+                self.decks_gone = p.decks_gone;
+            } else {
+                self.pending = Some(p);
+            }
+        }
+        // (More decks lost meanwhile are picked up by another go after this one.)
+        if self.pending.is_none() && gone != self.decks_gone {
+            let rubble = rubble.clone();
+            self.pending = Some(PendingFields {
+                decks_gone: gone,
+                ticks_left: REROUTE_TICKS,
+                built: std::thread::spawn(move || shared::nav::FieldSet::build(&rubble)),
+            });
         }
         self.fields.as_ref().unwrap_or_else(|| shared::nav::fields())
     }
@@ -1910,6 +1946,39 @@ fn ride_along(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_change_a_fixed_time_after_a_bridge_deck_goes() {
+        let decks: Vec<usize> = shared::movement::level_blocks()
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.palette == shared::level::PALETTE_FLOOR && shared::terrain::water_level(b.center.x, b.center.z).is_some())
+            .map(|(i, _)| i)
+            .collect();
+        let (first, second) = decks.split_at(decks.len() / 2);
+        let nav = shared::nav::nav();
+        // Whether the fields still lead over any of these decks.
+        let uses = |f: &shared::nav::FieldSet, decks: &[usize]| {
+            nav.nodes.iter().zip(&f.direct[2].dist).any(|(n, d)| decks.contains(&(n.block as usize)) && d.is_finite())
+        };
+        let mut cache = FieldsCache::default();
+        let mut rubble = NO_RUBBLE.clone();
+        assert!(uses(cache.get(&rubble), first) && uses(cache.get(&rubble), second));
+        first.iter().for_each(|i| rubble.destroy(*i));
+        for _ in 0..REROUTE_TICKS {
+            assert!(uses(cache.get(&rubble), first), "too soon");
+        }
+        // The rest go just before the first lot's routes are ready: another go, after this one.
+        second.iter().for_each(|i| rubble.destroy(*i));
+        let f = cache.get(&rubble);
+        assert!(!uses(f, first) && uses(f, second));
+        for _ in 0..REROUTE_TICKS {
+            cache.get(&rubble);
+        }
+        assert!(!uses(cache.get(&rubble), second));
+        // A new round: straight back to the intact level's.
+        assert!(uses(cache.get(&NO_RUBBLE), first));
+    }
 
     #[test]
     fn each_team_gets_a_spread_of_roles() {

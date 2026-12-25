@@ -15,6 +15,8 @@ use shared::weapon::RESPAWN_TICKS;
 
 pub const FEED_LINES: usize = 5;
 const SCOREBOARD_REFRESH_SECS: f32 = 0.25;
+/// How long connecting may take before we suggest why it isn't working.
+const SLOW_CONNECT_SECS: f32 = 8.0;
 
 #[derive(Component)]
 struct StatusText;
@@ -263,11 +265,20 @@ fn update_status(
     local: Query<(), With<LocalPlayer>>,
     remotes: Query<(), (With<Interpolated>, With<PlayerId>)>,
     cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+    time: Res<Time<Real>>,
+    mut waiting: Local<f32>,
 ) {
     let (text, color) = &mut *text;
+    *waiting = if local.is_empty() { *waiting + time.delta_secs() } else { 0.0 };
     let captured = is_mouse_captured(&cursor);
     text.0 = if local.is_empty() {
-        "Connecting...".to_string()
+        // (A server built from other source ignores us, just like one that isn't there: see
+        // `shared::PROTOCOL_ID`.)
+        if *waiting < SLOW_CONNECT_SECS {
+            "Connecting...".to_string()
+        } else {
+            "Still connecting... Is the server running, and the same version as this game?".to_string()
+        }
     } else if !captured {
         "CLICK TO PLAY".to_string()
     } else {
@@ -337,6 +348,7 @@ fn update_death_screen(
     local: Query<(&Health, &Team, &Class), With<LocalPlayer>>,
     class_choice: Res<crate::conquest::ClassChoice>,
     cps: Query<(&ControlPoint, &PointState)>,
+    others: Query<(&Team, &Health, &Position), (With<PlayerId>, Without<LocalPlayer>)>,
     choice: Res<crate::conquest::SpawnChoice>,
     hud: Res<HudState>,
     mut screen: Single<&mut Visibility, With<DeathScreen>>,
@@ -365,14 +377,11 @@ fn update_death_screen(
         bg.0 = if on { ACCENT.with_alpha(0.2) } else { Color::NONE };
     }
     // The points you can spawn at, with the one you'll get highlighted.
-    let mut owned = [false; POINT_COUNT];
-    for (cp, st) in &cps {
-        owned[cp.0 as usize] = st.owner == Some(*team);
-    }
-    let home = shared::conquest::home_point(*team);
-    let chosen = (choice.0 as usize).checked_sub(1).filter(|&i| i < POINT_COUNT && owned[i]).unwrap_or(home);
+    let spawnable = shared::conquest::spawnable(cps);
+    let enemies: Vec<Vec3> = others.iter().filter(|(t, h, _)| *t != team && h.is_alive()).map(|(.., p)| p.0).collect();
+    let chosen = shared::conquest::spawn_point(*team, choice.0, &spawnable, &enemies);
     for (chip, mut node, mut border, mut bg) in &mut spawn_chips {
-        node.display = if owned[chip.0] { Display::Flex } else { Display::None };
+        node.display = if shared::conquest::can_spawn_at(chip.0, *team, &spawnable, &enemies) { Display::Flex } else { Display::None };
         let on = chip.0 == chosen;
         *border = BorderColor::all(if on { team.color() } else { TRACK });
         bg.0 = if on { team.color().with_alpha(0.25) } else { Color::NONE };

@@ -162,6 +162,41 @@ pub const CAPTURE_SECS: f32 = 6.0;
 /// (horizontally), even outside its zone: someone waiting just outside it, behind cover, would
 /// otherwise catch people as they appear.
 pub const SPAWN_CLEAR_RADIUS: f32 = 40.0;
+
+/// Who can spawn at each point: its owner, unless enemies are in the zone. A base is always open
+/// to its team.
+pub fn spawnable<'a>(points: impl IntoIterator<Item = (&'a ControlPoint, &'a PointState)>) -> [Option<Team>; POINT_COUNT] {
+    let mut out = [None; POINT_COUNT];
+    for (cp, state) in points {
+        let home = cp.def().home.is_some();
+        out[cp.0 as usize] = state.owner.filter(|_| home || !state.attacked);
+    }
+    out
+}
+
+/// Whether `team` can spawn at point `i`: it's theirs and not under attack (see [`spawnable`]),
+/// with no living enemy within [`SPAWN_CLEAR_RADIUS`] of it (except a base).
+pub fn can_spawn_at(i: usize, team: Team, spawnable: &[Option<Team>; POINT_COUNT], enemies: &[Vec3]) -> bool {
+    let def = points()[i];
+    spawnable[i] == Some(team)
+        && (def.home.is_some() || !enemies.iter().any(|e| (*e - def.pos).with_y(0.0).length() < SPAWN_CLEAR_RADIUS))
+}
+
+/// The point to respawn at. `choice` 1..=5 picks one; if it isn't open ([`can_spawn_at`]), the
+/// nearest one that is; with no choice (0), the base. The server spawns people with this and the
+/// death screen shows what it gives.
+pub fn spawn_point(team: Team, choice: u8, spawnable: &[Option<Team>; POINT_COUNT], enemies: &[Vec3]) -> usize {
+    let defs = points();
+    let ok = |i: usize| can_spawn_at(i, team, spawnable, enemies);
+    match (choice as usize).checked_sub(1).filter(|&i| i < POINT_COUNT) {
+        Some(i) if ok(i) => i,
+        Some(i) => (0..POINT_COUNT)
+            .filter(|&j| ok(j))
+            .min_by(|&a, &b| defs[a].pos.distance(defs[i].pos).total_cmp(&defs[b].pos.distance(defs[i].pos)))
+            .unwrap_or(home_point(team)),
+        None => home_point(team),
+    }
+}
 /// Extra attackers beyond this don't speed it up further.
 pub const MAX_CAPTURE_MULTIPLIER: u32 = 3;
 
@@ -339,6 +374,34 @@ pub fn smaller_team(counts: [u32; 2]) -> Team {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spawn_point_you_cant_have_falls_back_to_the_nearest_open_one() {
+        let defs = points();
+        let team = Team::Cobalt;
+        let mut states = defs.map(|d| PointState { owner: Some(team), ..PointState::initial(&d) });
+        let open = |states: &[PointState; POINT_COUNT]| {
+            let cps: Vec<ControlPoint> = (0..POINT_COUNT as u8).map(ControlPoint).collect();
+            spawnable(cps.iter().zip(states))
+        };
+        let picked = (0..POINT_COUNT).find(|&i| defs[i].home.is_none()).unwrap();
+        let choice = picked as u8 + 1;
+        assert_eq!(spawn_point(team, choice, &open(&states), &[]), picked);
+        assert_eq!(spawn_point(team, 0, &open(&states), &[]), home_point(team), "no choice: the base");
+        // An enemy lurking near it, or someone attacking it: somewhere else that's open.
+        let lurker = defs[picked].pos + Vec3::X * (SPAWN_CLEAR_RADIUS - 1.0);
+        let other = spawn_point(team, choice, &open(&states), &[lurker]);
+        assert!(other != picked && can_spawn_at(other, team, &open(&states), &[lurker]));
+        states[picked].attacked = true;
+        assert_ne!(spawn_point(team, choice, &open(&states), &[]), picked);
+        // Nothing else left: the base, even with enemies in it.
+        let home = home_point(team);
+        for (i, s) in states.iter_mut().enumerate() {
+            s.owner = (i == home).then_some(team);
+            s.attacked = true;
+        }
+        assert_eq!(spawn_point(team, choice, &open(&states), &[defs[home].pos]), home);
+    }
 
     const DT: f32 = 1.0 / 64.0;
 

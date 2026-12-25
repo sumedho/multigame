@@ -389,7 +389,7 @@ impl NavGrid {
 
     /// A flow field towards `goals`, with `extra` added for passing through each place, leaving
     /// out places for which `gone` says yes (on a destroyed block).
-    pub fn field(&self, goals: &[u32], extra: Option<Vec<f32>>, gone: impl Fn(u32) -> bool) -> Field {
+    pub fn field(&self, goals: &[u32], extra: Option<&'static [f32]>, gone: impl Fn(u32) -> bool) -> Field {
         let mut dist = vec![f32::INFINITY; self.nodes.len()];
         let mut heap = BinaryHeap::new();
         for &g in goals {
@@ -404,7 +404,7 @@ impl NavGrid {
                 continue;
             }
             let d = dist[v as usize];
-            let add = extra.as_ref().map_or(0.0, |e| e[v as usize]);
+            let add = extra.map_or(0.0, |e| e[v as usize]);
             for &(u, cost) in &self.ins[self.in_start[v as usize] as usize..self.in_start[v as usize + 1] as usize] {
                 if gone(u) {
                     continue;
@@ -424,7 +424,7 @@ impl NavGrid {
         self.out(u)
             .iter()
             .filter(|e| field.dist[e.to as usize].is_finite())
-            .map(|e| (e.cost + field.extra.as_ref().map_or(0.0, |x| x[e.to as usize]) + field.dist[e.to as usize], e))
+            .map(|e| (e.cost + field.extra.map_or(0.0, |x| x[e.to as usize]) + field.dist[e.to as usize], e))
             .filter(|(d, _)| *d < field.dist[u as usize] + 0.01 || field.dist[u as usize].is_infinite())
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, e)| (e.to, e.jump))
@@ -522,7 +522,7 @@ impl NavGrid {
 /// A flow field: the cost from each place to the goal (infinite: no way there).
 pub struct Field {
     pub dist: Vec<f32>,
-    extra: Option<Vec<f32>>,
+    extra: Option<&'static [f32]>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -552,27 +552,24 @@ impl FieldSet {
         let points = crate::conquest::points();
         let goals: Vec<Vec<u32>> = points.iter().map(|p| nav.nodes_near(p.pos, 4.0)).collect();
         let direct = goals.iter().map(|g| nav.field(g, None, gone)).collect();
-        let covered = points
-            .iter()
-            .zip(&goals)
-            .map(|(p, g)| {
-                let watch = p.pos + Vec3::Y * 1.7;
-                let extra: Vec<f32> = nav
-                    .nodes
-                    .iter()
-                    .map(|n| {
-                        let d = (n.pos - p.pos).xz().length();
-                        if d > COVER_RANGE || d < 12.0 {
-                            return 0.0;
-                        }
-                        if block_index().line_clear(watch, n.pos + Vec3::Y * 1.2) { EXPOSED_COST } else { 0.0 }
-                    })
-                    .collect();
-                nav.field(g, Some(extra), gone)
-            })
-            .collect();
+        let covered = goals.iter().zip(exposure()).map(|(g, extra)| nav.field(g, Some(extra), gone)).collect();
         Self { direct, covered }
     }
+}
+
+/// For each control point, the extra cost of passing through each place on a covered approach.
+/// Worked out once, from the intact level: it's the slow part of a [`FieldSet`], and what's been
+/// destroyed doesn't come into it.
+fn exposure() -> &'static [Vec<f32>] {
+    static E: OnceLock<Vec<Vec<f32>>> = OnceLock::new();
+    E.get_or_init(|| {
+        let cost = |p: &crate::conquest::PointDef, n: Vec3| {
+            let d = (n - p.pos).xz().length();
+            let seen = (12.0..=COVER_RANGE).contains(&d) && block_index().line_clear(p.pos + Vec3::Y * 1.7, n + Vec3::Y * 1.2);
+            if seen { EXPOSED_COST } else { 0.0 }
+        };
+        crate::conquest::points().iter().map(|p| nav().nodes.iter().map(|n| cost(p, n.pos)).collect()).collect()
+    })
 }
 
 /// The fields for the intact level.

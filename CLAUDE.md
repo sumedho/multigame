@@ -174,7 +174,7 @@ cargo run -p server -- --bots 3 --events target/dev/events.jsonl   # --help for 
 cargo run -p client -- --headless --script autofire --exit-after 20
 ```
 
-- The server prints one line `READY port=... dev_api=... admin=... digest=... url=...` when it's listening.
+- The server prints one line `READY port=... dev_api=... admin=... digest=... map=... protocol=... url=...` when it's listening.
   Wait for that instead of sleeping. `--exit-after <secs>` for bounded runs; `--port` to avoid
   clashing with a server the user is running (default 5888).
 - **Dev API** (debug builds, 127.0.0.1:5899): `curl localhost:5899/state` (players, vehicles,
@@ -233,6 +233,10 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Two `Position` types.** `shared::protocol::Position` is a player's feet position (our own
   character controller). Avian's `Position`/`Rotation` are rigid bodies (vehicles). Import Avian as
   `use avian3d::prelude as av;` and write `av::Position`.
+- **`PROTOCOL_ID` is a hash** of `shared`'s source, the maps and `Cargo.lock` (`shared/build.rs`):
+  any change there means rebuilding both the server and the clients. A mismatched client is
+  ignored, so it just keeps saying it's connecting; the READY line's `protocol=` and the client's
+  "Couldn't connect" log line show each side's.
 - **lightyear's API changes between versions.** Its source and examples (`examples/`,
   `simple_box`, `fps`, `avian_3d`, `timeline_switch`) are the docs for 0.31; check them, don't trust
   memory. The library crate is named `game_server` because `server` clashes with
@@ -378,7 +382,7 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   `AnimationTransitions`, which then don't know about it; it's stopped by hand at the first
   change (`Rig::untracked`). Without that every later pose is half-blended with standing.
 - **Spawning**: you can't spawn at a point with enemies in its zone (`PointState::attacked`,
-  `conquest::spawnable`) or within `SPAWN_CLEAR_RADIUS` (40 m; at 25 m defenders kept reappearing on a point under attack and three
+  `shared::conquest::spawnable`; `spawn_point` picks for the server and the death screen alike) or within `SPAWN_CLEAR_RADIUS` (40 m; at 25 m defenders kept reappearing on a point under attack and three
   times as many died as they spawned) of it (`spawn_position`: people
   waiting behind cover just outside Atoll's C caught spawners); a choice you can't have falls
   back to your nearest spawnable point.
@@ -417,7 +421,8 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   it doesn't matter, e.g. spawn spots or the editor). The server wears blocks down in
   `combat::wreck` (with `BlockHealth`); pieces resting only on a destroyed one come down too.
   Colliders follow it (`vehicle::sync_level_colliders`), and the client hides pieces and throws
-  debris (`world.rs`). Bots' water nav is rebuilt when a bridge deck goes. A new round clears it.
+  debris (`world.rs`). Bots' routes are rebuilt when a bridge deck goes
+  (`bots::FieldsCache`: on another thread, taken up a fixed 128 ticks later so seeded matches replay). A new round clears it.
   Dev API: `explode {at, wreck?, push?, damage?, by?}`; `/state` has `rubble` (pieces down).
 - **Blasts push**: `Explosion::push` shoves players (velocity, with some lift) and vehicles (an
   impulse at the nearest point, so they tip). In the air with no keys held you keep your momentum.

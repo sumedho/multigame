@@ -195,7 +195,7 @@ fn retry_connect(
             continue;
         }
         retry.last_attempt = now;
-        info!("Couldn't connect ({}); trying again", why.reason);
+        info!("Couldn't connect ({}); trying again (a server with a protocol other than {:016x} won't answer)", why.reason, shared::PROTOCOL_ID);
         commands.entity(client).despawn();
         // Whatever a server that then went away had sent (it may have let us in but not given us
         // a player, while about to restart on another map).
