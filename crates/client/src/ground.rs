@@ -45,9 +45,11 @@ pub struct GroundDetail {
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 struct GroundSettings {
-    /// xy: world x, z of the map's corner; z: 1 / its size (m); w: unused.
+    /// xy: world x, z of the map's corner; z: 1 / its size (m); w: how far above the
+    /// water (m) the paint's green runs out.
     area: Vec4,
-    /// rgb: what the colour's multiplied by in the lush and the dry patches.
+    /// rgb: what the colour's multiplied by in the lush and the dry patches. (`lush.w`: and where
+    /// it's damp. `dry.w`: how much more of the open ground is bare.)
     lush: Vec4,
     dry: Vec4,
     /// rgb: linear colours.
@@ -71,9 +73,9 @@ pub fn ground_material(images: &mut Assets<Image>) -> GroundMaterial {
     ExtendedMaterial {
         base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, ..default() },
         extension: GroundDetail {
-            settings: GroundSettings { area: Vec4::new(origin, origin, 1.0 / size, 0.0),
-                lush: look.lush.extend(0.0),
-                dry: look.dry.extend(0.0),
+            settings: GroundSettings { area: Vec4::new(origin, origin, 1.0 / size, look.beach),
+                lush: look.lush.extend(look.damp),
+                dry: look.dry.extend(look.bare),
                 dirt: linear(look.dirt),
                 road: linear(look.road),
                 sand: linear(look.sand),
@@ -180,13 +182,13 @@ fn bake() -> (Image, f32, f32) {
     for iz in 0..res {
         for ix in 0..res {
             let (x, z) = (at(ix), at(iz));
-            // How near the water's level: 1 at it (and under it), 0 two metres and more above.
+            // How near the water's level: 1 at it (and under it), 0 `Look::beach` metres and more above.
             let wx = (((x - g.origin) / g.cell).round().max(0.0) as usize).min(g.n - 1);
             let wz = (((z - g.origin) / g.cell).round().max(0.0) as usize).min(g.n - 1);
             let level = g.water[wx * g.n + wz];
             let shore = if level.is_finite() {
                 let above = g.height(x, z) - level;
-                1.0 - (above / 2.0).clamp(0.0, 1.0)
+                1.0 - (above / crate::look::look().beach).clamp(0.0, 1.0)
             } else {
                 0.0
             };

@@ -88,8 +88,22 @@ fn picture() -> Image {
                 c = Srgba::rgb(road.x, road.y, road.z);
             }
             let depth = g.water_depth(x, z);
+            let look = crate::look::look();
+            // Beaches, and clear water in its own colours, on a map with those.
+            if let Some(sea) = shared::map::map().terrain.sea_level.filter(|_| look.clear_water)
+                && depth <= 0.0
+                && h - sea < look.beach * 0.5
+            {
+                let sand = look.sand * shade * 0.9;
+                c = Srgba::rgb(sand.x, sand.y, sand.z);
+            }
             if depth > 0.0 {
-                let water = Srgba::new(0.15, 0.42, 0.6, 1.0).mix(&Srgba::new(0.05, 0.2, 0.38, 1.0), (depth / 2.5).min(1.0));
+                let [shallow, deep] = if look.clear_water {
+                    look.water.map(|[r, g, b, _]| Srgba::rgb(r * 0.75, g * 0.75, b * 0.75))
+                } else {
+                    [Srgba::rgb(0.15, 0.42, 0.6), Srgba::rgb(0.05, 0.2, 0.38)]
+                };
+                let water = shallow.mix(&deep, (depth / (look.water_depth + 0.3)).min(1.0));
                 c = water;
             }
             // Buildings: the highest block over this spot, lighter the taller.

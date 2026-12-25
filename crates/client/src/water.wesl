@@ -20,7 +20,8 @@ struct WaterSettings {
     shallow: vec4<f32>,
     deep: vec4<f32>,
     foam: vec4<f32>,
-    // x: depth (m) at which it's fully "deep"; y: foam width (m); z: wave speed; w: unused.
+    // x: depth (m) at which it's fully "deep"; y: foam width (m); z: wave speed; w: 1 to colour
+    // it by no more than its real depth.
     params: vec4<f32>,
 }
 
@@ -81,7 +82,11 @@ fn fragment(
         thickness = max(surface - scene, 0.0) * max(abs(pbr_input.V.y), 0.2);
     }
 
-    let t = smoothstep(0.0, water.params.x, thickness);
+    // Looking across it there's far more water in the way than it's deep: clear water goes by the
+    // depth baked into the mesh instead, so shallows are still bright a long way off.
+    // (Picked, not blended: with only sky behind the water its thickness is infinite.)
+    let clear = select(thickness, min(thickness, in.uv.x + 0.2), water.params.w > 0.5);
+    let t = smoothstep(0.0, water.params.x, clear);
     var color = mix(water.shallow, water.deep, t);
     // A foam line where the water meets something, wobbling a little with the waves.
     let width = water.params.y * (0.8 + 0.4 * wave(in.world_position.xz * 2.3, globals.time * 1.7));

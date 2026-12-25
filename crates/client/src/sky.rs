@@ -166,7 +166,8 @@ fn spawn_mountains(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     // (`water.rs`); the far ranges stay, across the water.
     let sea = shared::map::map().terrain.sea_level.is_some();
     for (i, ring) in RINGS.iter().enumerate() {
-        if sea && i == 0 {
+        // (Islands: only one ring of them.)
+        if (sea && i == 0) || (look().islands && i != 2) {
             continue;
         }
         commands.spawn((
@@ -227,13 +228,20 @@ fn ring_mesh(ring: &Ring) -> Mesh {
         let swell = loop_noise(t / n as f32 * 9.0, 9, ring.seed) * 0.6
             + loop_noise(t / n as f32 * 23.0, 23, ring.seed + 10) * 0.3
             + loop_noise(t / n as f32 * 57.0, 57, ring.seed + 20) * 0.1;
-        let crest = ring.base + ring.peaks * swell.powf(1.6);
+        // Islands: only the highest of it is above the sea, and the rest is well under it.
+        let crest = if look().islands {
+            let above = (swell - 0.56) * 260.0;
+            if above < 0.0 { above * 6.0 - 15.0 } else { above }
+        } else {
+            ring.base + ring.peaks * swell.powf(1.6)
+        };
         let mut col = [Vec3::ZERO; 3];
         for (r, &(out, up)) in rows.iter().enumerate() {
             // Jitter the inner rows, so the facets aren't regular.
             let j = if r == 1 { (hash(s as u32 * 3 + ring.seed * 101) - 0.5) * 0.3 } else { 0.0 };
             let d = foot + ring.depth * (out + j * 0.5);
-            let y = crest * (up + j * 0.4);
+            // (An island's foot is well down on the sea bed, so its shore is a clean line.)
+            let y = if look().islands && r == 0 { -40.0 } else { crest * (up + j * 0.4) };
             col[r] = Vec3::new(dir.x * d, y, dir.y * d);
         }
         grid.push(col);

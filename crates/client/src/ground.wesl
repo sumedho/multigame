@@ -21,9 +21,11 @@ import bevy_pbr::render::{
 };
 
 struct GroundSettings {
-    // xy: world x, z of the map's corner; z: 1 / its size (m).
+    // xy: world x, z of the map's corner; z: 1 / its size (m); w: how far above the water (m)
+    // the paint's green runs out.
     area: vec4<f32>,
-    // rgb: what the colour's multiplied by in the lush and the dry patches.
+    // rgb: what the colour's multiplied by in the lush and the dry patches. (lush.w: and where it's damp;
+    // dry.w: how much more of the open ground is bare.)
     lush: vec4<f32>,
     dry: vec4<f32>,
     // rgb: linear colours.
@@ -83,7 +85,7 @@ fn fragment(
     color = mix(color, ground.sand.rgb * earth_grain, sand);
 
     // Worn to bare earth, and thin patches out in the open where it's driest.
-    let thin = smoothstep(0.30, 0.62, blotch + broad * 0.7) * 0.55;
+    let thin = smoothstep(0.30, 0.62, blotch + broad * 0.7 + ground.dry.w) * (0.55 + ground.dry.w);
     let worn = max(smoothstep(0.28, 0.72, paint.b + ragged * 0.38 * step(0.004, paint.b)), thin);
     color = mix(color, ground.dirt.rgb * earth_grain, worn * 0.92);
 
@@ -108,8 +110,8 @@ fn fragment(
     color = mix(color, stone * stone_grain, bare);
 
     // Damp right by the water: darker, a little glossy.
-    let damp = smoothstep(0.72, 0.95, paint.g);
-    color *= mix(1.0, 0.62, damp);
+    let damp = 1.0 - smoothstep(0.1, 0.56, (1.0 - paint.g) * ground.area.w);
+    color *= mix(1.0, ground.lush.w, damp);
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.5, damp);
 
     // Contact shadow round the blocks' feet: darken the ground itself a little, and take it off

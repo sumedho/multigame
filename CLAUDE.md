@@ -86,8 +86,9 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   native (naga) doesn't, and one bad shader quits the whole game in the browser. Test a shader
   change in the browser (`scripts/package.sh` then the served page, or `trunk serve`).
 - **Each map's look** (`look.rs`): the colours of ground, sky, clouds, sun, ambient light, grade
-  and far mountains, picked by map (`of_map`: golden late afternoon on Highlands and Atoll,
-  overcast on Narrows). Change scenery colours there, not where they're used. Keep the grade's
+  and far mountains, picked by map (`of_map`: golden late afternoon on Highlands, the same sun on
+  a tropical Atoll (wide `beach`es, `bare` sandy ground, `clear_water` coloured by its real depth,
+  `islands` for mountains), overcast on Narrows). Change scenery colours there, not where they're used. Keep the grade's
   contrast low: it works per channel, and too much turned shaded grass emerald and ceilings black.
   Keep the ground clear of the team colours, and a low sun to the north or south (a test checks).
 - **Light and materials** (cosmetic, no extra geometry): the camera (`world::grade_camera`) has
