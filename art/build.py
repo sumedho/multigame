@@ -37,26 +37,41 @@ def models(specs):
     if weapons:
         out.update({name: (f, False) for name, f in weapons.BUILDERS.items()})
     if soldier:
-        out["soldier"] = (lambda: soldier.build(specs["player"]), True)
+        out.update({f"soldier_{c}": (lambda c=c: soldier.build(specs["player"], c), True) for c in soldier.CLASSES})
     return out
 
 
 def preview(name, out_dir):
-    """Render the model from three angles with Blender's flat Workbench renderer."""
+    """Render the model from a few angles, lit much as the game lights it: a sun, a sky and the
+    vertex colours (though not the game's own shader)."""
     scene = bpy.context.scene
-    scene.render.engine = "BLENDER_WORKBENCH"
-    scene.display.shading.light = "STUDIO"
-    scene.display.shading.color_type = "MATERIAL"
-    scene.display.shading.show_shadows = True
+    scene.render.engine = "BLENDER_EEVEE"
+    scene.eevee.taa_render_samples = 16
     scene.render.resolution_x, scene.render.resolution_y = 900, 600
-    scene.render.film_transparent = False
     world = bpy.data.worlds.new("World")
-    world.color = (0.55, 0.62, 0.7)
+    world.use_nodes = True
+    sky = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
+    sky.inputs["Color"].default_value = (0.45, 0.55, 0.7, 1.0)
+    sky.inputs["Strength"].default_value = 0.8
     scene.world = world
-    # The team-coloured parts are white in the file (the game tints them): show a team's colour.
-    for mat in ("Team", "TeamGlow"):
-        if name in vehicles.BUILDERS and bpy.data.materials.get(mat):
-            bpy.data.materials[mat].diffuse_color = (0.05, 0.27, 1.0, 1.0)
+    sun = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))
+    sun.data.energy = 4.0
+    sun.rotation_euler = (0.8, 0.15, 0.6)
+    scene.collection.objects.link(sun)
+    for mat in bpy.data.materials:
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+        # The team-coloured parts are white in the file (the game tints them): show a team's colour.
+        if mat.name in ("Team", "TeamGlow"):
+            bsdf.inputs["Base Color"].default_value = (0.05, 0.27, 1.0, 1.0)
+            if mat.name == "TeamGlow":
+                bsdf.inputs["Emission Color"].default_value = (0.05, 0.27, 1.0, 1.0)
+        colour, times = nodes.new("ShaderNodeVertexColor"), nodes.new("ShaderNodeVectorMath")
+        colour.layer_name = "Color"
+        times.operation = "MULTIPLY"
+        times.inputs[1].default_value = bsdf.inputs["Base Color"].default_value[:3]
+        links.new(colour.outputs["Color"], times.inputs[0])
+        links.new(times.outputs["Vector"], bsdf.inputs["Base Color"])
     bpy.context.view_layer.update()
     meshes = [o for o in scene.objects if o.type == "MESH"]
     lo = Vector((min(min((o.matrix_world @ Vector(c))[i] for c in o.bound_box) for o in meshes) for i in range(3)))
@@ -70,15 +85,19 @@ def preview(name, out_dir):
     # Blender +Y is the model's front.
     views = {"front": (35, 20), "back": (215, 25), "side": (90, 8)}
     shots = [(view, angles, None) for view, angles in views.items()]
-    if name == "soldier" and soldier:
-        # One shot per animation pose, from the front-side.
-        shots = [(label, (40, 12), None) for label in soldier.preview_poses()]
-        shots += [("idle0_side", (90, 5), None), ("idle0_front", (0, 5), None), ("ride0_side", (90, 0), None)]
+    is_soldier = name.startswith("soldier")
+    if is_soldier:
+        scene.render.resolution_x, scene.render.resolution_y = 600, 800
+    if is_soldier:
+        shots = [("idle0", (35, 12), None), ("idle0_side", (90, 5), None), ("idle0_front", (0, 5), None), ("idle0_back", (205, 15), None)]
+        if name == "soldier_assault":
+            # The animations are the same for every class: one shot of each.
+            shots += [(label, (40, 12), None) for label in soldier.preview_poses() if label != "idle0"]
     for view, (yaw, pitch), _ in shots:
-        if name == "soldier" and soldier:
+        if is_soldier:
             soldier.set_preview_pose(view.split("_")[0])
         d = Vector((math.sin(math.radians(yaw)) * math.cos(math.radians(pitch)), math.cos(math.radians(yaw)) * math.cos(math.radians(pitch)), math.sin(math.radians(pitch))))
-        cam.location = centre + d * size * (1.6 if name == "soldier" else 1.25)
+        cam.location = centre + d * size * (1.5 if is_soldier else 1.25)
         cam.rotation_euler = (centre - cam.location).to_track_quat("-Z", "Y").to_euler()
         scene.render.filepath = os.path.join(out_dir, f"{name}_{view}.png")
         bpy.ops.render.render(write_still=True)
@@ -102,7 +121,7 @@ def main():
         lib.reset()
         build()
         lib.export(os.path.join(args.out, f"{name}.glb"), animations=animated)
-        if args.preview and name == "soldier" and weapons:
+        if args.preview and name.startswith("soldier") and weapons:
             # Previews only: put a rifle in its hands to check the grip and aim.
             gun = weapons.rifle()
             gun.parent = bpy.data.objects["WeaponSocket"]

@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 use core::time::Duration;
 use lightyear::prelude::*;
+use shared::classes::Class;
 use shared::protocol::{Health, Look, PlayerColor, PlayerId, Position, Weapon};
 use shared::vehicle::{Seat, Seated, Vehicle};
 use shared::weapon::WeaponKind;
@@ -27,7 +28,7 @@ impl Plugin for SoldierPlugin {
         app.init_resource::<KillShots>()
             .add_observer(add_body)
             .add_observer(on_body_ready)
-            .add_systems(Update, (build_animation_graph, (choose_animations, swap_weapons, follow_team_colour), age_corpses, warm_corpse_pipelines))
+            .add_systems(Update, (build_animation_graph, (change_class, choose_animations, swap_weapons, follow_team_colour).chain(), age_corpses, warm_corpse_pipelines))
             .add_systems(
                 PostUpdate,
                 pose_bones.after(AnimationSystems).before(bevy::transform::TransformSystems::Propagate),
@@ -108,6 +109,8 @@ fn build_animation_graph(
 #[derive(Component)]
 pub struct Rig {
     body: Entity,
+    /// The class whose model the body is.
+    class: Class,
     animator: Option<Entity>,
     hips: Option<Entity>,
     spine: Option<Entity>,
@@ -133,9 +136,10 @@ pub struct Rig {
 }
 
 impl Rig {
-    fn new(body: Entity) -> Self {
+    fn new(body: Entity, class: Class) -> Self {
         Rig {
             body,
+            class,
             animator: None,
             hips: None,
             spine: None,
@@ -213,18 +217,19 @@ fn fall(facing: Vec3, towards_shooter: Option<Vec3>) -> (Anim, f32) {
 /// Another player appeared: give them a body.
 fn add_body(
     trigger: On<Add<Interpolated>>,
-    players: Query<&PlayerColor, With<PlayerId>>,
+    players: Query<(&PlayerColor, Option<&Class>), With<PlayerId>>,
     models: Res<Models>,
     mut commands: Commands,
 ) {
     let player = trigger.entity;
-    let Ok(color) = players.get(player) else {
+    let Ok((color, class)) = players.get(player) else {
         return;
     };
+    let class = class.copied().unwrap_or_default();
     let body = commands
         .spawn((
             Body(player),
-            bevy::world_serialization::WorldAssetRoot(models.soldier.clone()),
+            models.soldier(class),
             TeamTint(color.0),
             Transform::default(),
             ChildOf(player),
@@ -233,8 +238,27 @@ fn add_body(
     commands.entity(player).insert((
         Transform::default(),
         Visibility::default(),
-        Rig::new(body),
+        Rig::new(body, class),
     ));
+}
+
+/// Someone changed class (between lives): give them that class's body.
+fn change_class(
+    mut players: Query<(Entity, &mut Rig, &Class, &PlayerColor), Changed<Class>>,
+    models: Res<Models>,
+    mut commands: Commands,
+) {
+    for (player, mut rig, class, color) in &mut players {
+        if rig.class == *class {
+            continue;
+        }
+        commands.entity(rig.body).despawn();
+        // Hidden until `choose_animations` has posed it (or for as long as they're dead).
+        let body = commands
+            .spawn((Body(player), models.soldier(*class), TeamTint(color.0), Transform::default(), Visibility::Hidden, ChildOf(player)))
+            .id();
+        *rig = Rig { alive: rig.alive, last_pos: rig.last_pos, velocity: rig.velocity, ..Rig::new(body, *class) };
+    }
 }
 
 /// The body's model has spawned: find its animation player and bones.
@@ -415,14 +439,14 @@ fn choose_animations(
             let body = commands
                 .spawn((
                     Body(player_entity),
-                    bevy::world_serialization::WorldAssetRoot(models.soldier.clone()),
+                    models.soldier(rig.class),
                     TeamTint(color.0),
                     Transform::default(),
                     Visibility::Hidden,
                     ChildOf(player_entity),
                 ))
                 .id();
-            *rig = Rig { alive: false, ..Rig::new(body) };
+            *rig = Rig { alive: false, ..Rig::new(body, rig.class) };
         }
     }
 }
@@ -445,7 +469,7 @@ fn warm_corpse_pipelines(
     commands.spawn((
         // (A second to load, then the fade.)
         Corpse { age: CORPSE_LIES_SECS - 1.0, turn_left: 0.0, turn_rate: 0.0, fading: None },
-        bevy::world_serialization::WorldAssetRoot(models.soldier.clone()),
+        models.soldier(Class::Assault),
         TeamTint(Color::WHITE),
         Transform::from_xyz(0.0, 0.0, -0.5).with_scale(Vec3::splat(0.0005)),
         ChildOf(camera),

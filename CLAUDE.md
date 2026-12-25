@@ -34,7 +34,10 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   `scripts/build-art.sh` (`PREVIEW=1` renders PNGs to `target/art-preview/` to check the look
   without the game). The `.glb`s are committed in `crates/client/src/models/` and embedded
   (`models.rs`). Vehicle models are built from the Rust specs (dumped by `shared`'s `dump_specs`
-  example), so rebuild the art after changing a vehicle's size, seats or gun pivot. Remote players
+  example), so rebuild the art after changing a vehicle's size, seats or gun pivot. Each class has its
+  own soldier model on one skeleton (`Models::soldier`; `soldier::change_class` swaps the body), all
+  playing the assault's animations. Colour, crevice shading and edge wear are vertex colours. Your
+  own hands are a separate model beside the gun (`Models::hands`). Remote players
   are animated in `soldier.rs` from their movement, look, seat and health. Every vehicle's
   light lines (`TeamGlow` material) take the colour of the team crewing them and dim when empty
   (`vehicles.rs`, `tint_vehicles`).

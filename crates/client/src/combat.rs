@@ -3,6 +3,7 @@
 //! None of this decides anything. The server owns hits and damage; these are cosmetic bolts that
 //! fly the same ballistic path as the server's projectiles, so they look right.
 
+use crate::models::TeamTint;
 use crate::player::{FpsCamera, LocalPlayer};
 use avian3d::prelude as av;
 use bevy::prelude::*;
@@ -460,26 +461,38 @@ fn attach_viewmodel(
     });
 }
 
-/// The gun model currently in the viewmodel.
+/// The gun model currently in the viewmodel (your hands on it are beside it: a model of
+/// their own, so their team colour is found by itself).
 #[derive(Component)]
 struct ViewmodelGun(WeaponKind);
 
+/// Your hands on it.
+#[derive(Component)]
+struct ViewmodelHands;
+
 fn swap_viewmodel_gun(
-    local: Query<&Weapon, With<LocalPlayer>>,
+    local: Query<(&Weapon, &PlayerColor), With<LocalPlayer>>,
     viewmodel: Single<Entity, With<Viewmodel>>,
+    mut hands: Query<(Entity, &mut TeamTint), With<ViewmodelHands>>,
     current: Query<(Entity, &ViewmodelGun)>,
     mut flash: Single<&mut Transform, With<MuzzleFlash>>,
     models: Res<crate::models::Models>,
     mut commands: Commands,
 ) {
-    let kind = local.single().map_or(WeaponKind::Rifle, |w| w.kind);
+    let (kind, tint) = local.single().map_or((WeaponKind::Rifle, TeamTint(Color::WHITE)), |(w, c)| (w.kind, TeamTint(c.0)));
+    for (_, mut worn) in &mut hands {
+        worn.set_if_neq(tint);
+    }
     if current.iter().any(|(_, g)| g.0 == kind) {
         return;
     }
-    for (e, _) in &current {
+    for e in current.iter().map(|(e, _)| e).chain(hands.iter().map(|(e, _)| e)) {
         commands.entity(e).despawn();
     }
     commands.spawn((ViewmodelGun(kind), models.weapon(kind), Transform::default(), ChildOf(*viewmodel)));
+    if let Some(model) = models.hands(kind) {
+        commands.spawn((ViewmodelHands, model, tint, Transform::default(), ChildOf(*viewmodel)));
+    }
     flash.translation = crate::models::muzzle(kind);
 }
 

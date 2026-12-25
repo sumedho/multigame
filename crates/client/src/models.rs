@@ -10,6 +10,7 @@ use bevy::gltf::{Gltf, GltfAssetLabel, GltfMaterialName};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady};
+use shared::classes::Class;
 use shared::vehicle::Vehicle;
 use shared::weapon::WeaponKind;
 
@@ -29,7 +30,11 @@ impl Plugin for ModelsPlugin {
         embedded_asset!(app, "models/launcher.glb");
         embedded_asset!(app, "models/smg.glb");
         embedded_asset!(app, "models/grenade_launcher.glb");
-        embedded_asset!(app, "models/soldier.glb");
+        embedded_asset!(app, "models/hands_rifle.glb");
+        embedded_asset!(app, "models/soldier_assault.glb");
+        embedded_asset!(app, "models/soldier_engineer.glb");
+        embedded_asset!(app, "models/soldier_medic.glb");
+        embedded_asset!(app, "models/soldier_recon.glb");
         app.init_resource::<TintMaterials>()
             .init_resource::<DetailMaterials>()
             .add_systems(PreStartup, load_models)
@@ -50,8 +55,11 @@ pub struct Models {
     launcher: Handle<WorldAsset>,
     smg: Handle<WorldAsset>,
     grenade_launcher: Handle<WorldAsset>,
-    pub soldier: Handle<WorldAsset>,
-    /// The soldier's file as a whole, for its animations.
+    hands_rifle: Handle<WorldAsset>,
+    /// In the order of [`Class::ALL`].
+    soldiers: [Handle<WorldAsset>; 4],
+    /// The assault soldier's file as a whole, for the animations (every class plays them: they
+    /// share a skeleton).
     pub soldier_gltf: Handle<Gltf>,
 }
 
@@ -84,9 +92,18 @@ impl Models {
 }
 
 impl Models {
+    pub fn soldier(&self, class: Class) -> WorldAssetRoot {
+        WorldAssetRoot(self.soldiers[class_index(class)].clone())
+    }
+
+    /// Your own hands holding this gun, for first person (in the gun's own frame).
+    pub fn hands(&self, kind: WeaponKind) -> Option<WorldAssetRoot> {
+        (kind == WeaponKind::Rifle).then(|| WorldAssetRoot(self.hands_rifle.clone()))
+    }
+
     /// How a model's surfaces are detailed (see `model_material.rs`).
     fn detail(&self, asset: &Handle<WorldAsset>) -> Detail {
-        if asset == &self.soldier {
+        if self.soldiers.contains(asset) || asset == &self.hands_rifle {
             Detail::SOLDIER
         } else if [&self.buggy, &self.tank, &self.gunship, &self.wasp].contains(&asset) {
             Detail::VEHICLE
@@ -141,6 +158,10 @@ pub fn has_scope(kind: WeaponKind) -> bool {
     matches!(kind, WeaponKind::Marksman | WeaponKind::Launcher)
 }
 
+fn class_index(class: Class) -> usize {
+    Class::ALL.iter().position(|c| *c == class).unwrap_or(0)
+}
+
 fn path(name: &str) -> String {
     format!("embedded://client/models/{name}.glb")
 }
@@ -158,8 +179,9 @@ fn load_models(assets: Res<AssetServer>, mut commands: Commands) {
         launcher: scene("launcher"),
         smg: scene("smg"),
         grenade_launcher: scene("grenade_launcher"),
-        soldier: scene("soldier"),
-        soldier_gltf: assets.load(path("soldier")),
+        hands_rifle: scene("hands_rifle"),
+        soldiers: Class::ALL.map(|c| scene(&format!("soldier_{}", c.name().to_lowercase()))),
+        soldier_gltf: assets.load(path("soldier_assault")),
     });
 }
 
@@ -296,14 +318,27 @@ mod tests {
 
     #[test]
     fn soldier_has_its_bones_and_animations() {
-        let json = gltf_json(include_bytes!("models/soldier.glb"));
-        let nodes = node_names(&json);
-        for bone in ["hips", "spine", "chest", "head", "WeaponSocket"] {
-            assert!(nodes.iter().any(|n| n == bone), "soldier.glb has no '{bone}' node");
-        }
-        let anims: Vec<_> = json["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
-        for anim in ["idle", "run", "sprint", "jump", "sit", "ride", "death", "facedown"] {
-            assert!(anims.contains(&anim), "soldier.glb has no '{anim}' animation (has {anims:?})");
+        for (class, glb) in [
+            ("assault", &include_bytes!("models/soldier_assault.glb")[..]),
+            ("engineer", &include_bytes!("models/soldier_engineer.glb")[..]),
+            ("medic", &include_bytes!("models/soldier_medic.glb")[..]),
+            ("recon", &include_bytes!("models/soldier_recon.glb")[..]),
+        ] {
+            let json = gltf_json(glb);
+            let nodes = node_names(&json);
+            for bone in ["hips", "spine", "chest", "head", "WeaponSocket"] {
+                assert!(nodes.iter().any(|n| n == bone), "the {class} has no '{bone}' node");
+            }
+            // The assault's file has the animations everyone plays; the others need one of their
+            // own, or their bones wouldn't be set up to be animated.
+            let anims: Vec<_> = json["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
+            let needed: &[&str] = match class {
+                "assault" => &["idle", "run", "sprint", "jump", "sit", "ride", "death", "facedown"],
+                _ => &["idle"],
+            };
+            for anim in needed {
+                assert!(anims.contains(anim), "the {class} has no '{anim}' animation (has {anims:?})");
+            }
         }
     }
 

@@ -45,8 +45,17 @@ struct Speck(u32);
 #[derive(Resource)]
 struct SpeckCube(Handle<Mesh>);
 
+/// The same, laid out like the models' meshes.
+#[derive(Resource)]
+struct ModelSpeckCube(Handle<Mesh>);
+
 fn init_cube(mut meshes: ResMut<Assets<Mesh>>, mut commands: Commands) {
     commands.insert_resource(SpeckCube(meshes.add(Cuboid::new(1.0, 1.0, 1.0))));
+    // The models' meshes have vertex colours and no UVs, which makes for different pipelines.
+    let mut model = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
+    model.remove_attribute(Mesh::ATTRIBUTE_UV_0);
+    model.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; model.count_vertices()]);
+    commands.insert_resource(ModelSpeckCube(meshes.add(model)));
 }
 
 /// A tiny cube of each new material of type `M`, just in front of the camera.
@@ -54,17 +63,27 @@ fn warm<M: Material>(
     mut events: MessageReader<AssetEvent<M>>,
     camera: Query<Entity, With<FpsCamera>>,
     cube: Option<Res<SpeckCube>>,
+    model_cube: Option<Res<ModelSpeckCube>>,
     mut assets: ResMut<Assets<M>>,
     mut commands: Commands,
 ) {
     let added: Vec<_> = events.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
-    let (Ok(camera), Some(cube)) = (camera.single(), cube) else {
+    let (Ok(camera), Some(cube), Some(model_cube)) = (camera.single(), cube, model_cube) else {
         return;
     };
+    // Models are drawn with their own material, and their glowing parts with the standard one.
+    let is = |other| core::any::TypeId::of::<M>() == other;
+    let on_models = is(core::any::TypeId::of::<crate::model_material::ModelMaterial>());
+    let on_both = is(core::any::TypeId::of::<StandardMaterial>());
     let speck = |i: usize| Transform::from_xyz((i % 16) as f32 * 0.001, (i / 16) as f32 * 0.001, -0.5).with_scale(Vec3::splat(0.0005));
     let mut i = 0;
     for handle in added.into_iter().filter_map(|id| assets.get_strong_handle(id)) {
-        commands.spawn((Speck(FRAMES), ChildOf(camera), Mesh3d(cube.0.clone()), MeshMaterial3d(handle), speck(i)));
+        if on_models || on_both {
+            commands.spawn((Speck(FRAMES), ChildOf(camera), Mesh3d(model_cube.0.clone()), MeshMaterial3d(handle.clone()), speck(i)));
+        }
+        if !on_models {
+            commands.spawn((Speck(FRAMES), ChildOf(camera), Mesh3d(cube.0.clone()), MeshMaterial3d(handle), speck(i)));
+        }
         i += 1;
     }
     if i > 0 {

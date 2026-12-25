@@ -14,9 +14,15 @@ two-tone receiver (machined `GunMetal` upper, `Polymer` lower and furniture), a 
 trigger and guard, and an energy cell for a magazine with a glowing window.
 """
 
+from mathutils import Vector
+
 from lib import Part, empty, rot_x
 
 METAL, POLY = "GunMetal", "Polymer"
+
+
+def _gun(name):
+    return Part(name, bevel=0.0022, ao=0.035, grid=0.12)
 
 
 def _receiver(p, front, back, height=0.11, width=0.075):
@@ -112,37 +118,120 @@ def _handguard(p, y, z0, z1, half_w, half_h, vents=3, mat="Trim"):
 
 
 def _rifle_body(p, muzzle):
-    """The plasma rifle (the grenade launcher is one too) without its sights: receiver, fixed
-    stock, handguard and a finned barrel ending at z = muzzle."""
-    _receiver(p, 0.3, 0.22)
+    """The plasma rifle (the grenade launcher is one too) without its sights: a slim receiver
+    under painted side covers, an open-framed stock, and a heat-shielded handguard with the
+    glowing accelerator coil showing between them. Ends at z = muzzle."""
+    # Upper: a narrow machined spine the rail sits on, stepping down behind the sight.
+    p.loft(
+        [
+            (-0.3, 0, 0.022, 0.024, 0.026, 0.008),
+            (-0.26, 0, 0.022, 0.03, 0.032, 0.01),
+            (0.1, 0, 0.022, 0.03, 0.032, 0.01),
+            (0.16, 0, 0.016, 0.026, 0.028, 0.009),
+            (0.225, 0, 0.008, 0.02, 0.024, 0.008),
+        ],
+        METAL,
+    )
+    # Lower, in polymer.
+    p.loft([(-0.23, 0, -0.03, 0.026, 0.014, 0.006), (-0.19, 0, -0.034, 0.03, 0.021, 0.008), (0.1, 0, -0.034, 0.03, 0.021, 0.008), (0.15, 0, -0.026, 0.024, 0.014, 0.006)], POLY)
+    # Painted covers along both flanks, raked at the ends, each with a slot and bolts.
+    for s in (-1, 1):
+        p.loft([(-0.215, s * 0.031, 0.026, 0.006, 0.01, 0.003), (-0.17, s * 0.034, 0.02, 0.008, 0.022, 0.004), (0.035, s * 0.034, 0.02, 0.008, 0.022, 0.004), (0.09, s * 0.031, 0.012, 0.006, 0.011, 0.003)], "GunPanel")
+        for z in (-0.16, 0.025):
+            p.cylinder((s * 0.041, 0.031, z), (s * 0.0435, 0.031, z), 0.0045, "Dark", sides=6)
+        p.box((s * 0.0415, 0.013, -0.15), (0.003, 0.007, 0.034), "Hazard")
+        for i in range(3):  # charge pips
+            p.box((s * 0.0425, 0.013, -0.02 + i * 0.02), (0.002, 0.007, 0.013), "Glow")
+        p.box((s * 0.0415, 0.013, 0.0), (0.0025, 0.013, 0.062), "Dark")
+    p.box((0.0425, 0.028, -0.075), (0.004, 0.02, 0.07), "Dark")  # ejection port
+    p.box((-0.0425, 0.03, -0.085), (0.003, 0.007, 0.09), "Dark")  # charging handle's slot
+    p.box((-0.049, 0.03, -0.06), (0.016, 0.011, 0.018), "Dark", chamfer=0.003)
+    # The cocking piece at the back, and a little ammo screen turned towards the shooter.
+    p.box((0, 0.043, 0.135), (0.05, 0.012, 0.018), "Dark", chamfer=0.004)
+    p.box((0, 0.043, 0.115), (0.018, 0.01, 0.04), "Dark")
+    screen, at = rot_x(-38), (-0.021, 0.056, 0.078)
+    p.box((-0.021, 0.056, 0.074), (0.026, 0.02, 0.008), "Dark", chamfer=0.003, xform=screen, pivot=at)
+    for i in range(3):
+        p.box((-0.0275 + i * 0.0065, 0.056, 0.0785), (0.004, 0.011, 0.002), "Glow", xform=screen, pivot=at)
     _fire_group(p)
     _cell(p)
-    _rail(p, 0.077, -0.17, 0.07)
-    _handguard(p, 0.0, -0.29, -0.43, 0.034, 0.044)
-    _barrel(p, 0.01, -0.43, muzzle, fins=(-0.45, -0.468, -0.486))
-    # Fixed stock: a tapering strut out to a rubber butt pad, with a cheek piece.
-    p.loft([(0.21, 0, 0.004, 0.022, 0.034, 0.008), (0.28, 0, -0.004, 0.022, 0.044, 0.008), (0.345, 0, -0.012, 0.024, 0.058, 0.008)], POLY)
-    p.box((0, 0.036, 0.275), (0.036, 0.014, 0.1), POLY, chamfer=0.005)  # cheek piece
-    p.box((0, -0.012, 0.358), (0.052, 0.126, 0.026), "Rubber", chamfer=0.012)
-    p.mirror_x(lambda s: p.box((s * 0.0235, -0.012, 0.29), (0.002, 0.03, 0.05), "Dark"))  # lightening cut
+    _rail(p, 0.072, -0.25, 0.05)
+    # The accelerator: a dark core and three glowing rings between receiver and handguard.
+    p.cylinder((0, 0.012, -0.28), (0, 0.012, -0.34), 0.021, "Dark", sides=10)
+    for z in (-0.303, -0.314, -0.325):
+        p.cylinder((0, 0.012, z), (0, 0.012, z - 0.005), 0.0245, "Glow", sides=10)
+    p.loft([(-0.27, 0, 0.044, 0.016, 0.007, 0.003), (-0.345, 0, 0.044, 0.016, 0.007, 0.003)], METAL)  # bridge over it
+    p.box((0, -0.03, -0.31), (0.036, 0.018, 0.09), POLY, chamfer=0.005)  # and under
+    # Handguard: a polymer grip below, a painted heat shield above with slanted slots.
+    p.loft([(-0.335, 0, -0.018, 0.032, 0.026, 0.012), (-0.35, 0, -0.018, 0.035, 0.029, 0.013), (-0.43, 0, -0.012, 0.031, 0.024, 0.012), (-0.45, 0, -0.006, 0.025, 0.017, 0.008)], POLY)
+    p.loft([(-0.34, 0, 0.026, 0.028, 0.022, 0.013), (-0.44, 0, 0.026, 0.026, 0.02, 0.012), (-0.475, 0, 0.018, 0.019, 0.011, 0.007)], "GunPanel")
+    for z in (-0.365, -0.39, -0.415):
+        p.mirror_x(lambda s, z=z: p.box((s * 0.0265, 0.027, z), (0.005, 0.02, 0.009), "Dark", xform=rot_x(24)))
+        p.box((0, 0.0465, z), (0.024, 0.004, 0.009), "Dark")
+    _barrel(p, 0.01, -0.43, muzzle, radius=0.0125, fins=(-0.485, -0.497), device=0.05, device_radius=0.02)
+    # Stock: a buffer tube over an open frame, a cheek piece and a rubber butt.
+    p.limb([((0, 0.004, 0.2), 0.0165, 0.0165), ((0, 0.0, 0.345), 0.0165, 0.0165)], METAL)
+    p.limb([((0, -0.036, 0.13), 0.013, 0.012), ((0, -0.05, 0.24), 0.0125, 0.01), ((0, -0.066, 0.345), 0.0125, 0.012)], POLY)
+    p.limb([((0, -0.052, 0.25), 0.0115, 0.008), ((0, -0.008, 0.292), 0.0115, 0.008)], POLY)
+    p.loft([(0.222, 0, 0.022, 0.012, 0.007, 0.003), (0.24, 0, 0.026, 0.018, 0.011, 0.005), (0.325, 0, 0.022, 0.018, 0.012, 0.005)], "GunPanel")  # cheek piece
+    p.loft([(0.335, 0, -0.026, 0.021, 0.056, 0.008), (0.352, 0, -0.028, 0.023, 0.062, 0.009)], POLY)
+    p.loft([(0.352, 0, -0.028, 0.0225, 0.061, 0.009), (0.372, 0, -0.03, 0.02, 0.056, 0.009)], "Rubber")
 
 
 def rifle():
-    p = Part("Rifle")
+    p = _gun("Rifle")
     _rifle_body(p, -0.56)
-    # Reflex sight: an open frame you look through (the game draws the dot). Sight line y = 0.09.
-    p.box((0, 0.069, -0.06), (0.042, 0.01, 0.08), "Dark")  # base
-    p.mirror_x(lambda s: p.box((s * 0.019, 0.09, -0.07), (0.005, 0.034, 0.05), "Dark"))  # sides
-    p.box((0, 0.108, -0.07), (0.043, 0.005, 0.05), "Dark")  # top
-    p.box((0.0215, 0.09, -0.07), (0.001, 0.02, 0.02), "Glow")  # brightness dial
-    p.box((0, 0.07, -0.015), (0.03, 0.012, 0.012), "Trim")  # mount clamp
+    # Reflex sight: a hooded frame you look through (the game draws the dot). Sight line y = 0.09.
+    p.box((0, 0.069, -0.055), (0.04, 0.008, 0.075), "Dark", chamfer=0.002)  # base
+    p.mirror_x(lambda s: p.box((s * 0.0205, 0.071, -0.03), (0.007, 0.01, 0.016), "Trim"))  # clamp
+    for s in (-1, 1):  # sides, raked forward
+        p.limb([((s * 0.0195, 0.07, -0.062), 0.0025, 0.017), ((s * 0.0195, 0.099, -0.072), 0.0025, 0.015), ((s * 0.0145, 0.109, -0.075), 0.0025, 0.014)], "Dark", up=(0, 0, 1), chamfer=0)
+    p.box((0, 0.1095, -0.076), (0.032, 0.004, 0.036), "GunPanel")  # hood
+    p.box((0.0235, 0.084, -0.066), (0.004, 0.012, 0.012), "Hazard")  # brightness dial
     obj = p.to_object()
     empty("Muzzle", (0, 0.01, -0.56), parent=obj)
     return obj
 
 
+def hands_rifle():
+    """Your own hands and forearms on the rifle, for first person: the right on the grip, the left
+    under the handguard. In the gun's own frame, so they move with it."""
+    p = Part("Hands", bevel=0.003, ao=0.04, grid=0.12)
+    # Left: palm under the handguard, fingers curling up its far side, thumb along the near one.
+    p.limb([((-0.022, -0.083, -0.318), 0.03, 0.017), ((-0.008, -0.066, -0.36), 0.036, 0.015), ((-0.004, -0.06, -0.41), 0.034, 0.012)], "Glove")
+    p.limb([((-0.02, -0.098, -0.33), 0.024, 0.006), ((-0.006, -0.08, -0.4), 0.026, 0.006)], "Armor")  # back plate
+    for i in range(4):
+        z = -0.343 - i * 0.0215
+        p.limb([((0.018, -0.064, z), 0.0098, 0.0095), ((0.043, -0.046, z - 0.002), 0.0098, 0.0095)], "Glove", up=(0.6, -1, 0))
+        p.limb([((0.041, -0.05, z - 0.002), 0.0092, 0.0085), ((0.047, -0.02, z - 0.001), 0.009, 0.008), ((0.039, 0.0, z + 0.002), 0.008, 0.007)], "Rubber", up=(1, 0.2, 0))
+    p.limb([((-0.036, -0.074, -0.33), 0.0125, 0.012), ((-0.046, -0.04, -0.355), 0.0115, 0.011), ((-0.041, -0.012, -0.385), 0.0095, 0.009)], "Glove", up=(1, 0, 0))
+    _sleeve(p, (-0.026, -0.09, -0.312), (-0.2, -0.27, -0.06))
+    # Right: palm behind the grip, fingers round its front, one along the trigger, thumb across.
+    p.limb([((0.026, -0.058, 0.088), 0.019, 0.028), ((0.026, -0.12, 0.1), 0.019, 0.03)], "Glove", up=(0, 0, 1))
+    p.limb([((0.004, -0.05, 0.1), 0.026, 0.012), ((0.006, -0.12, 0.117), 0.024, 0.011)], "Glove", up=(0, 0, 1))
+    for i in range(3):
+        y, z = -0.082 - i * 0.021, 0.024 + i * 0.006
+        p.limb([((0.036, y, z + 0.04), 0.0095, 0.01), ((0.03, y, z + 0.002), 0.0095, 0.009), ((0.0, y, z - 0.004), 0.0095, 0.009), ((-0.03, y, z + 0.012), 0.009, 0.008)], "Glove", up=(0, 1, 0))
+    p.limb([((0.039, -0.06, 0.07), 0.0095, 0.0095), ((0.038, -0.056, 0.02), 0.009, 0.009), ((0.026, -0.066, -0.004), 0.008, 0.008)], "Glove")
+    p.limb([((0.0, -0.046, 0.1), 0.011, 0.011), ((-0.034, -0.052, 0.075), 0.01, 0.01), ((-0.037, -0.058, 0.035), 0.009, 0.009)], "Glove")
+    _sleeve(p, (0.022, -0.105, 0.12), (0.1, -0.24, 0.38))
+    return p.to_object()
+
+
+def _sleeve(p, wrist, elbow):
+    """A forearm from the wrist to the elbow: glove cuff, armoured gauntlet with a team-coloured
+    band, sleeve."""
+    w, e = Vector(wrist), Vector(elbow)
+    at = lambda t: tuple(w.lerp(e, t))
+    p.limb([(at(-0.02), 0.027, 0.025), (at(0.12), 0.034, 0.032)], "Glove")
+    p.limb([(at(0.1), 0.037, 0.035), (at(0.14), 0.041, 0.039), (at(0.62), 0.05, 0.047), (at(0.66), 0.046, 0.043)], "Armor")
+    p.limb([(at(0.2), 0.044, 0.042), (at(0.28), 0.0455, 0.0435)], "Team")
+    p.limb([(at(0.36), 0.026, 0.052), (at(0.56), 0.03, 0.056)], "ArmorLight")
+    p.limb([(at(0.6), 0.042, 0.04), (at(1.0), 0.05, 0.048)], "Fabric")
+
+
 def carbine():
-    p = Part("Carbine")
+    p = _gun("Carbine")
     _receiver(p, 0.22, 0.16, height=0.1)
     _fire_group(p, height=0.1)
     _cell(p, height=0.1)
@@ -166,7 +255,7 @@ def carbine():
 
 
 def marksman():
-    p = Part("Marksman")
+    p = _gun("Marksman")
     _receiver(p, 0.36, 0.28, height=0.115)
     _fire_group(p, height=0.115)
     _cell(p, height=0.115, length=0.06)
@@ -208,7 +297,7 @@ def marksman():
 def launcher():
     """The engineer's guided launcher: a shoulder tube over a pistol grip, with a guidance optic
     on top (sight line y = 0.175) and a glowing seeker ring round the muzzle."""
-    p = Part("Launcher")
+    p = _gun("Launcher")
     y = 0.06  # tube axis
     p.cylinder((0, y, 0.44), (0, y, -0.62), 0.072, "Trim", sides=10)
     # The back: a venturi flaring out behind a collar, dark inside.
@@ -251,7 +340,7 @@ def launcher():
 def smg():
     """The recon's submachine gun: stubby, with a vented barrel shroud, a long energy cell, a
     foregrip and a wire stock. Iron sights, sight line y = 0.08."""
-    p = Part("Smg")
+    p = _gun("Smg")
     _receiver(p, 0.16, 0.1, height=0.095, width=0.07)
     _fire_group(p, height=0.095)
     _cell(p, height=0.095, length=0.13)
@@ -283,7 +372,7 @@ def grenade_launcher():
     under its barrel (its own trigger housing behind it), and a flip-up leaf sight standing on the
     handguard with a rear aperture on the rail (sight line y = 0.13; the game draws the range
     marks). Grenades leave from the tube."""
-    p = Part("GrenadeLauncher")
+    p = _gun("GrenadeLauncher")
     _rifle_body(p, -0.58)
     # The launcher: a ribbed tube under the barrel, a ring at its muzzle, a band, and the breech
     # and trigger housing behind it, in front of the magazine.
@@ -312,4 +401,4 @@ def grenade_launcher():
     return obj
 
 
-BUILDERS = {"rifle": rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher, "smg": smg, "grenade_launcher": grenade_launcher}
+BUILDERS = {"rifle": rifle, "hands_rifle": hands_rifle, "carbine": carbine, "marksman": marksman, "launcher": launcher, "smg": smg, "grenade_launcher": grenade_launcher}
