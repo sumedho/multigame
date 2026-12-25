@@ -72,6 +72,25 @@ def band(part, sections, z, half, grow, mat):
             return
 
 
+def thicken(faces, thick, inside):
+    """A sheet of faces (points, material) made solid, so it's seen from both sides: the same again
+    `thick` further in, joined round the open edges. `inside` is a point on its inner side."""
+    key = lambda p: tuple(round(c, 5) for c in p)
+    normals, edges = {}, {}
+    for pts, mat in faces:
+        n = (pts[1] - pts[0]).cross(pts[2] - pts[0]).normalized()
+        if n.dot(pts[0] - inside) < 0:
+            n = -n
+        for i, p in enumerate(pts):
+            normals[key(p)] = normals.get(key(p), Vector()) + n
+            q = pts[(i + 1) % len(pts)]
+            edges.setdefault(frozenset((key(p), key(q))), []).append((p, q, mat))
+    inner = lambda p: p - normals[key(p)].normalized() * thick
+    shell = list(faces) + [([inner(p) for p in reversed(pts)], mat) for pts, mat in faces]
+    shell += [([p, q, inner(q), inner(p)], mat) for (p, q, mat), *more in edges.values() if not more]
+    return shell
+
+
 def grille(part, at, size, slats, mat="Trim"):
     """A dark vent lying flat, crossed by slats."""
     (x, y, z), (w, d) = at, size
@@ -808,7 +827,7 @@ def wasp(spec):
     climbs from a dropped, chiselled nose to a tall engine hump behind the crew, and draws in to a
     sting at the tail; two big turbine pods slung beside the passenger on short wings; canards
     reaching down to small skids at the front, swept wingtips with blades at the back. The crew sit
-    down in it one behind the other, inside high shoulders, behind a wraparound screen. Guns in the
+    down in it one behind the other, inside high shoulders, behind a wraparound screen that rises out of the nose. Guns in the
     cheeks. Its crew's colour is in the turbines, along the shoulders and on the leading edges."""
     hx, hy, hz = spec["half"]
     body = Part("Wasp")
@@ -893,21 +912,39 @@ def wasp(spec):
     # The passenger's grab bar.
     z = pits[1][0]
     body.limb([((-0.3, 0.2, z + 0.02), 0.018, 0.018), ((-0.22, 0.31, z - 0.02), 0.018, 0.018), ((0.22, 0.31, z - 0.02), 0.018, 0.018), ((0.3, 0.2, z + 0.02), 0.018, 0.018)], "Dark")
-    # The screen: three raked panes in a dark frame.
+    # The screen, built into the hull: the nose climbs a painted cowl to the foot of the glass, five
+    # flush panes wrap round the rider, and the surround runs back down into the raised cheeks. Lines
+    # along it (right half, from the middle round to the side): sunk in the deck, the foot of the
+    # glass, and its head.
+    canopy = Part("Canopies", grid=9.0)
     z = pits[0][0]
-    foot = [V(-0.47, 0.20, z + 0.10), V(-0.24, 0.255, z - 0.30), V(0.24, 0.255, z - 0.30), V(0.47, 0.20, z + 0.10)]
-    head = [V(-0.40, 0.40, z + 0.24), V(-0.19, 0.47, z - 0.04), V(0.19, 0.47, z - 0.04), V(0.40, 0.40, z + 0.24)]
-    for k in range(3):
-        a, b, c, d = foot[k], foot[k + 1], head[k + 1], head[k]
-        back = (b - a).cross(d - a).normalized() * 0.012
-        body.ring_strip([[a, b, c, d], [p + back for p in (a, b, c, d)]], "Glass")
-    body.limb([(p, 0.016, 0.016) for p in head], "Dark")
-    body.limb([(p, 0.022, 0.022) for p in foot], "Dark")
-    for a, b in zip(foot, head):
-        body.limb([(a, 0.014, 0.014), (b, 0.014, 0.014)], "Dark", up=(0, 0, 1))
+    deck_line = [(0.16, 0.06, z - 0.57), (0.36, 0.04, z - 0.37), (0.47, 0.10, z - 0.05)]
+    foot = [(0.17, 0.285, z - 0.25), (0.335, 0.250, z - 0.12), (0.480, 0.255, z + 0.13), (0.478, 0.285, z + 0.56)]
+    head = [(0.15, 0.500, z + 0.05), (0.285, 0.480, z + 0.17), (0.415, 0.420, z + 0.39), (0.466, 0.310, z + 0.58)]
+    side = lambda s, p: V(s * p[0], p[1], p[2])
+    cowl = []
+
+    def pane(pts, keep):
+        """A window in the cowl: a frame round `pts`, and glass in it."""
+        mid = sum(pts, Vector()) / 4
+        inner = [mid + (p - mid) * keep for p in pts]
+        cowl.extend(([pts[i], pts[(i + 1) % 4], inner[(i + 1) % 4], inner[i]], panel) for i in range(4))
+        canopy.poly(inner, "Canopy")
+
+    middle = lambda a, b: [side(-1, a), side(1, a), side(1, b), side(-1, b)]
+    cowl.append((middle(deck_line[0], foot[0]), paint))
+    pane(middle(foot[0], head[0]), 0.86)
+    for s in (-1, 1):
+        for k in range(2):
+            cowl.append(([side(s, p) for p in (deck_line[k], deck_line[k + 1], foot[k + 1], foot[k])], paint))
+            pane([side(s, p) for p in (foot[k], foot[k + 1], head[k + 1], head[k])], 0.84)
+        cowl.append(([side(s, p) for p in (deck_line[2], foot[3], foot[2])], paint))
+        cowl.append(([side(s, p) for p in (foot[2], foot[3], head[3], head[2])], panel))
+    body.shells.append(thicken(cowl, 0.022, V(0, 0.0, z + 0.3)))
+    body.limb([(side(-1, p), 0.013, 0.013) for p in reversed(head)] + [(side(1, p), 0.013, 0.013) for p in head], "Dark")
 
     # -- the nose: a dark brow with a lamp slot under it, and a sensor
-    body.loft([(-hz - 0.40, 0, -0.165, 0.09, 0.012, 0.005), (-hz + 0.05, 0, -0.015, 0.17, 0.02, 0.01), (-hz + 0.5, 0, 0.13, 0.15, 0.02, 0.01)], "Dark")
+    body.loft([(-hz - 0.40, 0, -0.165, 0.09, 0.012, 0.005), (-hz + 0.05, 0, -0.015, 0.17, 0.02, 0.01), (-hz + 0.42, 0, 0.105, 0.155, 0.02, 0.01)], "Dark")
     body.box((0, -0.225, -hz - 0.385), (0.18, 0.025, 0.02), "Light")
     body.ball((0, -0.36, -hz - 0.02), 0.075, "Dark")
     body.box((0, -0.375, -hz - 0.092), (0.05, 0.04, 0.02), "Glow")
@@ -977,7 +1014,9 @@ def wasp(spec):
     body.box((0, -hy - 0.012, 0.1), (0.15, 0.03, 1.7), "TeamGlow")
     body.limb([((0, -0.02, hz + 0.12), 0.07, 0.07), ((0, 0.0, hz + 0.34), 0.04, 0.04), ((0, 0.03, hz + 0.62), 0.008, 0.008)], "Dark")
     body.mirror_x(lambda s: body.box((s * 0.12, 0.0, hz + 0.19), (0.06, 0.06, 0.03), "Light", chamfer=0.01))
-    return body.to_object()
+    obj = body.to_object()
+    canopy.to_object(parent=obj)
+    return obj
 
 
 BUILDERS = {"gunship": gunship, "tank": tank, "buggy": buggy, "wasp": wasp}
