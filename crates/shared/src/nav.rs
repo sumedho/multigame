@@ -641,18 +641,26 @@ pub fn covered_from(spot: Vec3, threat: Vec3) -> bool {
 /// Positions for `team`'s defenders of control point `point`, best first: places within 35 m
 /// that see the middle of the point, are shielded from the way the enemy comes (from their base),
 /// and are up high or under a roof, scored as a weighted sum (Killzone's position evaluation).
+/// Only places they can walk to: the top of a pillbox looks ideal, but there's no way up.
 pub fn posts(point: usize, team: Team) -> &'static [Vec3] {
     static P: OnceLock<Vec<[Vec<Vec3>; 2]>> = OnceLock::new();
     let all = P.get_or_init(|| {
         let points = crate::conquest::points();
+        let nav = nav();
+        let reachable = [Team::Cobalt, Team::Ember].map(|t| {
+            let base = nav.node_at(points[crate::conquest::home_point(t)].pos);
+            base.map_or_else(|| vec![true; nav.nodes.len()], |b| nav.reachable(b))
+        });
         (0..points.len())
-            .map(|i| [Team::Cobalt, Team::Ember].map(|t| if points[i].home.is_some() { Vec::new() } else { pick_posts(i, t) }))
+            .map(|i| {
+                [Team::Cobalt, Team::Ember].map(|t| if points[i].home.is_some() { Vec::new() } else { pick_posts(i, t, &reachable[t.index()]) })
+            })
             .collect()
     });
     &all[point][team.index()]
 }
 
-fn pick_posts(point: usize, team: Team) -> Vec<Vec3> {
+fn pick_posts(point: usize, team: Team, reachable: &[bool]) -> Vec<Vec3> {
     let nav = nav();
     let index = block_index();
     let points = crate::conquest::points();
@@ -667,7 +675,7 @@ fn pick_posts(point: usize, team: Team) -> Vec<Vec3> {
         .into_iter()
         .filter_map(|i| {
             let n = nav.nodes[i as usize];
-            if n.water {
+            if n.water || !reachable[i as usize] {
                 return None;
             }
             let eye = n.pos + Vec3::Y * 1.6;
@@ -983,13 +991,20 @@ pub mod checks {
         }
     }
 
+    /// Every contested point has places to defend it from, which each team can walk to from its
+    /// base (the best on Highlands' B and D were once on top of a pillbox, with no way up).
     pub fn every_contested_point_has_posts_for_both_teams() {
+        let nav = nav();
         for (i, p) in crate::conquest::points().iter().enumerate() {
             if p.home.is_some() {
                 continue;
             }
             for team in [Team::Cobalt, Team::Ember] {
                 assert!(posts(i, team).len() >= 3, "{} for {team:?}: {:?}", p.name, posts(i, team));
+                let seen = nav.reachable(nav.node_at(bases()[team.index()]).expect("a base on the grid"));
+                for at in posts(i, team) {
+                    assert!(seen[nav.node_at(*at).unwrap() as usize], "{team:?} can't get to its post at {at} on {}", p.name);
+                }
             }
         }
     }

@@ -256,6 +256,8 @@ struct Route {
     to: Option<Vec3>,
     /// Ticks since it was worked out.
     age: u32,
+    /// There was no way there.
+    failed: bool,
 }
 
 /// In a fight: the cover it's moving to fight from, ticks it's been there, and ticks before it

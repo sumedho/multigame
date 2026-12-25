@@ -11,6 +11,11 @@ pub(super) enum Dest {
     Spot(Vec3),
 }
 
+/// How long to wait after finding no way somewhere before looking again.
+const RETRY_TICKS: u32 = 64;
+/// The most places a search for a path looks at: enough to cross Atoll from end to end.
+const SEARCH_BUDGET: usize = 60_000;
+
 /// The next place to head for on the way to `dest`, and whether to jump to get there: along the
 /// flow field to a control point, or along a path searched out to a spot (kept, and searched
 /// again now and then or if it's lost). Straight there if it's off the grid.
@@ -23,16 +28,23 @@ pub(super) fn next_step(bot: &mut Bot, pos: Vec3, dest: Dest, world: &Situation)
         }
         Dest::Spot(to) => {
             bot.route.age += 1;
-            let stale = bot.route.to.is_none_or(|t| t.distance(to) > 1.5) || bot.route.age > 160 || bot.route.path.is_empty();
+            let route = &bot.route;
+            // (No way found: try again in a second, not every tick. A search that fails looks at
+            // everywhere there is, and a few bots at it took ten times as long as all the rest of
+            // the server.)
+            let done = route.path.is_empty() && (!route.failed || route.age > RETRY_TICKS);
+            let stale = route.to.is_none_or(|t| t.distance(to) > 1.5) || route.age > 160 || done;
             if stale {
                 bot.route.to = Some(to);
                 bot.route.age = 0;
-                bot.route.path = match (nav.node_at(pos), nav.node_at(to)) {
-                    (Some(a), Some(b)) => nav.path(a, b, 30_000).map_or_else(Vec::new, |p| {
-                        p.windows(2).map(|w| (nav.nodes[w[1] as usize].pos, nav.is_jump(w[0], w[1]))).collect()
-                    }),
-                    _ => Vec::new(),
+                let found = match (nav.node_at(pos), nav.node_at(to)) {
+                    (Some(a), Some(b)) => nav.path(a, b, SEARCH_BUDGET),
+                    _ => None,
                 };
+                bot.route.failed = found.is_none();
+                bot.route.path = found.map_or_else(Vec::new, |p| {
+                    p.windows(2).map(|w| (nav.nodes[w[1] as usize].pos, nav.is_jump(w[0], w[1]))).collect()
+                });
             }
             // Drop the places already reached.
             while bot.route.path.first().is_some_and(|(p, _)| (p - pos).xz().length() < 0.9 && (p.y - pos.y).abs() < 1.0) {
