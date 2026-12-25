@@ -10,7 +10,7 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   (`movement.rs`), weapon/ballistics/hitboxes (`weapon.rs`), vehicles (`vehicle.rs`), level
   (`level.rs`), conquest rules (`conquest.rs`), classes and gadgets (`classes.rs`), resupply
   rules and the map's crates / health packs / pads (`supply.rs`), the map file
-  loader (`map.rs`, data in `crates/shared/maps/highlands.json`) and the terrain heightfield
+  loader (`map.rs`, data in `crates/shared/maps/*.json`: Highlands, Atoll, Narrows) and the terrain heightfield
   (`terrain.rs`). Weapons and vehicles are data: `WeaponKind::spec`, `ShotKind::spec`,
   `Vehicle::spec`. Client prediction only works if this code is identical on both sides, so gameplay
   rules that affect movement or firing go here, never only in the client or server.
@@ -34,7 +34,9 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   without the game). The `.glb`s are committed in `crates/client/src/models/` and embedded
   (`models.rs`). Vehicle models are built from the Rust specs (dumped by `shared`'s `dump_specs`
   example), so rebuild the art after changing a vehicle's size, seats or gun pivot. Remote players
-  are animated in `soldier.rs` from their movement, look, seat and health.
+  are animated in `soldier.rs` from their movement, look, seat and health. Every vehicle's
+  light lines (`TeamGlow` material) take the colour of the team crewing them and dim when empty
+  (`vehicles.rs`, `tint_vehicles`).
 - **HUD** (`client/src/hud/`): `style.rs` has the look (Rajdhani font embedded from `fonts/`,
   colours, `plate`/`bar`/`keycap` helpers, `UiScale` from window height); one module per panel
   (`vitals`, `weapon`, `vehicle`, `reticle` arcs drawn with conic `BorderGradient`s, `conquest`,
@@ -42,6 +44,15 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   systems mutate `Node`/`BackgroundColor`/`UiTransform`: overlapping queries panic at startup
   (B0001), so use `Without<>` filters or a `ParamSet`. `hud::tests` builds every HUD system, so
   `cargo test -p client` catches that.
+- **Navigation** (`shared/src/nav.rs`): a 1 m grid of everywhere you can stand (ground, floors,
+  roofs, catwalks, steps, crate tops), linked by walk / step / jump / drop, built once from the
+  intact level (~0.3 s); spots are nudged within their cell to where a whole player fits, and
+  doorways are flagged so routes aim through them. Flow fields per control point (plain and
+  covered), A* (`NavGrid::path`), a block index for fast line-of-sight, cover spots, posts, and
+  a vehicle grid. Its tests are the map checks: everything meant to be reachable is, rooms have
+  two ways in (except the pillbox), fields reach every point, posts exist, vehicles get
+  everywhere. `sim.rs` walks some routes with the real movement code. Any new building with
+  upper floors or narrow ways in should be added to those tests.
 - **Pings**: the client works out what's under the crosshair (`hud/pings.rs`) and sends a
   `PingRequest`; the server (`pings.rs`) rate-limits it and sends `PingPlaced` to that team's
   players only. Bots queue spots in `PingQueue`. Events: `pinged`.
@@ -49,17 +60,62 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   following the camera: gradient, sun where the `DirectionalLight` is (`world::SUN`), clouds; and
   three rings of low-poly mountains beyond the map edge; the fog is the sky's `HORIZON` colour),
   `block.rs` (the blocks' material: `block.wesl` adds worn edges, grime and panels / bands / rock
-  per palette entry, worked out from the cube's UVs per pixel so all blocks share one mesh),
+  per palette entry, worked out per pixel from each box face's 0..1 UVs and world position),
+  `chunks.rs` (the blocks, trim and dressing merged into one mesh per look per 64 m square, about
+  200 entities instead of 5,000; `world::show_rubble` rebuilds the chunks a destroyed block was in.
+  It didn't change the frame time on an M-series Mac: a profile shows the frame is Bevy's
+  scheduling, extraction and the GPU driver, not our code),
   `dressing.rs` (boulder meshes for rock blocks; caps, rebar, masts and rubble on structures; door
   and window frames from `level::openings()`). (Ground cover, grass then pebbles and shrubs, was
-  tried and taken out: it didn't look good.) Anything drawn
+  tried and taken out: it didn't look good; `ground.rs` does it per pixel instead.) Anything drawn
   over a block must stay inside its box (or a few cm proud): collision and shots use the boxes.
   Don't use Bevy's `VisibilityRange` on these: with it the meshes only reached the depth prepass.
+  **Shaders and the browser**: take derivatives (`fwidth`, `dpdx`, implicit-derivative
+  `textureSample`) at the top of a fragment shader, never inside a branch on a per-pixel value
+  (or in a helper called from one): Chrome's WebGPU rejects them in non-uniform control flow,
+  native (naga) doesn't, and one bad shader quits the whole game in the browser. Test a shader
+  change in the browser (`scripts/package.sh` then the served page, or `trunk serve`).
+- **Light and materials** (cosmetic, no extra geometry): the camera (`world::grade_camera`) has
+  an environment map made in code (`sky_light`: sky blue above, ground below) as its ambient
+  light, so shaded sides keep their colour (the `GlobalAmbientLight` is only a little fill), plus
+  a colour grade and a light vignette; the sun is warm. The terrain's material (`ground.rs` +
+  `ground.wesl`) adds lush / dry patches and speckle on grass, streaks on rock, damp banks, and a
+  contact shadow round blocks' feet, from a map baked at startup (not updated as blocks fall).
+  Models (vehicles, guns, soldiers) get `model_material.rs` + `model.wesl` (panel seams in the
+  mesh's own space, mottling, a rim of sky light), swapped in for the glTF's materials in
+  `models::on_model_ready` (glowing and see-through parts keep theirs; team paint is one too).
+  It's **bindless** like `StandardMaterial` (`#[data]` + `#[bindless]`, `@if(BINDLESS)` in the
+  shader): a non-bindless model material broke batching and cost 1.6 ms a frame. The browser has
+  no bindless, so the shader's `@else` path is what runs there (checked natively by disabling the
+  binding-array wgpu features). `effects.rs`: contact blobs under vehicles and soldiers and the
+  team-coloured hover glow (Bevy forward decals, laid on the terrain's actual facet,
+  `effects::facet`, since the mesh's flat triangles differ from `terrain::height`), dust from
+  hover vehicles and low aircraft, scorch marks, and short-lived point lights (`effects::flash`)
+  for explosions, heavy guns and your muzzle. Decals need `Msaa::Off` and the depth prepass.
+- **Graphics setting** (`settings::Graphics`, the menu's Graphics button, `--graphics
+  low|medium|high`): `world::apply_graphics` sets the sun's shadow cascades (4 / 2 / none), bloom
+  and SMAA (medium and high; never MSAA, which the decals can't have) at startup and when it
+  changes. Shadows are the dear part (about a quarter of a frame); most of a frame is fixed work
+  that doesn't depend on the setting or resolution. `CLIENT_ARGS='--graphics low'
+  scripts/bench.sh` measures a level. (SSAO was tried: without TAA it leaves speckle on shadows
+  and the gun, so it's out.)
 - **Pipeline warm-up** (`warmup.rs`): on macOS and in the browser Bevy compiles GPU pipelines
   synchronously the first time they're needed, which hitches badly with a cold shader cache. So
-  every new material gets an invisible speck in front of the camera for a few frames, and the UI
+  every new material (each material type has a `warm::<M>` line; decals use their own quad)
+  gets an invisible speck in front of the camera for a few frames, and the UI
   gradient pipeline is used once at startup. A new kind of thing drawn (a new vertex layout, a new
   material type, a new UI feature) may need adding there; `bench.sh` shows late pipelines.
+- **Score** (`server/src/score.rs`, `protocol::ScoreReason`): points for kills, assists, defence
+  kills, vehicle kills, captures, neutralising, healing, resupplying and repairing. Systems push
+  to the `score::Awards` queue; `grant_awards` adds them to `Score::points` and sends the player
+  a `ScoreAwarded` (the "+100 KILL" line: `hud/score.rs`). Events: `scored`. The scoreboard sorts
+  by points. Add new awards by pushing to `Awards`, not by touching `Score`.
+- **Feel**: camera shake is the `player::Shake` resource (`add`, or `blast` for explosions): the
+  systems that already read `Exploded` / `Damaged` / local shots bump it (a lightyear message can
+  only be read by one system), and `shake_camera` applies it after the camera's placed. It can
+  be turned off in the menu. Footsteps (`sound::footsteps`, one per stride from position changes)
+  and near misses (`Sfx::Whizz`, from other people's tracers passing the camera in
+  `combat::fly_tracers`) are client-side only.
 - **Sound**: write a `sound::PlaySfx` message (`PlaySfx::at(Sfx::X, pos)` for spatial,
   `PlaySfx::local` for "about you"). All sounds are synthesised in `sound.rs` (tests check they're
   audible, don't clip, decode, and that loops are seamless). Screenshot mode is muted. Spatial
@@ -75,7 +131,8 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
    game logic and physics, no network, one `sim.step()` = one 64 Hz tick, ~1s for the whole file.
    Use `Sim` for any gameplay rule: spawn players, `set_input`/`hold`/`interact`, `aim_at`, assert on
    components or `sim.events_where(...)`. Add a test here for every gameplay change.
-3. `scripts/e2e.sh [hits|vehicle|destroy|heavy|menu|all]`: real server + headless scripted clients over the
+3. `scripts/e2e.sh [hits|vehicle|destroy|heavy|menu|all]` (`hits` keeps its strafing targets alive
+   for 14 s with the dev API and expects nearly every shot to land): real server + headless scripted clients over the
    network (~30-50s each, no windows, port 5988). Needed only for prediction, interpolation,
    lag compensation, timeline switching. Exits non-zero on failure; logs and `events.jsonl` in
    `target/e2e/<mode>/`.
@@ -87,7 +144,11 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
    and range, vehicle use and losses, win rates. Matches are seeded (`--seed`), so a run with a
    `--tune` override (e.g. `shot.smg.body_damage=10`, `weapon.marksman.fire_interval=28`; see
    `shared::tuning`) plays the same matches as the baseline until the change matters. Use it for
-   balance changes. Output and logs (for the editor's heatmaps) in `target/balance/`.
+   balance changes. Output and logs (for the editor's heatmaps) in `target/balance/`, with
+   `map.png` (deaths in red, bots stuck in yellow) and the places bots stood stuck most.
+   `--check` fails (exit 1) if wins, finished rounds, round length, spawn deaths, stuck bots or
+   kill rate leave their healthy ranges: run it after changing the map, bots or rules.
+   `--bot-skill 1..5` for bot skill.
 
 5. `scripts/playtest.sh [secs] [bots]`: a real bot match over the network (default 5 min, 16
    bots) with a report: kills by cause and distance, captures over time, life lengths and spawn
@@ -100,6 +161,8 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
    hitches (> 50 ms frames) and "late pipelines" (GPU pipelines first compiled after loading).
    `CLIENT_ARGS='--script launcher --class engineer'` measures a first-person view instead;
    `STAGE='...'` runs dev API calls mid-run (dev builds only: release has no dev API).
+   `MULTIGAME_RES=2560x1440` sets the offscreen size for benchmarks and screenshots (default
+   1280x720).
 
 Run `cargo clippy --workspace --all-targets` (should be clean) and
 `cargo build -p client --target wasm32-unknown-unknown` (the browser build) before finishing.
@@ -111,7 +174,7 @@ cargo run -p server -- --bots 3 --events target/dev/events.jsonl   # --help for 
 cargo run -p client -- --headless --script autofire --exit-after 20
 ```
 
-- The server prints one line `READY port=... dev_api=... digest=... url=...` when it's listening.
+- The server prints one line `READY port=... dev_api=... admin=... digest=... url=...` when it's listening.
   Wait for that instead of sleeping. `--exit-after <secs>` for bounded runs; `--port` to avoid
   clashing with a server the user is running (default 5888).
 - **Dev API** (debug builds, 127.0.0.1:5899): `curl localhost:5899/state` (players, vehicles,
@@ -120,6 +183,29 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   `despawn`, `input` (drive a bot), `clear_input`, `set_team`, `set_class`, `set_tickets`, `explode`,
   `set_point`, `set_ammo`. `/state` also has `map.test_range`. Ids are the `id` fields from `/state`. See the
   doc comment on `run_command` in `devapi.rs`.
+- **Admin page** (`server/src/admin.rs` + `admin.html`, embedded; all builds, 127.0.0.1:5890,
+  `--admin-port 0` off, `--admin-bind` other than loopback needs `--admin-token`; opened in the
+  browser at startup when stdout is a terminal, unless `--no-open` or restarting itself): status, live
+  bot count / skill / shoot / move and tickets, restart the round (`conquest::NewRoundNow`), and
+  switch map. Map switching sets `MapName` (clients restart on it, `mapsync.rs`), refuses new
+  players for 1.5 s (`PendingMapChange`: clients connect but get no player), then `exec`s the
+  server with the current settings as flags (`restart_args`; `MULTIGAME_RESTARTED` makes the
+  events log append). The client retries connecting (fresh client entity, stale replicated
+  entities despawned) until it's been given a player once (`net::retry_connect`). The scripts
+  pass `--admin-port 0` so they don't clash with the user's server.
+- **Hosting** (`server/src/web.rs`, `scripts/package.sh`): a release server built with
+  `--features bundle-client` embeds the browser client (`build.rs` lists `MULTIGAME_WEB_DIR`,
+  default `target/package/web`, which `package.sh` fills with a `trunk build --release` plus
+  `.gz` copies) and serves it on `--web-port` (8090; or from `--web-dir`). One port: a TLS
+  handshake gets HTTPS (the game's certificate: `--tls-cert`/`--tls-key`, else the self-signed
+  one), plain HTTP is served to `localhost` only and redirected elsewhere (browsers only run the
+  game from localhost or https). `index.html` gets a script putting `port=`, `digest=` (self-
+  signed only) and `map=` into the URL's `#`. The browser client connects to a named host by
+  name (`net::ServerTarget`, lightyear's `WebTransportClientIo::target`), since there's no DNS in
+  WASM and a real certificate only matches its name; the menu takes `host:port`. The netcode
+  server runs with `server_addr_check: false` (with it on, tokens naming a LAN address or domain
+  never matched the 0.0.0.0 bind). Dev builds without the feature serve nothing, so the scripts
+  and `trunk serve` on 8090 don't clash.
 - **Events**: `--events <file>` writes JSON lines (`{"seq","tick","type",...}`; types in
   `events.rs`). Prefer asserting on these (with `jq`) over grepping logs. Logs have no colour codes
   when not on a terminal.
@@ -151,7 +237,7 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   `simple_box`, `fps`, `avian_3d`, `timeline_switch`) are the docs for 0.31; check them, don't trust
   memory. The library crate is named `game_server` because `server` clashes with
   `lightyear::prelude::server`.
-- **Timelines.** The local player is predicted; other players are interpolated (~135 ms in the
+- **Timelines.** The local player is predicted; other players are interpolated (a little over one 33 ms send interval, plus latency, in the
   past). A vehicle is interpolated except on its driver's client, which switches it to predicted
   with `TimelineSwitch` (`client/src/vehicles.rs`). Code in `FixedUpdate` on the client must only
   touch predicted entities, and must cope with rollback (re-running ticks). Spawn cosmetic
@@ -194,6 +280,41 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   `level::tests::the_level_is_point_symmetric` checks every block (a copy with a different seed,
   or not turned, once made Ember win three times as often). Beyond the
   test range the ground isn't flat: place things there at `terrain::height_at`.
+- **Several maps** (`map::MAPS`: `highlands` (the default), `atoll`, `narrows`). The map is
+  chosen once per process before anything builds from it: `map::select`, from `--map` on the
+  server (or `MAP=`), the client (`#map=` in the browser) and the balance tool (`--map atoll`,
+  output in `target/balance-atoll/`; `--picture` just draws `map.png`). The server replicates
+  `MapName` on the match entity; a client on another map disconnects and starts again on the
+  server's (`client/src/mapsync.rs`). The scripts (`shot`, `playtest`, `bench`, `e2e`) take
+  `MAP=` and pass `--map` to their clients. Unit tests (`sim.rs`, `level::tests`, nav) run on
+  Highlands (sim tests needing another map go in their own file, like `tests/sim_narrows.rs`); each other map has `crates/shared/tests/maps_<id>.rs` (one process per file, so
+  it can select its map), running `nav::checks` (reachable on foot from both bases, including
+  every crate and health pack (bots walk straight at one they can't path to), two ways
+  into rooms, flow fields, posts, vehicles) and `tests/common` (everything on dry land, mirror
+  symmetry, land clear of the edge, reefs wadeable, reefs have cover from the side). A new map needs a `MAPS` entry and such a
+  file. Shapes other than a square come from the sea: a negative `terrain.base` puts the sea floor
+  down and `land` features (paths with a width, height and beach) raise the land out of it, in any
+  shape (overlapping lands take the highest; a low one is a reef you can wade). Sea maps get open
+  ocean to the horizon instead of the near mountains. Atoll and Narrows are `mirror_x`: a
+  structure's mirror image is at (-x, z) with the same seed and `rot` (4 - r) % 4. Don't put a
+  flag inside a depot (its shelves hide it from every post), and check reefs stay shallow when
+  changing the terrain noise (a 1.3 m deep stretch sent one team the long way round).
+  On an island, set the terrain's `dry_hills`: ridges and hills then only lift dry land (and
+  reefs), ending in bluffs at the shore; without it a big hill near the coast raises the sea
+  bed and fills in the water (Atoll uses it; Narrows doesn't).
+  **Hills**: a `plateau` with a `ramp` (metres; default 8, a steep mesa edge) is a hill vehicles
+  can drive up (keep `height / ramp` under about 0.2). Everything within 45 m of a point is
+  levelled to the point's height *except* for hills: a building on a hill's slope near a point
+  sits at its own place on the slope (`terrain::build_grid`, `shaped_with`), not on a step cut
+  to the flag's height. Atoll and Narrows raise their points on hills;
+  `cargo run -p shared --example relief -- <map>` prints height profiles between the points.
+  **Timings**: `cargo run --release -p shared --example routes -- <map>` prints each team's walk to
+  every point and how far you can see across the map. Both teams must be as far from the middle
+  point (a map check): on an earlier, lopsided Atoll a one-second head start there decided 56%
+  of bot matches, and so did one team's vehicles parking 10-14 m nearer it. A point that links
+  the others (that Atoll's C, with arms to B and D) decides the round: whoever held it reached
+  both first, and 38% of rounds were walkovers. Today's Atoll is a horseshoe with the points in
+  a line and a reef from B to D (12-23%). Win rates from 48 matches are only good to about +-7%.
 - **The map is big (400 m).** End-to-end scenarios are staged with the dev API (teleporting
   players into place) rather than having scripted clients walk across it.
 - **Scripted clients press E once, then wait** a second: seating comes back from the server a few
@@ -204,26 +325,83 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   for `ABANDONED_SECS` (60) blows up (through the normal damage path, so it respawns), wherever it
   is. Untouched ones wait in a base (`BASE_RADIUS`) or at their spawn. Long sim tests that seat
   and then unseat someone will see it.
+- **The gunship's two seats** are a tandem cockpit: the pilot (`Seat::Driver`, behind and above)
+  flies and has the chin cannon; the gunner (`Seat::Weapons`, in the nose; the second one in)
+  fires the wing missiles (`vehicle::MissileRack` on the vehicle, six, server-side and
+  replicated for the HUD; `combat::fire_missiles`). One `ShotKind::WingMissile` per pull of the
+  trigger, steered to the gunner's crosshair while it's held, like the engineer's rocket
+  (`guide_rockets`); the gunner looks from the nose sensor (`vehicle::weapons_eye`), not their
+  seat. No gunner, no missiles. Rearmed on a pad or by an engineer. `Seat::Gunner` (buggy, tank)
+  is still "rides exposed, fires their own weapon". The crew aren't drawn (dark canopies). Bots:
+  one may walk to a gunship that has (or is about to get) a pilot and take the front seat
+  (`pick_gunship_seat`, `man_missiles`); the pilot waits a few seconds for them. Bot pilots
+  don't land to rearm missiles. Dev API: `seat ... "weapons"`, `set_ammo {missiles}`.
 - **Crash damage is for aircraft only** (gunship and Wasp); ground vehicles bump off walls. It's
   the change in velocity per tick, so tests that place a moving vehicle also set its
   `vehicles::LastVelocity`.
-- **The Wasp** (`Vehicle::Bike`): one seat (`VehicleSpec::seats` is a list; `has_seat`), a fixed
+- **The Wasp** (`Vehicle::Bike`): two seats, one behind the other, down in an open hull like a
+  canoe (the rider, and a `Seat::Gunner` passenger who fires their own weapon; they play the
+  soldier's `ride` animation, legs out under the deck: the seat positions are 1.05 m below the
+  centre because a sitting soldier's hips are 0.95 m above its origin), a fixed
   forward gun (`GunSpec::fixed`), and its own flight model (`vehicle::fly_bike`): a cushion over
   ground/water, lift that needs forward speed, a "wing" that swings its motion round to the nose
   at speed, low sideways grip, and boost / dodge in the predicted `BikeState`. Steering turns the
   heading about the vertical separately from pitch and bank (one rotation from nose to view tips
   the nose on big turns). `--script biker` flies one for screenshots.
+- **Seats**: `Seat::Driver`; `Seat::Gunner` rides exposed and fires their own weapon (the tank's
+  hatch, the Wasp's passenger); `Seat::Weapons` works one of the vehicle's weapons instead (the
+  gunship's missiles, the buggy's deck gun: `VehicleSpec::mount` + `vehicle::MountedGun`,
+  `vehicles::fire_mounted_guns`, server-side and replicated, shots drawn from `ShotFired` even
+  for the gunner). C (`PlayerInput::switch_seat`, `vehicles::switch_seats`) moves you to the next
+  free seat, at most every `SEAT_SWITCH_TICKS`. Someone sitting (`Vehicle::seat_sits`) has only
+  an upper-body hitbox (`weapon::player_hit_in`): the sitting poses keep the hips 0.95 m above
+  the origin, so seat positions are well below the body.
+- **Turrets trail the view** (`GunSpec::traverse`, `vehicle::step_turret`): `VehicleWeapon` holds
+  where the gun points (`aim_yaw` / `aim_pitch`, predicted), it swings towards the driver's look
+  each tick, and shots, the HUD's landing ring and the model use that (`turret_look`), never the
+  look itself. Bots hold fire until it has come round. The Wasp's fixed gun instead follows the
+  view within `GunSpec::gimbal` of the nose (`vehicle::within_cone`).
+- **Armour** (`vehicle::armor_factor`, `VehicleSpec::rear_armor` / `top_armor`): direct hits into
+  the tank's rear do 1.75x, down onto its top 1.4x; splash is unaffected. Tests that shoot a tank
+  need to know which way it's facing.
+- **Boarding** (`vehicles::handle_interact`): E takes a vehicle in reach that nobody is driving
+  before a passenger seat in a nearer one (two Wasps park side by side).
+- **Corpses** (`soldier.rs`, cosmetic): when a remote player dies on foot their body is detached
+  as a `Corpse` (the player gets a fresh, hidden body for the next life). It falls away from the
+  shot (`KillFeed::from`, noted in `KillShots` by the HUD's reader since a message has one
+  reader; `fall` picks `death` (onto the back) or `facedown` and a twist of at most a quarter
+  turn), lies 10 s, then fades over 2.5 s on its own see-through copies of its materials. A
+  speck-sized corpse is faded at startup so those pipelines are warm. Only the run plays
+  backwards when backpedalling: the death clip once did too, and bodies stood until respawn.
+  Dev API: `kill {id, from?}`.
+- **Soldier animations** (`soldier.rs`): the first clip a body plays starts before it has
+  `AnimationTransitions`, which then don't know about it; it's stopped by hand at the first
+  change (`Rig::untracked`). Without that every later pose is half-blended with standing.
 - **Spawning**: you can't spawn at a point with enemies in its zone (`PointState::attacked`,
-  `conquest::spawnable`); a choice you can't have falls back to your nearest spawnable point.
+  `conquest::spawnable`) or within `SPAWN_CLEAR_RADIUS` (40 m; at 25 m defenders kept reappearing on a point under attack and three
+  times as many died as they spawned) of it (`spawn_position`: people
+  waiting behind cover just outside Atoll's C caught spawners); a choice you can't have falls
+  back to your nearest spawnable point.
   Respawning gives a `SpawnShield` (2 s, ends when you fire). In sim tests that kill the same
   player twice, step past `SPAWN_SHIELD_TICKS` in between.
-- **Bots** (`bots.rs`): roles rotate every 45 s (assault / flank / defend), field of view and a
+- **Bots** (`bots.rs`): roles rotate every 45 s (assault / flank / defend), field of view, a
+  sight range that depends on the class's weapon (`sight_range`: marksman 120 m, rifle 80,
+  carbine 60; when everyone saw 45 m the balance tool was blind to long sightlines) and a
   reaction delay, turn-rate-limited aim, per-weapon lead, gadgets, and driving/flying vehicles.
   `/state` shows each bot's `brain` (role, goal, engaged, ride) for debugging. On foot they head
   straight for the goal and detour at an angle when not getting closer; after a few detours
-  without progress (boxed in a building) they back out and go round. Flankers route via a
-  building beside their line (`flank_via`); half the defenders hold a post in a pillbox or hab
-  near a quiet point (`defend_post`); drivers steer round blocks with feelers (`steer_clear`).
+  without progress (boxed in a building) they back out and go round. They find their way with
+  `shared::nav` (below): flow fields to the points (flankers take the covered one, out of the
+  objective's sight), A* paths to posts and errands, Killzone-style scored positions for cover
+  in a fight and for defenders' posts, and a vehicle grid for drivers (plus feelers,
+  `steer_clear`). Vehicles are picked by worth, not just distance (`pick_vehicle`:
+  the Wasps park nearest the spawn, and the tank never got taken). Vehicle routes keep clear of
+  walls and steep banks; a buggy drops off on the open ground round a point and a tank parks
+  there once it's run into something; a stall is no 3 m of progress in 4 s (a speed check missed
+  hover bikes bobbing in a corner). Waypoints never cut a corner (`nav::walk_clear`): a bridge
+  railing's end once held bots for half a minute. `BotSettings::skill` (1-5, `--bot-skill`) scales reaction, aim, turn rate,
+  lead and field of view and turns tactics on; bots fluff their opening shots, flinch when hit,
+  follow human players' attack/defend pings (`Orders`) and ping their own objectives.
   Of two points about as far away, a bot prefers the one nearer home (`home_bias`): picking the
   first in the list once sent both teams to B. Bots alternate
   teams by index, so anything about how one plays (which way it dodges or goes round, where it
@@ -276,9 +454,65 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   `Flares` (X, `PlayerInput::flares`; `vehicles::drop_flares`). All server-side and replicated for
   the HUD (`hud/lockon.rs`). Events: `missile_fired`, `missile_lost`, `flares_dropped`.
 - **Lag compensation** rewinds players (`PositionHistory`) and vehicles (`PoseHistory`) in
-  `combat.rs`, capped at 20 ticks. Explosions aren't rewound.
+  `combat.rs`, capped at 32 ticks (half a second). Explosions aren't rewound.
 - Bevy 0.20 specifics that differ from older docs: `On<Add<T>>` observers, `Message`/`MessageWriter`
   (not `Event`/`EventWriter` for buffered events), `BorderRadius` is a `Node` field, `FontSize::Px`.
 - **Read network messages in `Update`, not `FixedUpdate`.** Lightyear drops unread messages at the
   end of every frame, and not every frame runs a fixed tick, so a `FixedUpdate` reader silently
   loses some (the log says `Unhandled messages ... Clearing`).
+
+
+<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
+## Beads Issue Tracker
+
+This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full workflow context and commands.
+
+### Quick Reference
+
+```bash
+bd ready              # Find available work
+bd show <id>          # View issue details
+bd update <id> --claim  # Claim work
+bd close <id>         # Complete work
+```
+
+### Rules
+
+- Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
+- Run `bd prime` for detailed command reference and session close protocol
+- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
+
+**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
+
+## Agent Context Profiles
+
+The managed Beads block is task-tracking guidance, not permission to override repository, user, or orchestrator instructions.
+
+- **Conservative (default)**: Use `bd` for task tracking. Do not run git commits, git pushes, or Dolt remote sync unless explicitly asked. At handoff, report changed files, validation, and suggested next commands.
+- **Minimal**: Keep tool instruction files as pointers to `bd prime`; use the same conservative git policy unless active instructions say otherwise.
+- **Team-maintainer**: Only when the repository explicitly opts in, agents may close beads, run quality gates, commit, and push as part of session close. A current "do not commit" or "do not push" instruction still wins.
+
+## Session Completion
+
+This protocol applies when ending a Beads implementation workflow. It is subordinate to explicit user, repository, and orchestrator instructions.
+
+1. **File issues for remaining work** - Create beads for anything that needs follow-up
+2. **Run quality gates** (if code changed) - Tests, linters, builds
+3. **Update issue status** - Close finished work, update in-progress items
+4. **Handle git/sync by active profile**:
+   ```bash
+   # Conservative/minimal/default: report status and proposed commands; wait for approval.
+   git status
+
+   # Team-maintainer opt-in only, unless current instructions forbid it:
+   git pull --rebase
+   git push
+   git status
+   ```
+5. **Hand off** - Summarize changes, validation, issue status, and any blocked sync/commit/push step
+
+**Critical rules:**
+- Explicit user or orchestrator instructions override this Beads block.
+- Do not commit or push without clear authority from the active profile or the current user request.
+- If a required sync or push is blocked, stop and report the exact command and error.
+<!-- END BEADS INTEGRATION -->

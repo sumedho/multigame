@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "multigame",
+  "project_id": "fb4e072e-705d-4b12-874a-11583edcbc2d"
+}
