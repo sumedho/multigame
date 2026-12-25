@@ -362,9 +362,8 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Crash damage is for aircraft only** (gunship and Wasp); ground vehicles bump off walls. It's
   the change in velocity per tick, so tests that place a moving vehicle also set its
   `vehicles::LastVelocity`.
-- **The Wasp** (`Vehicle::Bike`): two seats, one behind the other, down in an open hull like a
-  canoe (the rider, and a `Seat::Gunner` passenger who fires their own weapon; they play the
-  soldier's `ride` animation, legs out under the deck: the seat positions are 1.05 m below the
+- **The Wasp** (`Vehicle::Bike`): two seats, one behind the other, down in an open hull (the rider, and a `Seat::Gunner` passenger who fires their own weapon; they play the
+  soldier's `pilot` and `ride` animations, legs out under the deck: the seat positions are 1.05 m below the
   centre because a sitting soldier's hips are 0.95 m above its origin), a fixed
   forward gun (`GunSpec::fixed`), and its own flight model (`vehicle::fly_bike`): a cushion over
   ground/water, lift that needs forward speed, a "wing" that swings its motion round to the nose
@@ -397,6 +396,10 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   speck-sized corpse is faded at startup so those pipelines are warm. Only the run plays
   backwards when backpedalling: the death clip once did too, and bodies stood until respawn.
   Dev API: `kill {id, from?}`.
+- **Your own body** (`soldier.rs`, `add_own_body`): the local player has one too, shown only while
+  driving the buggy or Wasp (`own_body_shows`: the camera's behind them), with the gun stowed.
+  People sitting (`Vehicle::seat_sits`) take the vehicle's rotation (`place_remote_players`) and
+  only twist their upper body to look (`seated_twist`).
 - **Soldier animations** (`soldier.rs`): the first clip a body plays starts before it has
   `AnimationTransitions`, which then don't know about it; it's stopped by hand at the first
   change (`Rig::untracked`). Without that every later pose is half-blended with standing.

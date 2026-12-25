@@ -398,7 +398,7 @@ mod tests {
             // own, or their bones wouldn't be set up to be animated.
             let anims: Vec<_> = json["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
             let needed: &[&str] = match class {
-                "assault" => &["idle", "run", "sprint", "jump", "sit", "ride", "death", "facedown"],
+                "assault" => &["idle", "run", "sprint", "jump", "sit", "ride", "drive", "pilot", "death", "facedown"],
                 _ => &["idle"],
             };
             for anim in needed {

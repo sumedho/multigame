@@ -444,8 +444,9 @@ fn face_center_on_respawn(
 
 type RemoteBody<'a> = (&'a Position, &'a Look, &'a Health, Option<&'a Seated>, &'a mut Transform, &'a mut Visibility);
 
+/// (And your own body, which shows when you're driving: see `soldier.rs`.)
 fn place_remote_players(
-    mut query: Query<RemoteBody, With<Interpolated>>,
+    mut query: Query<RemoteBody, Or<(With<Interpolated>, With<LocalPlayer>)>>,
     vehicles: Query<(&Vehicle, &av::Position, &av::Rotation)>,
 ) {
     for (pos, look, health, seated, mut transform, mut visibility) in &mut query {
@@ -456,7 +457,12 @@ fn place_remote_players(
             Some((kind, seat, vpos, vrot)) => seat_feet(kind, vpos, vrot, seat),
             None => pos.0,
         };
-        transform.rotation = Quat::from_rotation_y(look.yaw);
+        // Someone sitting goes with the seat, however the vehicle banks (`soldier.rs` turns their
+        // upper body to look); anyone else faces where they look.
+        transform.rotation = match seat {
+            Some((kind, seat, _, vrot)) if kind.seat_sits(seat) => vrot,
+            _ => Quat::from_rotation_y(look.yaw),
+        };
         // (The dead are hidden by `soldier.rs`, which leaves their body behind as a corpse.)
         let _ = health;
         visibility.set_if_neq(Visibility::Inherited);

@@ -10,7 +10,7 @@ Named nodes the game uses:
   pitched with it), "head".
 - "WeaponSocket" (on the chest): the gun goes here, origin at its grip, pointing forward.
 
-Animations (glTF names): idle, run, sprint, jump, sit, ride, death (falling onto the back),
+Animations (glTF names): idle, run, sprint, jump, sit, ride, drive, pilot, death (falling onto the back),
 facedown (falling face down). The game plays run/sprint faster or
 slower with speed, and backwards when backpedalling.
 """
@@ -48,6 +48,12 @@ WEAPON_SOCKET = (0.16, 1.3, -0.2)
 HAND_TARGETS = {
     "R": ((0.16, 1.25, -0.2), (0.38, 1.0, 0.0)),
     "L": ((0.12, 1.29, -0.52), (-0.25, 1.0, -0.35)),
+}
+# The same for whoever's driving: hands on the buggy's wheel and the Wasp's bars (placed to match
+# in vehicles.py), elbows down and out.
+CONTROLS = {
+    "drive": {"R": ((0.15, 1.06, -0.40), (0.42, 0.95, -0.1)), "L": ((-0.15, 1.06, -0.40), (-0.42, 0.95, -0.1))},
+    "pilot": {"R": ((0.19, 1.20, -0.42), (0.45, 1.0, -0.1)), "L": ((-0.19, 1.20, -0.42), (-0.45, 1.0, -0.1))},
 }
 HAND_REACH = 0.07  # from the wrist to the middle of the palm
 
@@ -340,6 +346,10 @@ def actions():
     # Knees a little up, feet forward and just below the hips (under the deck ahead).
     legs_out = {"thigh.L": (100, 0, 4), "shin.L": (-25, 0, 0), "thigh.R": (100, 0, -4), "shin.R": (-25, 0, 0)}
     ride = [(0, merged(AIM, legs_out), {}), (10, merged(AIM, legs_out), {})]
+    # The same two seats with the hands on the controls: the Wasp's rider leans into it.
+    drive = [(0, seat, {}), (10, seat, {})]
+    crouch = {"spine": (-9, 0, 0), "chest": (-7, 0, 0), "head": (13, 0, 0)}
+    pilot = [(0, merged(legs_out, crouch), {}), (10, merged(legs_out, crouch), {})]
     fallen = {
         "hips": (85, 0, 0),
         "spine": (8, 0, 0),
@@ -384,13 +394,15 @@ def actions():
         ("jump", 10, True, jump),
         ("sit", 10, True, sit),
         ("ride", 10, True, ride),
+        ("drive", 10, True, drive),
+        ("pilot", 10, True, pilot),
         ("death", 24, False, death),
         ("facedown", 24, False, death_front),
     ]
 
 
 # Frames rendered by `build.py --preview`: (action, frame).
-PREVIEWS = [("idle", 0), ("run", 5), ("sprint", 4), ("jump", 0), ("sit", 0), ("ride", 0), ("death", 24), ("facedown", 24)]
+PREVIEWS = [("idle", 0), ("run", 5), ("sprint", 4), ("jump", 0), ("sit", 0), ("ride", 0), ("drive", 0), ("pilot", 0), ("death", 24), ("facedown", 24)]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -444,7 +456,7 @@ def build(player_spec, cls):
                 pb.location = bone_local_offset(pb, locs.get(pb.name, (0, 0, 0)))
             if not any(b in rots for b in ARM_BONES):
                 for side in ("L", "R"):
-                    solve_arm(arm, side)
+                    solve_arm(arm, side, CONTROLS.get(name, HAND_TARGETS)[side])
             for pb in arm.pose.bones:
                 pb.keyframe_insert("rotation_euler", frame=frame)
                 pb.keyframe_insert("location", frame=frame)
@@ -456,15 +468,16 @@ def build(player_spec, cls):
     return arm
 
 
-def solve_arm(arm, side):
-    """Two-bone IK: point the upper arm and forearm so the hand reaches its target on the gun."""
+def solve_arm(arm, side, reach_for):
+    """Two-bone IK: point the upper arm and forearm so the hand reaches its target (and elbow
+    hint) on the gun or the controls."""
     bpy.context.view_layer.update()
     upper = arm.pose.bones[f"upper_arm.{side}"]
     fore = arm.pose.bones[f"forearm.{side}"]
     chest = arm.pose.bones["chest"]
     # Targets are given in the chest's rest frame; carry them along with the posed chest.
     chest_move = chest.matrix @ chest.bone.matrix_local.inverted()
-    target_game, hint_game = HAND_TARGETS[side]
+    target_game, hint_game = reach_for
     target = chest_move @ to_blender(target_game)
     hint = chest_move @ to_blender(hint_game)
     shoulder = upper.head.copy()

@@ -1,4 +1,4 @@
-//! Other players' bodies: the soldier model (art/soldier.py), animated from what we know about
+//! Players' bodies (everyone else's, and your own when you see yourself driving): the soldier model (art/soldier.py), animated from what we know about
 //! them (no extra network data): how they're moving, where they're looking, whether they're in a
 //! vehicle, and whether they're alive.
 //!
@@ -8,6 +8,7 @@
 
 use crate::model_material::ModelMaterial;
 use crate::models::{Models, TeamTint, find_named};
+use crate::player::LocalPlayer;
 use bevy::platform::collections::HashMap;
 use bevy::animation::RepeatAnimation;
 use bevy::app::AnimationSystems;
@@ -27,6 +28,7 @@ impl Plugin for SoldierPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<KillShots>()
             .add_observer(add_body)
+            .add_observer(add_own_body)
             .add_observer(on_body_ready)
             .add_systems(Update, (build_animation_graph, (change_class, choose_animations, swap_weapons, follow_team_colour).chain(), age_corpses, warm_corpse_pipelines))
             .add_systems(
@@ -44,6 +46,9 @@ enum Anim {
     Jump,
     Sit,
     Ride,
+    /// The same two, with the hands on the controls: the buggy's driver, the Wasp's rider.
+    Drive,
+    Pilot,
     /// Falling onto the back...
     Death,
     /// ...and face down.
@@ -51,8 +56,22 @@ enum Anim {
 }
 
 impl Anim {
-    const ALL: [Anim; 8] =
-        [Anim::Idle, Anim::Run, Anim::Sprint, Anim::Jump, Anim::Sit, Anim::Ride, Anim::Death, Anim::Facedown];
+    const ALL: [Anim; 10] = [
+        Anim::Idle,
+        Anim::Run,
+        Anim::Sprint,
+        Anim::Jump,
+        Anim::Sit,
+        Anim::Ride,
+        Anim::Drive,
+        Anim::Pilot,
+        Anim::Death,
+        Anim::Facedown,
+    ];
+
+    fn seated(self) -> bool {
+        matches!(self, Anim::Sit | Anim::Ride | Anim::Drive | Anim::Pilot)
+    }
 
     fn clip_name(self) -> &'static str {
         match self {
@@ -62,6 +81,8 @@ impl Anim {
             Anim::Jump => "jump",
             Anim::Sit => "sit",
             Anim::Ride => "ride",
+            Anim::Drive => "drive",
+            Anim::Pilot => "pilot",
             Anim::Death => "death",
             Anim::Facedown => "facedown",
         }
@@ -131,6 +152,8 @@ pub struct Rig {
     last_pos: Option<Vec3>,
     velocity: Vec3,
     leg_yaw: f32,
+    /// How far the upper body is turned from the way the body faces (someone sitting down).
+    twist: f32,
     pitch: f32,
     alive: bool,
 }
@@ -154,6 +177,7 @@ impl Rig {
             last_pos: None,
             velocity: Vec3::ZERO,
             leg_yaw: 0.0,
+            twist: 0.0,
             pitch: 0.0,
             alive: true,
         }
@@ -242,6 +266,39 @@ fn add_body(
     ));
 }
 
+/// Your own body: only ever seen in the seat of something you're driving with the camera behind it
+/// (`own_body_shows`); on foot and in the other seats you look out of its eyes.
+fn add_own_body(
+    trigger: On<Add<LocalPlayer>>,
+    players: Query<(&PlayerColor, Option<&Class>)>,
+    models: Res<Models>,
+    mut commands: Commands,
+) {
+    let player = trigger.entity;
+    let Ok((color, class)) = players.get(player) else {
+        return;
+    };
+    let class = class.copied().unwrap_or_default();
+    let body = commands
+        .spawn((Body(player), models.soldier(class), TeamTint(color.0), Transform::default(), Visibility::Hidden, ChildOf(player)))
+        .id();
+    commands.entity(player).insert((Transform::default(), Visibility::default(), Rig::new(body, class)));
+}
+
+/// Whether you can see yourself in this seat.
+fn own_body_shows(seat: Option<(Vehicle, Seat)>) -> bool {
+    matches!(seat, Some((Vehicle::Buggy | Vehicle::Bike, Seat::Driver)))
+}
+
+/// How far someone sitting is turned to look about: the driver only a little (their hands are on
+/// the controls), a passenger as far as they need to aim, near enough.
+fn seated_twist(body: Quat, look_yaw: f32, driving: bool) -> f32 {
+    let off = look_yaw - shared::vehicle::yaw_of(body);
+    let off = off.sin().atan2(off.cos());
+    let most = if driving { 0.5 } else { 2.2 };
+    off.clamp(-most, most)
+}
+
 /// Someone changed class (between lives): give them that class's body.
 fn change_class(
     mut players: Query<(Entity, &mut Rig, &Class, &PlayerColor), Changed<Class>>,
@@ -311,7 +368,7 @@ fn on_body_ready(
 fn choose_animations(
     time: Res<Time>,
     anims: Option<Res<SoldierAnimations>>,
-    mut rigs: Query<(Entity, &mut Rig, &Position, &Look, &Health, Option<&Seated>, &PlayerId, &PlayerColor, &Transform), With<Interpolated>>,
+    mut rigs: Query<(Entity, &mut Rig, &Position, &Look, &Health, Option<&Seated>, &PlayerId, &PlayerColor, &Transform, Has<LocalPlayer>)>,
     vehicles: Query<&Vehicle>,
     mut animators: Query<(&mut AnimationPlayer, Option<&mut AnimationTransitions>)>,
     mut bodies: Query<&mut Visibility, With<Body>>,
@@ -323,7 +380,7 @@ fn choose_animations(
         return;
     };
     let dt = time.delta_secs().max(1e-4);
-    for (player_entity, mut rig, pos, look, health, seated, id, color, placed) in &mut rigs {
+    for (player_entity, mut rig, pos, look, health, seated, id, color, placed, own) in &mut rigs {
         let Some(animator) = rig.animator else {
             continue;
         };
@@ -339,7 +396,7 @@ fn choose_animations(
         let mut falls = None;
         if !rig.alive {
             let shown = bodies.get(rig.body).is_ok_and(|v| *v != Visibility::Hidden);
-            let on_foot = seated.is_none() && !matches!(rig.current, None | Some(Anim::Sit | Anim::Ride));
+            let on_foot = seated.is_none() && rig.current.is_some_and(|a| !a.seated());
             if was_alive && shown && on_foot {
                 let facing = Vec3::new(-look.yaw.sin(), 0.0, -look.yaw.cos());
                 falls = Some(fall(facing, kills.take(id.0, time.elapsed_secs()).map(|from| from - pos.0)));
@@ -374,14 +431,23 @@ fn choose_animations(
         // Hidden inside the tank, and under the gunship's canopies.
         if let Ok(mut vis) = bodies.get_mut(rig.body) {
             let inside = matches!(seat, Some((Vehicle::Tank, Seat::Driver) | (Vehicle::Gunship, _)));
-            vis.set_if_neq(if inside { Visibility::Hidden } else { Visibility::Inherited });
+            vis.set_if_neq(if inside || (own && !own_body_shows(seat)) { Visibility::Hidden } else { Visibility::Inherited });
+        }
+        // Sitting, the body goes with the seat and only the upper body turns to look.
+        let sits = seat.is_some_and(|(kind, seat)| kind.seat_sits(seat));
+        let driving = matches!(seat, Some((_, Seat::Driver)));
+        rig.twist = if sits { seated_twist(placed.rotation, look.yaw, driving) } else { 0.0 };
+        if sits && driving {
+            rig.pitch = look.pitch.clamp(-0.25, 0.25);
         }
         let (anim, rate) = if let Some((clip, _)) = falls {
             (clip, 1.0)
         } else if let Some((kind, seat)) = seat {
             match (kind, seat) {
                 // Down in the Wasp's hull, legs out under the deck.
+                (Vehicle::Bike, Seat::Driver) => (Anim::Pilot, 1.0),
                 (Vehicle::Bike, _) => (Anim::Ride, 1.0),
+                (Vehicle::Buggy, Seat::Driver) => (Anim::Drive, 1.0),
                 _ if kind.seat_sits(seat) => (Anim::Sit, 1.0),
                 _ => (Anim::Idle, 1.0),
             }
@@ -571,13 +637,14 @@ fn pose_bones(rigs: Query<&Rig>, mut transforms: Query<&mut Transform>) {
             hips.rotation *= Quat::from_axis_angle(rig.hips_up, rig.leg_yaw);
         }
         if let Some(Ok(mut spine)) = rig.spine.map(|s| transforms.get_mut(s)) {
-            spine.rotation *= Quat::from_axis_angle(rig.spine_up, -rig.leg_yaw)
+            spine.rotation *= Quat::from_axis_angle(rig.spine_up, rig.twist - rig.leg_yaw)
                 * Quat::from_axis_angle(rig.spine_right, rig.pitch * 0.8);
         }
     }
 }
 
-/// Put the right gun in each soldier's hands (it changes with class). The dead drop theirs.
+/// Put the right gun in each soldier's hands (it changes with class). The dead drop theirs, and
+/// whoever's driving has it stowed.
 fn swap_weapons(
     mut rigs: Query<(&mut Rig, &Weapon)>,
     models: Res<Models>,
@@ -589,7 +656,8 @@ fn swap_weapons(
             continue;
         };
         if let Some(Ok(mut vis)) = rig.weapon.map(|(_, gun)| visibility.get_mut(gun)) {
-            vis.set_if_neq(if rig.alive { Visibility::Inherited } else { Visibility::Hidden });
+            let held = rig.alive && !matches!(rig.current, Some(Anim::Drive | Anim::Pilot));
+            vis.set_if_neq(if held { Visibility::Inherited } else { Visibility::Hidden });
         }
         if rig.weapon.is_some_and(|(kind, _)| kind == weapon.kind) {
             continue;
@@ -630,6 +698,26 @@ mod tests {
         for anim in [Anim::Death, Anim::Facedown, Anim::Idle, Anim::Jump, Anim::Sit, Anim::Ride] {
             assert_eq!(playback_speed(anim, 1.0, true), 1.0, "{anim:?}");
         }
+    }
+
+    #[test]
+    fn you_see_yourself_only_from_behind_the_wheel() {
+        assert!(own_body_shows(Some((Vehicle::Buggy, Seat::Driver))));
+        assert!(own_body_shows(Some((Vehicle::Bike, Seat::Driver))));
+        for hidden in [None, Some((Vehicle::Bike, Seat::Gunner)), Some((Vehicle::Buggy, Seat::Weapons)), Some((Vehicle::Tank, Seat::Driver))] {
+            assert!(!own_body_shows(hidden), "{hidden:?}");
+        }
+    }
+
+    #[test]
+    fn sitting_people_turn_to_look() {
+        use core::f32::consts::PI;
+        let body = Quat::from_rotation_y(3.0);
+        assert!((seated_twist(body, 3.3, true) - 0.3).abs() < 1e-3);
+        // The short way round, past half a turn.
+        assert!((seated_twist(body, 3.4 - 2.0 * PI, true) - 0.4).abs() < 1e-3);
+        assert_eq!(seated_twist(body, 1.0, true), -0.5);
+        assert!((seated_twist(body, 1.0, false) + 2.0).abs() < 1e-3);
     }
 
     #[test]

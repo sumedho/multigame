@@ -36,8 +36,9 @@ game doesn't need Blender.
   the animations everyone plays; the others only need `idle`. Rigid pieces attached to bones (no
   skin weights; ball joints fill the bends), a
   `WeaponSocket` on the chest, arms solved by two-bone IK onto the gun, and the animations
-  (idle, run, sprint, jump, sit, ride, death, facedown) keyframed in code. `ride` is sitting on the floor
-  with the legs out in front, for the Wasp.
+  (idle, run, sprint, jump, sit, ride, drive, pilot, death, facedown) keyframed in code. `ride` is sitting on the floor
+  with the legs out in front, for the Wasp. `drive` and `pilot` are the same two seats with the
+  hands on the controls (`CONTROLS`; the wheel and bars in `vehicles.py` are placed to match).
 - `build.py`: the entry point Blender runs; also renders the previews.
 
 ## Style
@@ -53,9 +54,11 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
   in a screenshot.
 - **Shapes**: chamfered, lofted hard-surface hulls; believable parts (intakes, canopies, skids,
   vents, hatches). No cartoon proportions.
-- **The Wasp**: an open canoe-like hull with two cockpits in tandem on a ground-effect wing
-  (straight leading edge, trailing edges running back to the tail, tips drooped to hover
-  skids), winglets, twin nozzles, no tail. The cockpit openings are placed from the seat positions in the spec.
+- **The Wasp**: a slim faceted fuselage climbing from a dropped nose to an engine hump behind the
+  crew and drawing in to a sting; two turbine pods on short wings, canted fins, canards and swept
+  wingtips ending in blades. Two open cockpits in tandem behind a wraparound screen, placed from
+  the seat positions in the spec. Keep the light lines broken up and the rim rising to the back:
+  one level lit gunwale made it look like a boat.
 - **Hover vehicles** (tank, buggy): low and sleek. One faceted wedge hull (`Part.hull`) slung
   between two full-length hover nacelles (`vehicles.nacelle`), dark paint, and thin light lines
   (`TeamGlow`) tracing the edges, the nacelles' undersides and the tail. Raised armour
@@ -87,7 +90,7 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
 | tank, gunship, buggy | `Turret`, `Barrel`   | aiming the gun (yaw, pitch about the pivot)  |
 | guns     | `Muzzle`                         | where shots and flashes start                |
 | soldier  | `hips`, `spine`, `WeaponSocket`  | leg yaw, aim pitch, the held gun             |
-| soldier_assault | animations `idle run sprint jump sit ride death facedown` | animation state       |
+| soldier_assault | animations `idle run sprint jump sit ride drive pilot death facedown` | animation state       |
 | any      | materials `Team`, `TeamGlow`     | team colours (players; vehicles' light lines; props) |
 
 `cargo test -p client` checks these are present.
