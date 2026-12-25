@@ -413,6 +413,12 @@ mod tests {
             let nodes = node_names(&gltf_json(glb));
             assert!(nodes.iter().any(|n| n == "Turret") && nodes.iter().any(|n| n == "Barrel"), "{nodes:?}");
         }
+        // The gunship's engines tilt, and it has a missile to show for each one it carries.
+        let nodes = node_names(&gltf_json(&include_bytes!("models/gunship.glb")[..]));
+        let missiles = (0..shared::vehicle::MISSILE_RACK).map(|i| format!("Missile{i}"));
+        for part in ["EngineL".to_string(), "EngineR".to_string()].into_iter().chain(missiles) {
+            assert!(nodes.contains(&part), "the gunship has no '{part}' node (has {nodes:?})");
+        }
     }
 
     #[test]

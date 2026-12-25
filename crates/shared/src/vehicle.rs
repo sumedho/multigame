@@ -552,10 +552,11 @@ impl Vehicle {
                     &[
                         // A tandem cockpit: the pilot sits behind and above...
                         (Seat::Driver, Vec3::new(0.0, -0.75, -1.05)),
-                        // ...the gunner, low in the nose, who fires the wing missiles. (Both low
+                        // ...the gunner, half a metre lower in the nose so the pilot sees over
+                        // them, who fires the wing missiles. (Both low
                         // enough that the hull, not the crew, takes what's fired at it: only the
                         // pilot's head, under the taller canopy, shows above the collision box.)
-                        (Seat::Weapons, Vec3::new(0.0, -1.0, -2.25)),
+                        (Seat::Weapons, Vec3::new(0.0, -1.25, -2.25)),
                     ]
                 },
                 gun: Some(GunSpec {

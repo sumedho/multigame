@@ -355,7 +355,10 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   trigger, steered to the gunner's crosshair while it's held, like the engineer's rocket
   (`guide_rockets`); the gunner looks from the nose sensor (`vehicle::weapons_eye`), not their
   seat. No gunner, no missiles. Rearmed on a pad or by an engineer. `Seat::Gunner` (buggy, tank)
-  is still "rides exposed, fires their own weapon". The crew aren't drawn (dark canopies). Bots:
+  is still "rides exposed, fires their own weapon". The crew
+  are seen through the canopies (the `Canopy` material is see-through; blended, so it's the standard
+  material). For show only (`client/src/vehicles.rs`): the engine pods (`EngineL`/`EngineR` nodes) tilt with its
+  forward speed, and `Missile<k>` is hidden once `k` or fewer missiles are left. Bots:
   one may walk to a gunship that has (or is about to get) a pilot and take the front seat
   (`pick_gunship_seat`, `man_missiles`); the pilot waits a few seconds for them. Bot pilots
   don't land to rearm missiles. Dev API: `seat ... "weapons"`, `set_ammo {missiles}`.

@@ -28,7 +28,7 @@ pub struct VehicleViewPlugin;
 
 impl Plugin for VehicleViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (aim_turrets, tint_vehicles))
+        app.add_systems(Update, (aim_turrets, tint_vehicles, tilt_engines, show_missiles))
             .add_observer(add_vehicle_model)
             .add_observer(find_gun_parts);
     }
@@ -97,6 +97,21 @@ struct Turret(Entity);
 #[derive(Component)]
 struct Barrel;
 
+/// One of the gunship's engine pods, which tilt: nozzle down to hover, back to go forward.
+#[derive(Component)]
+struct Engine {
+    vehicle: Entity,
+    /// How far it's turned down from level (radians).
+    tilt: f32,
+}
+
+/// A missile on the gunship's racks: the one that goes when `left` remain.
+#[derive(Component)]
+struct RackedMissile {
+    vehicle: Entity,
+    left: u16,
+}
+
 fn find_gun_parts(
     ready: On<bevy::world_serialization::WorldInstanceReady>,
     models: Query<&VehicleModel>,
@@ -112,6 +127,52 @@ fn find_gun_parts(
     }
     if let Some(barrel) = crate::models::find_named(ready.entity, "Barrel", &children, &names) {
         commands.entity(barrel).insert(Barrel);
+    }
+    for part in children.iter_descendants(ready.entity) {
+        let Ok(name) = names.get(part) else { continue };
+        if matches!(name.as_str(), "EngineL" | "EngineR") {
+            commands.entity(part).insert(Engine { vehicle: *vehicle, tilt: HOVER_TILT });
+        } else if let Some(left) = name.as_str().strip_prefix("Missile").and_then(|n| n.parse().ok()) {
+            commands.entity(part).insert(RackedMissile { vehicle: *vehicle, left });
+        }
+    }
+}
+
+/// The engines' tilt when hovering (just short of straight down), at speed, and backing up.
+const HOVER_TILT: f32 = 1.45;
+const CRUISE_TILT: f32 = 0.12;
+const REVERSE_TILT: f32 = 1.85;
+/// Forward speed (m/s) at which they're all the way back.
+const CRUISE_SPEED: f32 = 22.0;
+
+/// The engine tilt for going forward at this speed (negative: backwards).
+fn engine_tilt(forward: f32) -> f32 {
+    let t = (forward / CRUISE_SPEED).clamp(-1.0, 1.0);
+    HOVER_TILT.lerp(if t >= 0.0 { CRUISE_TILT } else { REVERSE_TILT }, t.abs())
+}
+
+/// Turn the gunship's engines to suit how it's flying. Only for show: the flight model doesn't
+/// know about them.
+fn tilt_engines(
+    vehicles: Query<(&av::Rotation, &av::LinearVelocity)>,
+    mut engines: Query<(&mut Engine, &mut Transform)>,
+    time: Res<Time>,
+) {
+    for (mut engine, mut transform) in &mut engines {
+        let Ok((rot, vel)) = vehicles.get(engine.vehicle) else {
+            continue;
+        };
+        let wanted = engine_tilt(vel.0.dot(rot.0 * Vec3::NEG_Z));
+        engine.tilt = engine.tilt.lerp(wanted, 1.0 - (-4.0 * time.delta_secs()).exp());
+        transform.rotation = Quat::from_rotation_x(engine.tilt);
+    }
+}
+
+/// Only the missiles that are left hang on the racks.
+fn show_missiles(racks: Query<&MissileRack>, mut missiles: Query<(&RackedMissile, &mut Visibility)>) {
+    for (missile, mut visibility) in &mut missiles {
+        let there = racks.get(missile.vehicle).is_ok_and(|rack| missile.left < rack.ammo);
+        visibility.set_if_neq(if there { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 
@@ -200,5 +261,19 @@ fn body_policy(
         if *body != wanted {
             commands.entity(entity).insert(wanted);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engines_point_down_to_hover_and_back_at_speed() {
+        // The nozzle is at the pod's +Z.
+        let nozzle = |speed| Quat::from_rotation_x(engine_tilt(speed)) * Vec3::Z;
+        assert!(nozzle(0.0).y < -0.95, "{}", nozzle(0.0));
+        assert!(nozzle(30.0).z > 0.95, "{}", nozzle(30.0));
+        assert!(nozzle(-10.0).z < 0.0, "backing up, it blows forward: {}", nozzle(-10.0));
     }
 }

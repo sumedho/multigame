@@ -63,13 +63,18 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
   sloping bonnet with a bull bar, a cut-down cab with a real footwell, low roll hoops the deck gun
   fires over, and a pickup bed for the gunner. (It was once a tub between two long nacelles, and
   looked like a raft.)
-- **The tank**: low and sleek. One faceted wedge hull (`Part.hull`) slung
-  between two full-length hover nacelles (`vehicles.nacelle`), dark paint, and thin light lines
-  (`TeamGlow`) tracing the edges, the nacelles' undersides and the tail. Raised armour
-  plates (`plates` on a hull's `side_face`), fans, vents, lamps and stowage break up the big faces
-  and give the scale; no skirts, wheels or tracks. The gunship shares the paint and light lines, with an attack
-  helicopter's tandem stepped cockpit (gunner's canopy low in the nose, pilot's behind and
-  above), a nose sensor, and missile racks under the stub wings (at `MISSILE_PYLONS`).
+- **The tank**: a hover version of a modern battle tank. Four lift units a side, half hidden behind
+  segmented skirts, do what road wheels would; a thick sloped front of armour blocks, a broad
+  turret with arrowhead cheeks and a stowage basket, a sleeved cannon with a heavy brake. The rear
+  is its weak spot (`rear_armor`) and looks it: `Hot` louvres and slot exhausts. (Round, pale
+  exhausts either side of a grille looked like a truck's face.)
+- **The gunship**: a heavy attack craft with a cockpit after the Mi-24 Hind's: one
+  painted shell with windows let into it (not glass domes on a hull, which looked wrong), the
+  gunner's roof running up into the foot of the pilot's windscreen so the pilot sees over it, a
+  sill climbing from the blunt nose, two round engine housings behind the pilot. The crew
+  show through the glass (`Canopy`, see-through: `lib.CLEAR`). Two tilting turbine pods at the
+  wingtips, missiles on racks (at `MISSILE_PYLONS`), a short twin tail.
+- On both, team light is in short accents: long level light lines make a hull look like a boat.
 - **Palette** (`lib.SURFACES` and `lib.MATERIALS`, no textures): dark paint (graphite tank and gunship, slate
   buggy and Wasp), `Trim` and `Dark` for secondary panels and machinery, `Glass`, small `Hazard`
   stripes, and cyan `Glow` for engines, energy cells and displays.
@@ -92,6 +97,7 @@ Near-future sci-fi hardware, low-poly with flat faces and soft bevelled edges:
 | Model    | Node / material                  | Used for                                     |
 |----------|----------------------------------|----------------------------------------------|
 | tank, gunship, buggy | `Turret`, `Barrel`   | aiming the gun (yaw, pitch about the pivot)  |
+| gunship  | `EngineL`, `EngineR`, `Missile0`..`Missile5` | tilting the engines; hiding missiles as they're fired |
 | guns     | `Muzzle`                         | where shots and flashes start                |
 | soldier  | `hips`, `spine`, `WeaponSocket`  | leg yaw, aim pitch, the held gun             |
 | soldier_assault | animations `idle run sprint jump sit ride drive pilot gunner death facedown` | animation state       |

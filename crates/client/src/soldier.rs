@@ -296,7 +296,7 @@ fn add_own_body(
 
 /// Whether you can see yourself in this seat.
 fn own_body_shows(seat: Option<(Vehicle, Seat)>) -> bool {
-    matches!(seat, Some((Vehicle::Buggy | Vehicle::Bike, Seat::Driver)))
+    matches!(seat, Some((Vehicle::Buggy | Vehicle::Bike | Vehicle::Gunship, Seat::Driver)))
 }
 
 /// How far someone sitting is turned to look about: the driver only a little (their hands are on
@@ -437,9 +437,9 @@ fn choose_animations(
         rig.pitch = look.pitch;
 
         let seat = seated.and_then(|s| vehicles.get(s.vehicle).ok().map(|k| (*k, s.seat)));
-        // Hidden inside the tank, and under the gunship's canopies.
+        // Hidden inside the tank.
         if let Ok(mut vis) = bodies.get_mut(rig.body) {
-            let inside = matches!(seat, Some((Vehicle::Tank, Seat::Driver) | (Vehicle::Gunship, _)));
+            let inside = matches!(seat, Some((Vehicle::Tank, Seat::Driver)));
             vis.set_if_neq(if inside || (own && !own_body_shows(seat)) { Visibility::Hidden } else { Visibility::Inherited });
         }
         // Sitting, the body goes with the seat and only the upper body turns to look.
@@ -461,7 +461,7 @@ fn choose_animations(
                 (Vehicle::Bike, Seat::Driver) => (Anim::Pilot, 1.0),
                 (Vehicle::Bike, _) => (Anim::Ride, 1.0),
                 (Vehicle::Buggy, Seat::Weapons) => (Anim::Gunner, 1.0),
-                (Vehicle::Buggy, Seat::Driver) => (Anim::Drive, 1.0),
+                (Vehicle::Buggy, Seat::Driver) | (Vehicle::Gunship, _) => (Anim::Drive, 1.0),
                 _ if kind.seat_sits(seat) => (Anim::Sit, 1.0),
                 _ => (Anim::Idle, 1.0),
             }
@@ -718,7 +718,8 @@ mod tests {
     fn you_see_yourself_only_from_behind_the_wheel() {
         assert!(own_body_shows(Some((Vehicle::Buggy, Seat::Driver))));
         assert!(own_body_shows(Some((Vehicle::Bike, Seat::Driver))));
-        for hidden in [None, Some((Vehicle::Bike, Seat::Gunner)), Some((Vehicle::Buggy, Seat::Weapons)), Some((Vehicle::Tank, Seat::Driver))] {
+        assert!(own_body_shows(Some((Vehicle::Gunship, Seat::Driver))));
+        for hidden in [None, Some((Vehicle::Gunship, Seat::Weapons)), Some((Vehicle::Bike, Seat::Gunner)), Some((Vehicle::Buggy, Seat::Weapons)), Some((Vehicle::Tank, Seat::Driver))] {
             assert!(!own_body_shows(hidden), "{hidden:?}");
         }
     }

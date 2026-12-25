@@ -31,9 +31,9 @@ FINISHES = {
 
 # name: (base colour sRGB, finish, how much its edges are worn: 0 to 1)
 SURFACES = {
-    "PaintGraphite": ((0.15, 0.19, 0.25), "Painted", 0.7),  # tank, gunship
+    "PaintGraphite": ((0.19, 0.23, 0.28), "Painted", 0.7),  # tank, gunship
     "PaintSlate": ((0.23, 0.31, 0.38), "Painted", 0.6),  # buggy, Wasp
-    "PanelGraphite": ((0.21, 0.26, 0.33), "Painted", 0.7),  # armour plates over each paint
+    "PanelGraphite": ((0.29, 0.335, 0.385), "Painted", 0.7),  # armour plates over each paint
     "PanelSlate": ((0.32, 0.41, 0.48), "Painted", 0.6),
     "Trim": ((0.27, 0.29, 0.32), "Painted", 0.6),  # secondary panels
     "Dark": ((0.11, 0.12, 0.13), "Metal", 0.5),  # metal, guns, intakes
@@ -64,6 +64,8 @@ SOFT = ("Fabric", "Canvas", "Olive", "Strap", "Rubber", "Glove")
 # name: (base colour sRGB, roughness, metallic, emission strength)
 MATERIALS = {
     "Glass": ((0.10, 0.16, 0.20), 0.08, 0.6, 0.0),
+    "Hot": ((1.0, 0.36, 0.08), 0.6, 0.0, 1.4),  # exhausts
+    "Canopy": ((0.16, 0.27, 0.32), 0.05, 0.0, 0.0),  # see-through (see `CLEAR`)
     "Glow": ((0.25, 0.90, 1.00), 0.4, 0.0, 6.0),  # engines, hover pads, energy cells
     "Light": ((1.00, 0.85, 0.55), 0.4, 0.0, 4.0),  # lamps
     "Alert": ((1.00, 0.28, 0.06), 0.4, 0.0, 6.0),  # live explosives
@@ -75,6 +77,10 @@ MATERIALS = {
     "TeamGlow": ((0.90, 0.90, 0.90), 0.4, 0.0, 3.0),
     "Visor": ((0.30, 0.90, 1.00), 0.15, 0.0, 3.0),
 }
+
+
+# How solid the see-through materials are.
+CLEAR = {"Canopy": 0.32}
 
 
 def srgb_to_linear(c):
@@ -104,6 +110,9 @@ def material(name):
     bsdf.inputs["Base Color"].default_value = lin
     bsdf.inputs["Roughness"].default_value = rough
     bsdf.inputs["Metallic"].default_value = metal
+    if name in CLEAR:
+        bsdf.inputs["Alpha"].default_value = CLEAR[name]
+        mat.surface_render_method = "BLENDED"
     if emit > 0:
         bsdf.inputs["Emission Color"].default_value = lin
         bsdf.inputs["Emission Strength"].default_value = emit
