@@ -11,6 +11,7 @@ use crate::clouds::{Facets, facet_material, lump};
 use crate::look::{Landmark, look};
 use crate::sky::{baked_light, hash, horizon_towards};
 use crate::sound::{PlaySfx, Sfx};
+use crate::story::Story;
 
 pub struct VolcanoPlugin;
 
@@ -111,8 +112,9 @@ const PUFFS: u32 = 46;
 const BOMBS: u32 = 16;
 /// Seconds from the crater to the top of the plume.
 const CLIMB: f32 = 95.0;
-/// Seconds from one burst to the next, and how long one goes on.
+/// Seconds from one burst to the next (and in a round's last push), and how long one goes on.
 const EVERY: f32 = 48.0;
+const EVERY_PUSH: f32 = 14.0;
 const BURST: f32 = 9.0;
 
 fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
@@ -157,25 +159,35 @@ fn smoke(time: Res<Time>, mut puffs: Query<(&Smoke, &mut Transform)>) {
     }
 }
 
-fn erupt(time: Res<Time>, mut bombs: Query<(&Bomb, &mut Transform)>, mut last: Local<i32>, mut out: MessageWriter<PlaySfx>) {
-    let now = time.elapsed_secs() - 6.0;
-    let burst = (now / EVERY).floor();
-    let into = now - burst * EVERY;
-    if burst as i32 != *last && now >= 0.0 {
-        out.write(PlaySfx::at(Sfx::Thunder, CENTRE + Vec3::Y * (HEIGHT + 20.0)).speed(0.7).volume(1.1));
+/// Seconds since the last burst began, and which it was.
+struct Burst(f32, u32);
+
+impl Default for Burst {
+    fn default() -> Self {
+        // (The first a few seconds in.)
+        Self(EVERY - 6.0, 0)
     }
-    *last = burst as i32;
+}
+
+fn erupt(time: Res<Time>, story: Res<Story>, mut bombs: Query<(&Bomb, &mut Transform)>, mut now: Local<Burst>, mut out: MessageWriter<PlaySfx>) {
+    now.0 += time.delta_secs();
+    if now.0 >= if story.last_push { EVERY_PUSH } else { EVERY } {
+        *now = Burst(0.0, now.1 + 1);
+        let volume = if story.last_push { 1.5 } else { 1.1 };
+        out.write(PlaySfx::at(Sfx::Thunder, CENTRE + Vec3::Y * (HEIGHT + 20.0)).speed(0.7).volume(volume));
+    }
+    let Burst(into, burst) = *now;
     for (Bomb(i), mut t) in &mut bombs {
         // Each is thrown every couple of seconds while it lasts, a different way each time.
         let flight = 5.2;
         let since = into - hash(i + 90) * 4.0;
         let throw = (since / flight).floor();
         let age = since - throw * flight;
-        if now < 0.0 || since < 0.0 || into - age > BURST {
+        if burst == 0 || since < 0.0 || into - age > BURST {
             t.scale = Vec3::ZERO;
             continue;
         }
-        let r = |k: u32| hash(i * 31 + throw as u32 * 7 + burst as u32 * 101 + k);
+        let r = |k: u32| hash(i * 31 + throw as u32 * 7 + burst * 101 + k);
         let a = r(1) * TAU;
         let v = Vec3::new(a.cos() * 13.0 * r(2), 34.0 + 22.0 * r(3), a.sin() * 13.0 * r(2));
         t.translation = CENTRE + Vec3::Y * (HEIGHT - 10.0) + v * age - Vec3::Y * 7.0 * age * age;

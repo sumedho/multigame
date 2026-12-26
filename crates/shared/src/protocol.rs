@@ -184,6 +184,24 @@ pub struct Score {
     pub deaths: u16,
     /// Points for everything that helps the team: see [`ScoreReason`].
     pub points: u16,
+    pub assists: u16,
+    /// How many of the points came from taking and holding control points...
+    pub objective: u16,
+    /// ...and from looking after teammates and vehicles.
+    pub support: u16,
+}
+
+impl Score {
+    pub fn award(&mut self, reason: ScoreReason) {
+        let n = reason.points();
+        self.points = self.points.saturating_add(n);
+        match reason {
+            ScoreReason::Assist => self.assists += 1,
+            ScoreReason::Capture | ScoreReason::Neutralise | ScoreReason::Defence => self.objective = self.objective.saturating_add(n),
+            ScoreReason::Heal | ScoreReason::Resupply | ScoreReason::Repair => self.support = self.support.saturating_add(n),
+            ScoreReason::Kill | ScoreReason::VehicleDestroyed => {}
+        }
+    }
 }
 
 /// Something that earns points.
@@ -300,6 +318,11 @@ pub struct KillFeed {
     pub cause: KillCause,
     /// Where the killing shot (or blast) came from: the body falls away from it.
     pub from: Vec3,
+    /// What fired it, if anything did.
+    pub shot: Option<crate::weapon::ShotKind>,
+    /// Where the killer's feet were, and the health they had left (0: they're dead too).
+    pub killer_at: Vec3,
+    pub killer_hp: u16,
 }
 
 /// A vehicle was destroyed here.

@@ -225,6 +225,7 @@ fn beam_mesh() -> Mesh {
 /// Beams show for points that are held, and flicker while they're under attack.
 fn pulse_beams(
     time: Res<Time>,
+    story: Res<crate::story::Story>,
     points: Query<(&PointState, &Children)>,
     mut beams: Query<(&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), With<Beam>>,
     assets: Res<FlagAssets>,
@@ -234,7 +235,8 @@ fn pulse_beams(
             let Ok((mut t, mut visibility, mut material)) = beams.get_mut(child) else {
                 continue;
             };
-            let Some(owner) = state.owner else {
+            // (Out of the way of the end of the round.)
+            let Some(owner) = state.owner.filter(|_| !story.watching()) else {
                 visibility.set_if_neq(Visibility::Hidden);
                 continue;
             };

@@ -510,6 +510,7 @@ fn run_command(world: &mut World, cmd: &Value) -> Result<Value, String> {
                 m.lose_tickets(team, current);
             } else {
                 m.tickets[team.index()] = n;
+                m.full = m.full.max(n);
             }
         }
         "set_point" => {

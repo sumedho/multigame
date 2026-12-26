@@ -156,8 +156,8 @@ the teams' bases and can't be captured; B, C (the central tower, ground or roof)
 neutral. Stand in a point's ring to capture it (faster with more teammates; equal numbers of both
 teams freeze it). An enemy point has to be neutralised first. Every death costs your team a
 ticket. Hold two of B, C and D and the enemy bleeds a ticket every 3.5 s; hold all three and they
-bleed one a second. First team to zero loses (rounds run about 8 minutes); a new round starts 10
-seconds later (150 tickets each by default). You respawn at any point your team holds,
+bleed one a second. First team to zero loses (rounds run about 8 minutes); a new round starts 18
+seconds later, once the loser's flagship has come down and you've seen the results (150 tickets each by default). You respawn at any point your team holds,
 unless enemies are in its ring (then the nearest safe one), with two seconds of spawn protection
 that ends when you fire. No friendly fire.
 

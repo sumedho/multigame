@@ -195,7 +195,8 @@ fn update_vignette(
     };
     let low = health.is_alive() && health.hp <= LOW_HEALTH;
     let pulse = if low { 0.3 + 0.12 * (time.elapsed_secs() * 4.0).sin() } else { 0.0 };
-    let dead = if health.is_alive() { 0.0 } else { 0.4 };
+    // (Not so much that you can't see who did it.)
+    let dead = if health.is_alive() { 0.0 } else { 0.16 };
     let strength = (hud.damage_flash * 0.6).max(pulse).max(dead);
     // Clear in the middle, red towards the edges.
     let red = Color::srgba(0.75, 0.0, 0.0, strength);

@@ -2,12 +2,14 @@
 //! being shot from, and the death screen. The look (font, colours, plates, bars) is in `style`;
 //! the bigger panels have their own modules.
 
+mod announce;
 mod conquest;
 mod gunsight;
 mod lockon;
 mod markers;
 mod minimap;
 pub(crate) mod pings;
+mod results;
 mod reticle;
 mod score;
 mod screens;
@@ -25,6 +27,7 @@ use bevy::prelude::*;
 use lightyear::prelude::*;
 use shared::conquest::Team;
 use shared::protocol::*;
+use shared::weapon::ShotKind;
 
 pub struct HudPlugin;
 
@@ -44,7 +47,7 @@ impl Plugin for HudPlugin {
                 markers::MarkersPlugin,
                 minimap::MinimapPlugin,
                 pings::PingsPlugin,
-                score::ScoreHudPlugin,
+                (score::ScoreHudPlugin, announce::AnnouncePlugin, results::ResultsPlugin),
             ))
             .add_systems(OnEnter(crate::GameState::Playing), spawn_hud)
             .add_systems(
@@ -72,8 +75,55 @@ pub(crate) struct HudState {
     /// Red screen flash when you take damage, 0..1.
     pub(crate) damage_flash: f32,
     kill_feed: Vec<FeedEntry>,
-    /// Who killed you last (None if nobody else did, e.g. a crash).
-    last_killer: Option<String>,
+    /// Your last death.
+    death: Option<Death>,
+}
+
+/// How you died, for the death screen.
+struct Death {
+    /// Whoever did it, if somebody else did.
+    by: Option<Killer>,
+    how: &'static str,
+    headshot: bool,
+}
+
+struct Killer {
+    name: String,
+    team: Option<Team>,
+    class: Option<shared::classes::Class>,
+    metres: f32,
+    hp: u16,
+}
+
+/// What did it, for the death screen: the gun if we know it, else the cause.
+fn weapon_name(cause: KillCause, shot: Option<ShotKind>) -> &'static str {
+    let gun = match (cause, shot) {
+        (KillCause::Roadkill, _) => return "run over",
+        (KillCause::Charge, _) => return "demolition charge",
+        (KillCause::Crash, _) => return "crashed",
+        (KillCause::Drowned, _) => return "drowned",
+        (KillCause::Explosion, _) => return "vehicle destroyed",
+        (_, Some(shot)) => shot,
+        (KillCause::Grenade, None) => return "grenade",
+        (KillCause::Shell, None) => return "tank shell",
+        (KillCause::Rocket, None) => return "rocket",
+        (_, None) => return "blast",
+    };
+    match gun {
+        ShotKind::Rifle => "plasma rifle",
+        ShotKind::Carbine => "carbine",
+        ShotKind::Marksman => "marksman rifle",
+        ShotKind::Smg => "SMG",
+        ShotKind::Shell => "tank shell",
+        ShotKind::Autocannon => "gunship cannon",
+        ShotKind::Rocket => "guided rocket",
+        ShotKind::Missile => "homing missile",
+        ShotKind::WingMissile => "gunship missile",
+        ShotKind::Pulse => "Wasp gun",
+        ShotKind::Grenade => "grenade launcher",
+        ShotKind::Coax => "tank machine gun",
+        ShotKind::Mounted => "buggy gun",
+    }
 }
 
 struct FeedEntry {
@@ -112,6 +162,8 @@ fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     conquest::spawn(&mut commands);
     screens::spawn(&mut commands);
     score::spawn(&mut commands);
+    announce::spawn(&mut commands);
+    results::spawn(&mut commands);
 
     // Scope view (marksman rifle, fully aimed): black all round a circle, with a fine crosshair.
     // The circle is a round node with a huge black outline.
@@ -208,8 +260,9 @@ fn receive_combat_messages(
     mut hits: Query<&mut MessageReceiver<HitConfirmed>, With<Client>>,
     mut damaged: Query<&mut MessageReceiver<Damaged>, With<Client>>,
     mut feed: Query<&mut MessageReceiver<KillFeed>, With<Client>>,
-    local: Query<&PlayerId, With<LocalPlayer>>,
-    teams: Query<(&PlayerId, &Team, Option<&PlayerName>)>,
+    local: Query<(&PlayerId, &Position), With<LocalPlayer>>,
+    teams: Query<(&PlayerId, &Team, Option<&PlayerName>, Option<&shared::classes::Class>)>,
+    mut last_death: ResMut<crate::story::LastDeath>,
     mut hud: ResMut<HudState>,
     mut sfx: MessageWriter<PlaySfx>,
     mut shake: Option<ResMut<crate::player::Shake>>,
@@ -253,7 +306,7 @@ fn receive_combat_messages(
             ));
         }
     }
-    let me = local.single().ok().map(|id| id.0);
+    let me = local.single().ok().map(|(id, _)| id.0);
     for mut r in &mut feed {
         for k in r.receive() {
             if let Some(shots) = &mut kill_shots {
@@ -261,8 +314,8 @@ fn receive_combat_messages(
             }
             let name = |p: PeerId| {
                 let found = teams.iter().find(|(id, ..)| id.0 == p);
-                let team = found.map(|(_, t, _)| *t);
-                let name = found.and_then(|(.., n)| n).map_or_else(|| unknown_name(p), |n| n.0.clone());
+                let team = found.map(|(_, t, ..)| *t);
+                let name = found.and_then(|(_, _, n, _)| n).map_or_else(|| unknown_name(p), |n| n.0.clone());
                 (if Some(p) == me { "You".to_string() } else { name }, team)
             };
             let how = match k.cause {
@@ -281,7 +334,21 @@ fn receive_combat_messages(
             };
             hud.kill_feed.push(FeedEntry { killer: name(k.killer), how, victim: name(k.victim), ttl: KILL_FEED_SECS });
             if Some(k.victim) == me {
-                hud.last_killer = (k.killer != k.victim).then(|| name(k.killer).0);
+                let other = k.killer != k.victim;
+                let mine = local.single().map_or(k.killer_at, |(_, p)| p.0);
+                *last_death = crate::story::LastDeath { when: time.elapsed_secs(), killer_at: other.then_some(k.killer_at) };
+                let (who, team) = name(k.killer);
+                hud.death = Some(Death {
+                    by: other.then(|| Killer {
+                        name: who,
+                        team,
+                        class: teams.iter().find(|(id, ..)| id.0 == k.killer).and_then(|(.., c)| c.copied()),
+                        metres: k.killer_at.distance(mine),
+                        hp: k.killer_hp,
+                    }),
+                    how: weapon_name(k.cause, k.shot),
+                    headshot: k.cause == KillCause::Headshot,
+                });
             }
         }
     }

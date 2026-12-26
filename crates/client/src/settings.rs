@@ -16,6 +16,8 @@ pub struct Settings {
     pub class: String,
     /// 0..=1.
     pub volume: f32,
+    /// The music's own volume, 0..=1 (0: none), on top of that.
+    pub music: f32,
     /// Multiplier on the base mouse sensitivity.
     pub sensitivity: f32,
     /// "high", "medium" or "low": see [`Graphics`].
@@ -91,6 +93,7 @@ impl Default for Settings {
             team: "auto".into(),
             class: "assault".into(),
             volume: 0.8,
+            music: 0.7,
             sensitivity: 1.0,
             graphics: "high".into(),
             shake: true,
@@ -114,6 +117,7 @@ impl Settings {
         match serde_json::from_str::<Settings>(&json) {
             Ok(mut s) => {
                 s.volume = s.volume.clamp(0.0, 1.0);
+                s.music = s.music.clamp(0.0, 1.0);
                 s.sensitivity = s.sensitivity.clamp(MIN_SENSITIVITY, MAX_SENSITIVITY);
                 s
             }

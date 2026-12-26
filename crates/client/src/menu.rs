@@ -45,6 +45,8 @@ enum Action {
     Class,
     VolumeDown,
     VolumeUp,
+    MusicDown,
+    MusicUp,
     MouseDown,
     MouseUp,
     Graphics,
@@ -66,6 +68,7 @@ enum Label {
     Class,
     ClassBlurb,
     Volume,
+    Music,
     Mouse,
     Graphics,
     Shake,
@@ -158,23 +161,29 @@ fn spawn_menu(mut commands: Commands, settings: Res<Settings>, args: Res<Args>) 
                         .insert(TextLayout::justify(Justify::Center));
                     r.spawn(button(Action::VolumeUp, 5, 44.0)).with_child((Text::new("+"), font(20.0)));
                 });
+                row(panel, "Music", |r| {
+                    r.spawn(button(Action::MusicDown, 6, 44.0)).with_child((Text::new("-"), font(20.0)));
+                    r.spawn((Label::Music, Text::new(""), font(18.0), Node { width: px(80), ..default() }))
+                        .insert(TextLayout::justify(Justify::Center));
+                    r.spawn(button(Action::MusicUp, 7, 44.0)).with_child((Text::new("+"), font(20.0)));
+                });
                 row(panel, "Mouse", |r| {
-                    r.spawn(button(Action::MouseDown, 6, 44.0)).with_child((Text::new("-"), font(20.0)));
+                    r.spawn(button(Action::MouseDown, 8, 44.0)).with_child((Text::new("-"), font(20.0)));
                     r.spawn((Label::Mouse, Text::new(""), font(18.0), Node { width: px(80), ..default() }))
                         .insert(TextLayout::justify(Justify::Center));
-                    r.spawn(button(Action::MouseUp, 7, 44.0)).with_child((Text::new("+"), font(20.0)));
+                    r.spawn(button(Action::MouseUp, 9, 44.0)).with_child((Text::new("+"), font(20.0)));
                 });
 
                 row(panel, "Graphics", |r| {
-                    r.spawn(button(Action::Graphics, 8, 240.0)).with_child((Label::Graphics, Text::new(""), font(18.0)));
+                    r.spawn(button(Action::Graphics, 10, 240.0)).with_child((Label::Graphics, Text::new(""), font(18.0)));
                 });
 
                 row(panel, "Camera shake", |r| {
-                    r.spawn(button(Action::Shake, 9, 240.0)).with_child((Label::Shake, Text::new(""), font(18.0)));
+                    r.spawn(button(Action::Shake, 11, 240.0)).with_child((Label::Shake, Text::new(""), font(18.0)));
                 });
 
                 panel
-                    .spawn(button(Action::Deploy, 10, 464.0))
+                    .spawn(button(Action::Deploy, 12, 464.0))
                     .insert(Node {
                         height: px(54),
                         margin: UiRect::top(px(14)),
@@ -299,6 +308,7 @@ fn refresh_labels(settings: Res<Settings>, mut labels: Query<(&Label, &mut Text,
             Label::Class => (class_of(&settings).name().to_uppercase(), Color::WHITE),
             Label::ClassBlurb => (blurb(class_of(&settings)).into(), DIM),
             Label::Volume => (format!("{:.0}%", settings.volume * 100.0), Color::WHITE),
+            Label::Music => (if settings.music > 0.0 { format!("{:.0}%", settings.music * 100.0) } else { "OFF".into() }, Color::WHITE),
             Label::Mouse => (format!("{:.1}x", settings.sensitivity), Color::WHITE),
             Label::Shake => (if settings.shake { "ON" } else { "OFF" }.into(), Color::WHITE),
             Label::Graphics => (
@@ -344,6 +354,10 @@ fn on_activate(
             let step = if *action == Action::VolumeUp { 0.1 } else { -0.1 };
             settings.volume = ((settings.volume + step) * 10.0).round().clamp(0.0, 10.0) / 10.0;
             *volume = GlobalVolume::new(Volume::Linear(settings.volume));
+        }
+        Action::MusicDown | Action::MusicUp => {
+            let step = if *action == Action::MusicUp { 0.1 } else { -0.1 };
+            settings.music = ((settings.music + step) * 10.0).round().clamp(0.0, 10.0) / 10.0;
         }
         Action::MouseDown | Action::MouseUp => {
             let step = if *action == Action::MouseUp { 0.1 } else { -0.1 };

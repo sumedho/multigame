@@ -406,7 +406,8 @@ fn choose_animations(
         if !rig.alive {
             let shown = bodies.get(rig.body).is_ok_and(|v| *v != Visibility::Hidden);
             let on_foot = seated.is_none() && rig.current.is_some_and(|a| !a.seated());
-            if was_alive && shown && on_foot {
+            // (Your own you only see then: the camera stands back from it. See `story.rs`.)
+            if was_alive && (shown || own) && on_foot {
                 let facing = Vec3::new(-look.yaw.sin(), 0.0, -look.yaw.cos());
                 falls = Some(fall(facing, kills.take(id.0, time.elapsed_secs()).map(|from| from - pos.0)));
             } else {
@@ -512,6 +513,7 @@ fn choose_animations(
             commands.entity(corpse).remove::<(Body, ChildOf)>().insert((
                 Corpse { age: 0.0, turn_left: turn, turn_rate: turn.abs() / CORPSE_TURN_SECS, fading: None },
                 *placed,
+                Visibility::Inherited,
             ));
             if let Some((_, gun)) = rig.weapon {
                 commands.entity(gun).insert(Visibility::Hidden);

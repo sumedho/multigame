@@ -8,6 +8,7 @@
 //! the end of a round, looping engines, jetpacks and rockets, and the rain and the sea.
 
 mod mixer;
+mod music;
 mod synth;
 
 use crate::player::{FpsCamera, LocalPlayer};
@@ -41,7 +42,7 @@ impl Plugin for SoundPlugin {
                 Update,
                 (
                     (reload_and_gadget_sounds, capture_sounds, round_sounds, footsteps),
-                    (engines, jetpack, rockets, weather),
+                    (engines, jetpack, rockets, weather, play_music),
                     play_sounds,
                     follow_volume,
                 )
@@ -229,10 +230,18 @@ pub enum Sfx {
     /// Loops: rain all round you, and the sea on a shore.
     Rain,
     Surf,
+    /// The announcer has something to say, and the last push of a round.
+    Call,
+    LastPush,
+    /// The music's layers (loops that keep time with each other: see `music.rs`).
+    MusicPad,
+    MusicPulse,
+    MusicDrums,
+    MusicBrass,
 }
 
 impl Sfx {
-    const ALL: [Sfx; 44] = [
+    const ALL: [Sfx; 50] = [
         Sfx::Rifle,
         Sfx::Carbine,
         Sfx::Smg,
@@ -277,7 +286,15 @@ impl Sfx {
         Sfx::Thunder,
         Sfx::Rain,
         Sfx::Surf,
+        Sfx::Call,
+        Sfx::LastPush,
+        Sfx::MusicPad,
+        Sfx::MusicPulse,
+        Sfx::MusicDrums,
+        Sfx::MusicBrass,
     ];
+
+    const MUSIC: [Sfx; 4] = [Sfx::MusicPad, Sfx::MusicPulse, Sfx::MusicDrums, Sfx::MusicBrass];
 
     pub fn shot(kind: ShotKind) -> Sfx {
         match kind {
@@ -322,7 +339,7 @@ impl Sfx {
             Sfx::Rifle | Sfx::Carbine | Sfx::Smg | Sfx::Autocannon | Sfx::MachineGun | Sfx::Pulse | Sfx::GrenadeLauncher | Sfx::Rocket | Sfx::Crumble => 0.2,
             Sfx::Impact | Sfx::Clang | Sfx::Flares | Sfx::Thunder => 0.3,
             // (A little, so that they make room for everything else: see `Voice::mix`.)
-            Sfx::Rain | Sfx::Surf => 0.05,
+            Sfx::Rain | Sfx::Surf | Sfx::MusicPad | Sfx::MusicPulse | Sfx::MusicDrums | Sfx::MusicBrass => 0.05,
             Sfx::Footstep | Sfx::FootstepHard | Sfx::FootstepWater | Sfx::Land | Sfx::Reload | Sfx::Reloaded | Sfx::Whizz => 0.15,
             Sfx::HoverEngine | Sfx::TankEngine | Sfx::GunshipEngine | Sfx::BikeEngine | Sfx::Jetpack => 0.15,
             _ => 0.0,
@@ -519,7 +536,7 @@ fn play_sounds(
                 }
                 Place { at, reach: l.sfx.reach(), muffled: *was }
             });
-            (key, Loop { samples: sounds.takes(l.sfx)[0].clone(), place, gain: l.volume, speed, echo: l.sfx.echo() })
+            (key, Loop { samples: sounds.takes(l.sfx)[0].clone(), place, gain: l.volume, speed, echo: l.sfx.echo(), in_time: Sfx::MUSIC.contains(&l.sfx) })
         })
         .collect();
     desk.send(ear, plays, loops);
@@ -601,6 +618,7 @@ fn capture_sounds(
 fn round_sounds(
     state: Query<&MatchState>,
     local: Query<&Team, With<LocalPlayer>>,
+    settings: Res<crate::settings::Settings>,
     mut last: Local<Option<Option<Team>>>,
     mut out: MessageWriter<PlaySfx>,
 ) {
@@ -611,7 +629,7 @@ fn round_sounds(
         && prev.is_none()
         && let Some(winner) = state.winner
     {
-        out.write(PlaySfx::local(if winner == *me { Sfx::RoundWon } else { Sfx::RoundLost }).volume(0.6));
+        out.write(PlaySfx::local(if winner == *me { Sfx::RoundWon } else { Sfx::RoundLost }).volume(0.75 * settings.music));
     }
     *last = Some(state.winner);
 }
@@ -665,6 +683,29 @@ fn jetpack(local: Query<(Entity, &Class, &Gadget), With<LocalPlayer>>, mut last_
     }
 }
 
+/// How loud each layer of the music is at its fullest: under the fight, not over it.
+const MUSIC_LEVELS: [f32; 4] = [0.44, 0.38, 0.68, 0.46];
+
+/// The music comes in layer by layer as the round runs out (`music::levels`), over a few seconds.
+fn play_music(
+    time: Res<Time>,
+    story: Res<crate::story::Story>,
+    settings: Res<crate::settings::Settings>,
+    local: Query<(), With<LocalPlayer>>,
+    mut now: Local<[f32; 4]>,
+    mut loops: ResMut<Loops>,
+) {
+    let wanted = if local.is_empty() { [0.0; 4] } else { music::levels(&story) };
+    for (i, sfx) in Sfx::MUSIC.into_iter().enumerate() {
+        let most = time.delta_secs() / if wanted[i] > now[i] { 3.0 } else { 1.2 };
+        now[i] += (wanted[i] - now[i]).clamp(-most, most);
+        let volume = now[i] * MUSIC_LEVELS[i] * settings.music;
+        if volume > 0.0 {
+            loops.0.insert(u64::MAX - 10 - i as u64, LoopSfx { sfx, at: None, volume, speed: music::SPEED });
+        }
+    }
+}
+
 /// The rain (duller under a roof), and the waves from wherever the nearest shore is.
 fn weather(
     time: Res<Time>,
@@ -673,6 +714,8 @@ fn weather(
     mut shore: Local<Option<Vec3>>,
     mut look_in: Local<f32>,
     mut roofed: Local<f32>,
+    mut harder: Local<f32>,
+    story: Res<crate::story::Story>,
     mut loops: ResMut<Loops>,
 ) {
     let (Ok(camera), false) = (camera.single(), local.is_empty()) else {
@@ -680,9 +723,12 @@ fn weather(
     };
     let (ear, dt) = (camera.translation(), time.delta_secs());
     if crate::look::look().storm {
+        // (It comes down harder in a round's last push.)
+        let wanted = if story.last_push { 1.5 } else { 1.0 };
+        *harder += (wanted - *harder) * (dt * 0.4).min(1.0);
         let roof = shared::weapon::level_hit(ear, ear + Vec3::Y * 12.0, &shared::level::NO_RUBBLE).is_some();
         *roofed += (roof as u8 as f32 - *roofed) * (dt * 5.0).min(1.0);
-        loops.0.insert(u64::MAX - 1, LoopSfx { sfx: Sfx::Rain, at: None, volume: 0.30 - 0.17 * *roofed, speed: 1.0 - 0.3 * *roofed });
+        loops.0.insert(u64::MAX - 1, LoopSfx { sfx: Sfx::Rain, at: None, volume: (0.30 - 0.17 * *roofed) * *harder, speed: 1.0 - 0.3 * *roofed });
     }
     if shared::map::map().terrain.sea_level.is_none() {
         return;
@@ -881,6 +927,24 @@ mod tests {
             run.extend(listen(ear, vec![play(Sfx::Footstep, i, Vec3::new(i as f32 * 2.3 - 15.0, -1.6, -3.0), 0.9)], HashMap::new(), 0.38));
         }
         save("scene-footsteps-passing", &run);
+        // The music, a layer more every bar; then the ends of a round.
+        let began = std::time::Instant::now();
+        let layers = Sfx::MUSIC.map(|s| takes(s)[0].clone());
+        println!("the music took {:.0} ms to make", began.elapsed().as_secs_f32() * 1000.0);
+        let desk = Desk::default();
+        let mut m = bevy::audio::Decodable::decoder(&desk);
+        let mut score = Vec::new();
+        for n in 1..=5usize {
+            let on = layers.iter().zip(MUSIC_LEVELS).take(n).enumerate().map(|(i, (samples, level))| {
+                (i as u64, Loop { samples: samples.clone(), place: None, gain: level * 0.7, speed: music::SPEED, echo: Sfx::MusicPad.echo(), in_time: true })
+            });
+            desk.send(ear, vec![], on.collect());
+            let part: Vec<[f32; 2]> = (0..(4.615 * RATE as f32) as usize).map(|_| [m.next().unwrap(), m.next().unwrap()]).collect();
+            let rms = (part.iter().map(|x| x[0] * x[0]).sum::<f32>() / part.len() as f32).sqrt();
+            println!("music, {} layers: {:.0} dB", n.min(4), 20.0 * rms.log10());
+            score.extend(part);
+        }
+        save("scene-music-building", &score);
         for (name, d) in [("near", 8.0), ("far", 110.0)] {
             let mut round = Vec::new();
             for i in 0..16 {

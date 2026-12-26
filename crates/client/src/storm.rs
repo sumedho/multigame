@@ -21,6 +21,7 @@ use crate::clouds::Facets;
 use crate::look::look;
 use crate::sky::{SkyMaterial, hash};
 use crate::sound::{PlaySfx, Sfx};
+use crate::story::Story;
 
 pub struct StormPlugin;
 
@@ -224,6 +225,7 @@ impl Default for Strike {
 #[allow(clippy::too_many_arguments)]
 fn lightning(
     time: Res<Time>,
+    story: Res<Story>,
     mut strike: Local<Strike>,
     skies: Query<&MeshMaterial3d<SkyMaterial>>,
     mut sky_materials: ResMut<Assets<SkyMaterial>>,
@@ -239,7 +241,10 @@ fn lightning(
         let r = |k: u32| hash(count * 17 + k + 4_000);
         // Out at sea all round, well clear of the land and this side of the mountains.
         let (a, d) = (r(0) * TAU, 370.0 + 70.0 * r(1));
-        *strike = Strike { age: 0.0, next: 9.0 + 13.0 * r(2), at: Vec3::new(a.cos() * d, 0.0, a.sin() * d), sheet: r(3) < 0.35, count };
+        // (Never less than 9 s apart. In a round's last push, not much more, and hardly ever
+        // without a bolt.)
+        let (more, sheets) = if story.last_push { (3.0, 0.1) } else { (13.0, 0.35) };
+        *strike = Strike { age: 0.0, next: 9.0 + more * r(2), at: Vec3::new(a.cos() * d, 0.0, a.sin() * d), sheet: r(3) < sheets, count };
         // (The mixer holds it back until the sound's had time to get here.)
         let volume = if strike.sheet { 0.45 } else { 1.0 } * (0.8 + 0.4 * r(4));
         out.write(PlaySfx::at(Sfx::Thunder, strike.at + Vec3::Y * 150.0).volume(volume).speed(0.85 + 0.25 * r(5)));

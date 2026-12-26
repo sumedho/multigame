@@ -4,7 +4,7 @@
 use core::f32::consts::TAU;
 use std::sync::Arc;
 
-use super::Sfx;
+use super::{Sfx, music};
 use super::mixer::{RATE, pole};
 
 /// Engine loops are this long, so the repeat isn't obvious.
@@ -56,6 +56,10 @@ fn peak(sfx: Sfx) -> f32 {
         Sfx::HoverEngine | Sfx::TankEngine | Sfx::GunshipEngine | Sfx::BikeEngine | Sfx::Jetpack => 0.5,
         Sfx::Pulse | Sfx::Smg => 0.65,
         Sfx::LockTone => 0.35,
+        Sfx::MusicPad | Sfx::MusicPulse | Sfx::MusicBrass => 0.5,
+        Sfx::MusicDrums => 0.8,
+        Sfx::Call => 0.5,
+        Sfx::RoundWon | Sfx::RoundLost | Sfx::LastPush => 0.9,
         Sfx::LockWarning => 0.5,
         _ => 0.7,
     }
@@ -174,8 +178,15 @@ pub fn make(sfx: Sfx, take: u32) -> Vec<f32> {
         Sfx::Whizz => s.zap(0.16, 5200.0, 1500.0, 0.6),
         Sfx::CaptureWon => s.notes(&[(523.0, 0.0, 0.14), (659.0, 0.12, 0.14), (784.0, 0.24, 0.3)], 0.3),
         Sfx::CaptureLost => s.notes(&[(392.0, 0.0, 0.14), (330.0, 0.12, 0.14), (262.0, 0.24, 0.3)], 0.3),
-        Sfx::RoundWon => s.notes(&[(523.0, 0.0, 0.18), (659.0, 0.16, 0.18), (784.0, 0.32, 0.18), (1047.0, 0.48, 0.6)], 0.3),
-        Sfx::RoundLost => s.notes(&[(392.0, 0.0, 0.2), (370.0, 0.2, 0.2), (349.0, 0.4, 0.2), (262.0, 0.6, 0.7)], 0.3),
+        Sfx::RoundWon => music::victory(&mut s),
+        Sfx::RoundLost => music::defeat(&mut s),
+        Sfx::LastPush => music::horn(&mut s),
+        // A low, soft pair: listen.
+        Sfx::Call => s.notes(&[(392.0, 0.0, 0.16), (587.0, 0.11, 0.34)], 0.15),
+        Sfx::MusicPad => music::pad(),
+        Sfx::MusicPulse => music::pulse(),
+        Sfx::MusicDrums => music::drums(&mut s),
+        Sfx::MusicBrass => music::brass(),
         Sfx::Click => s.notes(&[(1000.0, 0.0, 0.025)], 0.0),
         // Engines are long, soft loops: mostly filtered noise (an airy hum, a rumble, a rotor's
         // whoosh) over a quiet, slowly beating tonal core, so they don't grate after an hour.
@@ -270,7 +281,7 @@ pub fn make(sfx: Sfx, take: u32) -> Vec<f32> {
     }
 }
 
-struct Synth {
+pub struct Synth {
     rng: u32,
     pitch: f32,
 }
@@ -341,12 +352,12 @@ fn front(samples: &mut [f32], secs: f32, tail: f32) {
 }
 
 impl Synth {
-    fn new(seed: u32) -> Self {
+    pub fn new(seed: u32) -> Self {
         Self { rng: seed.wrapping_mul(0x9E37_79B9) | 1, pitch: 1.0 }
     }
 
     /// White noise in [-1, 1].
-    fn noise(&mut self) -> f32 {
+    pub fn noise(&mut self) -> f32 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 17;
         self.rng ^= self.rng << 5;

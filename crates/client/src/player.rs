@@ -47,7 +47,7 @@ impl Plugin for PlayerViewPlugin {
             .init_resource::<Aim>()
             .init_resource::<GunSight>()
             .init_resource::<Shake>()
-            .add_systems(PostUpdate, shake_camera.after(CameraPlacement).before(TransformSystems::Propagate))
+            .add_systems(PostUpdate, shake_camera.after(CameraPlacement).after(crate::story::AfterCameraPlacement).before(TransformSystems::Propagate))
             .add_systems(
                 Update,
                 (grab_cursor, aim_down_sights, mouse_look, pick_weapon).chain().run_if(in_state(crate::GameState::Playing)),
@@ -507,7 +507,7 @@ const HIP_FOV: f32 = 80.0;
 /// Seconds to raise the gun (or lower it).
 const AIM_SECS: f32 = 0.13;
 
-fn aim_down_sights(
+pub fn aim_down_sights(
     mouse: Res<ButtonInput<MouseButton>>,
     cursor: Single<&CursorOptions, With<PrimaryWindow>>,
     local: Query<(&Weapon, &Health, Option<&Seated>), With<LocalPlayer>>,

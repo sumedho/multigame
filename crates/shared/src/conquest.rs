@@ -315,13 +315,18 @@ pub const DEFAULT_TICKETS: u16 = 150;
 /// (two of three on Highlands), and while the enemy holds all of them.
 pub const BLEED_MAJORITY_SECS: f32 = 3.5;
 pub const BLEED_ALL_SECS: f32 = 1.0;
-/// Pause between rounds.
-pub const ROUND_RESTART_SECS: f32 = 10.0;
+/// Pause between rounds: long enough for the loser's flagship to come down and the results to be
+/// read.
+pub const ROUND_RESTART_SECS: f32 = 18.0;
+/// A round's last push starts when a team is down to this share of its tickets.
+pub const LAST_PUSH: f32 = 0.2;
 
 /// Replicated singleton.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct MatchState {
     pub tickets: [u16; 2],
+    /// What each team started the round with.
+    pub full: u16,
     /// Set when the round is over.
     pub winner: Option<Team>,
     /// Ticks until the next round starts (while `winner` is set).
@@ -330,11 +335,26 @@ pub struct MatchState {
 
 impl MatchState {
     pub fn new(tickets: u16) -> Self {
-        Self { tickets: [tickets; 2], winner: None, restart_in: 0 }
+        Self { tickets: [tickets; 2], full: tickets, winner: None, restart_in: 0 }
     }
 
     pub fn live(&self) -> bool {
         self.winner.is_none()
+    }
+
+    /// The share of its tickets a team has left (0..1).
+    pub fn left(&self, team: Team) -> f32 {
+        (self.tickets[team.index()] as f32 / self.full.max(1) as f32).min(1.0)
+    }
+
+    /// How near the end is: 0 as the round starts, 1 when somebody's out of tickets.
+    pub fn tension(&self) -> f32 {
+        1.0 - self.left(Team::Cobalt).min(self.left(Team::Ember))
+    }
+
+    /// Somebody's nearly out of tickets (and the round's still on).
+    pub fn last_push(&self) -> bool {
+        self.live() && self.tension() >= 1.0 - LAST_PUSH
     }
 
     /// Take tickets from a team; returns true if that ended the round.
@@ -460,6 +480,15 @@ mod tests {
         assert_eq!(bleed_interval([2, 0], 3), [None, Some(BLEED_MAJORITY_SECS)]);
         assert_eq!(bleed_interval([1, 1], 3), [None, None]);
         assert_eq!(bleed_interval([0, 1], 3), [None, None], "one of three isn't a majority");
+        let mut m = MatchState::new(100);
+        assert_eq!((m.tension(), m.last_push()), (0.0, false));
+        m.lose_tickets(Team::Ember, 79);
+        assert!(!m.last_push());
+        m.lose_tickets(Team::Ember, 1);
+        assert!(m.last_push() && (m.tension() - 0.8).abs() < 1e-6);
+        m.lose_tickets(Team::Ember, 20);
+        assert!(!m.last_push() && m.tension() == 1.0, "it's over");
+
         let mut m = MatchState::new(3);
         assert!(!m.lose_tickets(Team::Cobalt, 2));
         assert!(m.lose_tickets(Team::Cobalt, 2));

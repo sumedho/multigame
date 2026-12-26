@@ -1,9 +1,9 @@
 //! The rest of the HUD's panels: connection status (top left), the kill feed (top right), the
-//! death screen (respawn countdown, class and spawn point to pick), the end-of-round banner and
+//! death screen (respawn countdown, class and spawn point to pick), the mark on whoever killed you, and
 //! the scoreboard (hold Tab).
 
 use super::style::*;
-use super::{FeedEntry, HudState};
+use super::{Death, FeedEntry, HudState};
 use crate::player::{LocalPlayer, is_mouse_captured};
 use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
@@ -26,15 +26,18 @@ struct FeedLine(usize);
 #[derive(Component)]
 struct FeedPart(usize, u8);
 #[derive(Component)]
-struct RoundBanner;
-#[derive(Component)]
-struct RoundTitle;
-#[derive(Component)]
-struct RoundSub;
-#[derive(Component)]
 struct DeathScreen;
 #[derive(Component)]
+struct DeathTitle;
+#[derive(Component)]
 struct KilledBy;
+#[derive(Component)]
+struct KilledHow;
+/// Marks where whoever killed you was standing.
+#[derive(Component)]
+struct KillerMark;
+#[derive(Component)]
+struct KillerMarkText;
 #[derive(Component)]
 struct RespawnFill;
 #[derive(Component)]
@@ -106,28 +109,27 @@ pub fn spawn(commands: &mut Commands) {
             }
         });
 
-    // End of round.
+    // The mark over whoever killed you: brackets round them and their name.
     commands
-        .spawn(Node { position_type: PositionType::Absolute, top: percent(20), width: percent(100), justify_content: JustifyContent::Center, ..default() })
-        .with_children(|row| {
-            row.spawn((
-                RoundBanner,
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::axes(px(40), px(14)),
-                    border: UiRect::vertical(px(2)),
-                    border_radius: BorderRadius::all(px(4)),
-                    ..default()
-                },
-                BackgroundColor(PLATE),
-                BorderColor::all(ACCENT),
-                Visibility::Hidden,
-            ))
-            .with_children(|b| {
-                b.spawn((RoundTitle, Text::new(""), bold(52.0), TextColor(TEXT), shadow()));
-                b.spawn((RoundSub, Text::new(""), font(20.0), TextColor(TEXT)));
-            });
+        .spawn((
+            KillerMark,
+            Node {
+                position_type: PositionType::Absolute,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                width: px(200),
+                margin: UiRect::left(px(-100)),
+                ..default()
+            },
+            Visibility::Hidden,
+        ))
+        .with_children(|m| {
+            m.spawn((KillerMarkText, Text::new(""), bold(16.0), TextColor(DANGER), shadow()));
+            m.spawn((
+                Node { width: px(12), height: px(12), border: UiRect { right: px(3), bottom: px(3), ..default() }, ..default() },
+                UiTransform { rotation: Rot2::degrees(45.0), ..default() },
+                BorderColor::all(DANGER),
+            ));
         });
 
     // Death screen.
@@ -137,7 +139,9 @@ pub fn spawn(commands: &mut Commands) {
             width: percent(100),
             height: percent(100),
             justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
+            // (Low down: the camera's showing you who did it.)
+            align_items: AlignItems::End,
+            padding: UiRect::bottom(px(40)),
             ..default()
         })
         .with_children(|root| {
@@ -146,8 +150,8 @@ pub fn spawn(commands: &mut Commands) {
                 Node {
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
-                    row_gap: px(10),
-                    padding: UiRect::axes(px(28), px(18)),
+                    row_gap: px(7),
+                    padding: UiRect::axes(px(28), px(12)),
                     border: UiRect::top(px(3)),
                     border_radius: BorderRadius::all(px(5)),
                     min_width: px(440),
@@ -158,8 +162,11 @@ pub fn spawn(commands: &mut Commands) {
                 Visibility::Hidden,
             ))
             .with_children(|d| {
-                d.spawn((Text::new("ELIMINATED"), bold(40.0), TextColor(DANGER), shadow()));
-                d.spawn((KilledBy, Text::new(""), font(18.0), TextColor(TEXT)));
+                d.spawn(Node { column_gap: px(12), align_items: AlignItems::Baseline, ..default() }).with_children(|r| {
+                    r.spawn((DeathTitle, Text::new(""), bold(26.0), TextColor(DANGER), shadow()));
+                    r.spawn((KilledBy, Text::new(""), bold(26.0), TextColor(TEXT), shadow()));
+                });
+                d.spawn((KilledHow, Text::new(""), font(17.0), TextColor(TEXT)));
                 d.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(4), width: percent(100), ..default() })
                     .with_children(|r| {
                         bar(r, percent(100), 5.0, ACCENT, RespawnFill);
@@ -253,7 +260,7 @@ impl Plugin for ScreensPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (update_status, update_kill_feed, update_round_banner, update_death_screen, update_scoreboard)
+            (mark_killer, update_status, update_kill_feed, update_death_screen, update_scoreboard)
                 .after(super::receive_combat_messages)
                 .run_if(in_state(crate::GameState::Playing)),
         );
@@ -324,24 +331,45 @@ fn update_kill_feed(
     }
 }
 
-fn update_round_banner(
-    matches: Query<&MatchState>,
-    local: Query<&Team, With<LocalPlayer>>,
-    mut banner: Single<(&mut Visibility, &mut BorderColor), With<RoundBanner>>,
-    mut title: Single<(&mut Text, &mut TextColor), (With<RoundTitle>, Without<RoundSub>)>,
-    mut sub: Single<&mut Text, (With<RoundSub>, Without<RoundTitle>)>,
+/// The death screen's words: "KILLED BY", who, and how ("Recon   |   marksman rifle, headshot   |
+/// 84 m away   |   37 health left").
+fn death_card(death: Option<&Death>) -> (&'static str, String, String) {
+    let Some(d) = death else {
+        return ("ELIMINATED", String::new(), String::new());
+    };
+    let how = if d.headshot { format!("{}, headshot", d.how) } else { d.how.to_string() };
+    let Some(k) = &d.by else {
+        return ("ELIMINATED", String::new(), how);
+    };
+    let mut parts = Vec::new();
+    parts.extend(k.class.map(|c| c.name().to_string()));
+    parts.push(how);
+    parts.push(format!("{:.0} m away", k.metres));
+    parts.push(if k.hp == 0 { "died too".into() } else { format!("{} health left", k.hp) });
+    ("KILLED BY", k.name.clone(), parts.join("   |   "))
+}
+
+/// Shows where whoever killed you was standing when they did (not where they've got to since).
+fn mark_killer(
+    time: Res<Time>,
+    death: Res<crate::story::LastDeath>,
+    hud: Res<HudState>,
+    local: Query<&Health, With<LocalPlayer>>,
+    camera: Query<(&Camera, &GlobalTransform), With<crate::player::FpsCamera>>,
+    scale: Res<UiScale>,
+    mut mark: Single<(&mut Node, &mut Visibility), With<KillerMark>>,
+    mut text: Single<&mut Text, With<KillerMarkText>>,
 ) {
-    let Some((winner, m)) = matches.single().ok().and_then(|m| m.winner.map(|w| (w, m))) else {
-        banner.0.set_if_neq(Visibility::Hidden);
+    let dead = local.single().is_ok_and(|h| !h.is_alive()) && time.elapsed_secs() - death.when < 6.0;
+    let at = death.killer_at.filter(|_| dead).zip(camera.single().ok()).and_then(|(at, (camera, t))| camera.world_to_viewport(t, at + Vec3::Y * 2.1).ok());
+    let Some(at) = at else {
+        mark.1.set_if_neq(Visibility::Hidden);
         return;
     };
-    banner.0.set_if_neq(Visibility::Inherited);
-    *banner.1 = BorderColor::all(winner.color());
-    let mine = local.single().ok() == Some(&winner);
-    let secs = m.restart_in as f32 / shared::FIXED_TIMESTEP_HZ as f32;
-    title.0.0 = format!("{} WINS", winner.name().to_uppercase());
-    title.1.0 = winner.color();
-    sub.0 = format!("{}   |   next round in {secs:.0}s", if mine { "VICTORY" } else { "DEFEAT" });
+    mark.1.set_if_neq(Visibility::Inherited);
+    let at = at / scale.0;
+    (mark.0.left, mark.0.top) = (px(at.x), px(at.y - 38.0));
+    text.0 = hud.death.as_ref().and_then(|d| d.by.as_ref()).map_or(String::new(), |k| k.name.clone());
 }
 
 fn update_death_screen(
@@ -352,7 +380,12 @@ fn update_death_screen(
     choice: Res<crate::conquest::SpawnChoice>,
     hud: Res<HudState>,
     mut screen: Single<&mut Visibility, With<DeathScreen>>,
-    mut texts: ParamSet<(Single<&mut Text, With<KilledBy>>, Single<&mut Text, With<RespawnText>>)>,
+    mut texts: ParamSet<(
+        Single<&mut Text, With<DeathTitle>>,
+        Single<(&mut Text, &mut TextColor), With<KilledBy>>,
+        Single<&mut Text, With<KilledHow>>,
+        Single<&mut Text, With<RespawnText>>,
+    )>,
     mut fill: Single<&mut Node, With<RespawnFill>>,
     mut class_chips: Query<(&ClassChip, &mut BorderColor, &mut BackgroundColor), Without<SpawnChip>>,
     mut spawn_chips: Query<(&SpawnChip, &mut Node, &mut BorderColor, &mut BackgroundColor), (Without<ClassChip>, Without<RespawnFill>)>,
@@ -365,9 +398,16 @@ fn update_death_screen(
         return;
     }
     screen.set_if_neq(Visibility::Inherited);
-    texts.p0().0 = hud.last_killer.as_ref().map_or_else(|| "".into(), |k| format!("by {k}"));
+    let (title, name, how) = death_card(hud.death.as_ref());
+    texts.p0().0 = title.into();
+    {
+        let mut by = texts.p1();
+        by.0.0 = name.to_uppercase();
+        by.1.0 = team_color(hud.death.as_ref().and_then(|d| d.by.as_ref()).and_then(|k| k.team));
+    }
+    texts.p2().0 = how;
     let secs = health.respawn_in as f32 / shared::FIXED_TIMESTEP_HZ as f32;
-    texts.p1().0 = format!("respawning in {secs:.1}s");
+    texts.p3().0 = format!("respawning in {secs:.1}s");
     fill.width = percent(100.0 * (1.0 - health.respawn_in as f32 / RESPAWN_TICKS as f32));
 
     let picked = class_choice.0.unwrap_or(*class);
@@ -436,5 +476,22 @@ fn update_scoreboard(
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hud::Killer;
+
+    #[test]
+    fn the_death_card_says_who_and_how() {
+        let by = Killer { name: "Kestrel".into(), team: Some(Team::Ember), class: Some(Class::Recon), metres: 84.4, hp: 37 };
+        let shot = Death { by: Some(by), how: "marksman rifle", headshot: true };
+        let (title, name, how) = death_card(Some(&shot));
+        assert_eq!((title, name.as_str()), ("KILLED BY", "Kestrel"));
+        assert_eq!(how, "Recon   |   marksman rifle, headshot   |   84 m away   |   37 health left");
+        let fell = Death { by: None, how: "crashed", headshot: false };
+        assert_eq!(death_card(Some(&fell)), ("ELIMINATED", String::new(), "crashed".into()));
     }
 }

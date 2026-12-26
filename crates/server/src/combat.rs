@@ -967,7 +967,15 @@ fn resolve_damage(
                         awards.0.push((helper, ScoreReason::Assist));
                     }
                     info!("{killer:?} eliminated {victim_peer:?} ({:?})", d.cause);
-                    let feed = KillFeed { killer, victim: victim_peer, cause: d.cause, from: d.from };
+                    let feed = KillFeed {
+                        killer,
+                        victim: victim_peer,
+                        cause: d.cause,
+                        from: d.from,
+                        shot: d.shot,
+                        killer_at: attacker_pos.unwrap_or(d.from),
+                        killer_hp: players.get(d.attacker).map_or(0, |q| q.2.hp),
+                    };
                     send_reliable(&mut sender, &server, &feed, NetworkTarget::All);
                 }
             }

@@ -135,6 +135,20 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   vehicles get stripes of their team's colour (`models::Livery`, `ModelDetail::paint`,
   `model.wesl`). `Look::fleets` (where they hang): two fleets fight in the northern sky, harder as tickets run out
   (`fleet.rs`).
+- **The match's story** (`story.rs`, cosmetic): the `Story` resource (tension, last push, who lost and
+  how long ago, all from `MatchState`) drives the fleets, storm, volcano, music, announcer and
+  results. The last push is `MatchState::last_push` (a team at 20% of its tickets). When a round's
+  won (`ROUND_RESTART_SECS`, 18 s) the camera goes up to watch the loser's flagship break in two
+  (`fleet::break_up`, a function of the time since, so a new round finds it whole), the rest of the
+  HUD goes (`hud/results.rs`: every root node without `Stays`), then the results come up (`Score`
+  keeps assists, objective and support points for them). When you die the camera stands back from
+  your body and turns to where the killer *was* (`KillFeed::killer_at`; never follow them live, it
+  would give them away); moving the mouse takes it back. The camera's moved in
+  `AfterCameraPlacement`, but its field of view has to change in `Update` (Bevy works out the
+  projection early in `PostUpdate`; change it later and things are culled by the wrong view).
+  The announcer (`hud/announce.rs`): `calls` compares two moments and says what's worth saying.
+  Music (`sound/music.rs`): four layers in D minor that loop together (`Loop::in_time`; all the same
+  length), brought in by `music::levels`; its own volume is `Settings::music`.
 - **Combat effects**: bolts take the shooter's *team's* colour, and up to 6 at a time carry a light
   (`combat::light_bolts`); hits flash a shield round whoever's hit, blasts send out a ring (both
   `effects::Fading`, additive, stepping through premade materials so they batch), walls give

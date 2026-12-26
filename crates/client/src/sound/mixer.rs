@@ -94,6 +94,9 @@ pub struct Loop {
     pub gain: f32,
     pub speed: f32,
     pub echo: f32,
+    /// Keeps time with every other loop that does (of the same length and speed), whenever each
+    /// starts: the layers of the music.
+    pub in_time: bool,
 }
 
 /// What the game wants to hear, picked up by the mixer before each block.
@@ -360,6 +363,8 @@ impl Limiter {
 pub struct Mixer {
     desk: Desk,
     ear: Ear,
+    /// How many have been mixed.
+    frames: u64,
     voices: Vec<Voice>,
     /// How far everything else is pushed down by a big bang (0..1).
     duck: f32,
@@ -376,6 +381,7 @@ impl Mixer {
         Self {
             desk,
             ear: Ear::default(),
+            frames: 0,
             voices: Vec::with_capacity(MAX_VOICES + 16),
             duck: 0.0,
             top: 0.0,
@@ -453,7 +459,7 @@ impl Mixer {
                     key: Some(*key),
                     place: l.place,
                     pan: 0.0,
-                    pos: (key.wrapping_mul(7_919) % l.samples.len() as u64) as f64,
+                    pos: if l.in_time { (self.frames as f64 * l.speed as f64) % l.samples.len() as f64 } else { (key.wrapping_mul(7_919) % l.samples.len() as u64) as f64 },
                     wait: 0,
                     speed: l.speed,
                     gain: l.gain,
@@ -487,6 +493,7 @@ impl Mixer {
             (self.out[i * 2], self.out[i * 2 + 1]) = (l, r);
         }
         self.next = 0;
+        self.frames += BLOCK as u64;
         self.desk.blocks.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -629,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_big_bang_pushes_the_rest_down() {
-        let hum = Loop { samples: burst(1.0), place: None, gain: 0.1, speed: 1.0, echo: 0.0 };
+        let hum = Loop { samples: burst(1.0), place: None, gain: 0.1, speed: 1.0, echo: 0.0, in_time: false };
         let desk = Desk::default();
         desk.send(Ear::default(), vec![], HashMap::from([(1, hum.clone())]));
         let mut m = desk.decoder();
@@ -664,7 +671,7 @@ mod tests {
     #[test]
     fn loops_start_and_stop_without_a_click() {
         // A steady level would jump if it were cut in or out.
-        let hum = Loop { samples: vec![0.5; 4000].into(), place: None, gain: 1.0, speed: 1.0, echo: 0.0 };
+        let hum = Loop { samples: vec![0.5; 4000].into(), place: None, gain: 1.0, speed: 1.0, echo: 0.0, in_time: false };
         let desk = Desk::default();
         desk.send(Ear::default(), vec![], HashMap::from([(7, hum)]));
         let mut m = desk.decoder();
@@ -675,6 +682,20 @@ mod tests {
         assert!(heard.last().unwrap().abs() < 1e-3 && m.voices.is_empty());
         let jump = heard.windows(2).fold(0.0f32, |j, w| j.max((w[1] - w[0]).abs()));
         assert!(jump < 0.02, "a jump of {jump}");
+    }
+
+    /// Layers brought in at different moments are still together.
+    #[test]
+    fn music_keeps_time() {
+        let layer = Loop { samples: vec![0.2; 5_000].into(), place: None, gain: 1.0, speed: 0.5, echo: 0.0, in_time: true };
+        let desk = Desk::default();
+        desk.send(Ear::default(), vec![], HashMap::from([(1, layer.clone())]));
+        let mut m = desk.decoder();
+        (0..BLOCK * 2 * 7).for_each(|_| _ = m.next());
+        desk.send(Ear::default(), vec![], HashMap::from([(1, layer.clone()), (2, layer)]));
+        (0..BLOCK * 2 * 30).for_each(|_| _ = m.next());
+        assert_eq!(m.voices.len(), 2);
+        assert!((m.voices[0].pos - m.voices[1].pos).abs() < 1.0, "{} {}", m.voices[0].pos, m.voices[1].pos);
     }
 
     #[test]

@@ -561,6 +561,7 @@ fn animate_viewmodel(
     time: Res<Time>,
     mut recoil: ResMut<Recoil>,
     aim: Res<crate::player::Aim>,
+    story: Res<crate::story::Story>,
     local: Query<(&Weapon, &Health, Option<&Seated>, &Position, &Team), With<LocalPlayer>>,
     mut gun: Single<(&mut Transform, &mut Visibility), (With<Viewmodel>, Without<MuzzleFlash>)>,
     mut flash: Single<(&mut Visibility, &mut MeshMaterial3d<StandardMaterial>), With<MuzzleFlash>>,
@@ -570,7 +571,7 @@ fn animate_viewmodel(
     let (weapon, alive, team) = match local.single() {
         // Drivers have their hands on the controls; swimmers can't shoot either.
         Ok((w, h, seated, pos, team)) => {
-            (*w, h.is_alive() && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0), *team)
+            (*w, h.is_alive() && !story.watching() && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0), *team)
         }
         Err(_) => (Weapon::default(), false, Team::Cobalt),
     };

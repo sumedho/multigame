@@ -100,7 +100,7 @@ fn grant_awards(
         if !live {
             continue;
         }
-        score.points = score.points.saturating_add(reason.points());
+        score.award(reason);
         log.push(timeline.tick(), GameEvent::Scored { peer: peer_name(id.0), reason, points: reason.points() });
         let msg = ScoreAwarded { reason };
         if let Err(e) = sender.send::<_, ReliableChannel>(&msg, &server, &NetworkTarget::Single(id.0)) {

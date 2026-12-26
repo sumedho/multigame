@@ -418,6 +418,7 @@ fn taking_a_point_scores_for_everyone_on_it() {
     sim.step_secs(CAPTURE_SECS + 0.5);
     assert_eq!(scored(&sim, on), [ScoreReason::Capture]);
     assert_eq!(sim.get::<Score>(on).points, ScoreReason::Capture.points());
+    assert_eq!(sim.get::<Score>(on).objective, ScoreReason::Capture.points());
     assert_eq!(sim.get::<Score>(off).points, 0, "not for those elsewhere");
 }
 
@@ -443,7 +444,8 @@ fn kills_and_assists_score() {
     assert_eq!(scored(&sim, helper), [ScoreReason::Assist]);
     let s = sim.get::<Score>(killer);
     assert_eq!((s.kills, s.points), (1, ScoreReason::Kill.points()));
-    assert_eq!(sim.get::<Score>(helper).kills, 0);
+    let s = sim.get::<Score>(helper);
+    assert_eq!((s.kills, s.assists, s.objective, s.support), (0, 1, 0, 0));
 }
 
 #[test]

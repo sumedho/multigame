@@ -44,6 +44,7 @@ mod warmup;
 mod block;
 mod chunks;
 mod sky;
+mod story;
 mod clouds;
 mod wreck;
 mod volcano;
@@ -237,7 +238,7 @@ fn main() {
     } else {
         // Presentation: everything you see.
         app.add_plugins((
-            models::ModelsPlugin,
+            (models::ModelsPlugin, story::StoryPlugin),
             soldier::SoldierPlugin,
             world::WorldPlugin,
             (water::WaterPlugin, sky::SkyPlugin, clouds::CloudsPlugin, wreck::WreckPlugin, fleet::FleetPlugin, volcano::VolcanoPlugin, tether::TetherPlugin, storm::StormPlugin),
