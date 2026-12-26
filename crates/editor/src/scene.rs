@@ -56,6 +56,7 @@ const PALETTE: [Color; shared::level::PALETTE_COUNT] = [
     Color::srgb(0.20, 0.36, 0.52),
     Color::srgb(0.30, 0.44, 0.30),
     Color::srgb(0.72, 0.55, 0.22),
+    Color::srgb(0.46, 0.36, 0.32), // tree trunks
 ];
 
 fn setup(

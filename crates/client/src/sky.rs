@@ -51,6 +51,16 @@ struct SkySettings {
     sun_dir: Vec4,
     cloud_lit: Vec4,
     cloud_shade: Vec4,
+    glow: Vec4,
+    planet: Vec4,
+    storm: Vec4,
+}
+
+impl SkyMaterial {
+    /// Light the storm clouds from inside, `bright` (0..1), brightest towards `dir` (x, z).
+    pub fn flash(&mut self, bright: f32, dir: Vec2) {
+        self.settings.storm = Vec4::new(self.settings.storm.x, bright, dir.x, dir.y);
+    }
 }
 
 impl Material for SkyMaterial {
@@ -80,11 +90,15 @@ fn sky_settings() -> SkySettings {
         horizon: linear(look().horizon),
         ground: linear(BELOW),
         // HDR, so the disc blooms; w: how strong the haze towards it is.
-        sun_color: (Vec3::new(9.0, 7.6, 5.6) * look().disc).extend(0.035),
+        sun_color: (look().disc_color * look().disc).extend(0.035),
         // The disc is about 1.3 degrees across.
         sun_dir: sun.extend(0.99975),
-        cloud_lit: linear(look().cloud[0]).with_w(look().clear),
+        // (Modelled clouds instead: a threshold the noise never reaches.)
+        cloud_lit: linear(look().cloud[0]).with_w(if look().cumulus { 2.0 } else { look().clear }),
         cloud_shade: linear(look().cloud[1]).with_w(0.006),
+        glow: look().glow,
+        planet: look().planet.truncate().normalize_or_zero().extend(look().planet.w),
+        storm: Vec4::new(look().storm as u8 as f32, 0.0, 0.0, 0.0),
     }
 }
 
@@ -123,6 +137,36 @@ fn follow_camera(camera: Query<&Transform, (With<FpsCamera>, Without<Sky>)>, mut
     for mut t in &mut sky {
         t.translation = camera.translation;
     }
+}
+
+/// The horizon's colour in a direction (y is ignored): warmer towards the sun, as in `sky.wesl`.
+pub fn horizon_towards(dir: Vec3) -> LinearRgba {
+    let horizon = LinearRgba::from(look().horizon);
+    let glow = look().glow;
+    if glow.w == 0.0 {
+        return horizon;
+    }
+    let mu = dir.with_y(0.0).normalize_or_zero().dot(look().sun.with_y(0.0).normalize());
+    let t = glow.w * (0.5 + 0.5 * mu).powf(3.0);
+    horizon.mix(&LinearRgba::rgb(glow.x, glow.y, glow.z), t)
+}
+
+/// Unlit scenery's own light: cool in the shade, warm in the sun.
+pub fn baked_light(base: LinearRgba, normal: Vec3) -> LinearRgba {
+    let sun = normal.dot(look().sun.normalize()).max(0.0);
+    let sky = 0.5 + 0.5 * normal.y;
+    let warm = LinearRgba::from(look().sun_color);
+    let l = |shade: f32, warm: f32| shade * (0.5 + 0.5 * sky) + warm * sun * 1.5;
+    LinearRgba::rgb(base.red * l(0.40, warm.red), base.green * l(0.38, warm.green), base.blue * l(0.58, warm.blue))
+}
+
+/// How much of a mountain's height is left in a direction: there's a gap where the landmark is.
+fn gap(ring: usize, dir: Vec2) -> f32 {
+    let (towards, wide, lows) = look().landmark.gap();
+    let t = ((dir.angle_to(towards).abs() - wide) / 0.35).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    let low = lows[ring];
+    low + (1.0 - low) * t
 }
 
 /// A ring of mountains.
@@ -172,7 +216,7 @@ fn spawn_mountains(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
         }
         commands.spawn((
             Name::new(format!("Mountains {i}")),
-            Mesh3d(meshes.add(ring_mesh(ring))),
+            Mesh3d(meshes.add(ring_mesh(i, ring))),
             MeshMaterial3d(if i == 0 { near.clone() } else { far.clone() }),
             NotShadowCaster,
             NotShadowReceiver,
@@ -180,7 +224,7 @@ fn spawn_mountains(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     }
 }
 
-fn hash(x: u32) -> f32 {
+pub fn hash(x: u32) -> f32 {
     let mut h = x.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);
@@ -206,16 +250,17 @@ fn srgb(c: Vec3) -> LinearRgba {
     Color::srgb(c.x, c.y, c.z).into()
 }
 
-fn ring_mesh(ring: &Ring) -> Mesh {
+fn ring_mesh(index: usize, ring: &Ring) -> Mesh {
     let n = ring.segments;
     let sun = look().sun.normalize();
-    let horizon = LinearRgba::from(look().horizon);
+    let craggy = look().craggy;
     let grass = srgb(look().mountains[0]);
     let rock = srgb(look().mountains[1]);
     let snow = LinearRgba::from(Color::srgb(0.93, 0.95, 0.98));
     // Rows from the foot up: (distance out from the foot, fraction of the crest's height).
-    let rows = [(0.0, -0.4), (0.45, 0.55), (1.0, 1.0)];
-    let mut grid: Vec<[Vec3; 3]> = Vec::with_capacity(n);
+    let rows: &[(f32, f32)] =
+        if craggy { &[(0.0, -0.4), (0.22, 0.24), (0.45, 0.42), (0.72, 0.74), (1.0, 1.0)] } else { &[(0.0, -0.4), (0.45, 0.55), (1.0, 1.0)] };
+    let mut grid: Vec<Vec<Vec3>> = Vec::with_capacity(n);
     for s in 0..n {
         let a = s as f32 / n as f32 * core::f32::consts::TAU;
         let dir = Vec2::new(a.cos(), a.sin());
@@ -235,10 +280,15 @@ fn ring_mesh(ring: &Ring) -> Mesh {
         } else {
             ring.base + ring.peaks * swell.powf(1.6)
         };
-        let mut col = [Vec3::ZERO; 3];
+        // Crags: neighbouring crests well apart, for a jagged skyline.
+        let crag = if craggy { 0.78 + 0.5 * hash(s as u32 * 5 + ring.seed * 977) } else { 1.0 };
+        let crest = crest * crag * gap(index, dir);
+        let mut col = vec![Vec3::ZERO; rows.len()];
         for (r, &(out, up)) in rows.iter().enumerate() {
             // Jitter the inner rows, so the facets aren't regular.
-            let j = if r == 1 { (hash(s as u32 * 3 + ring.seed * 101) - 0.5) * 0.3 } else { 0.0 };
+            let j = if craggy && r > 0 && r + 1 < rows.len() {
+                (hash(s as u32 * 7 + r as u32 * 131 + ring.seed * 101) - 0.5) * 0.36
+            } else if r == 1 { (hash(s as u32 * 3 + ring.seed * 101) - 0.5) * 0.3 } else { 0.0 };
             let d = foot + ring.depth * (out + j * 0.5);
             // (An island's foot is well down on the sea bed, so its shore is a clean line.)
             let y = if look().islands && r == 0 { -40.0 } else { crest * (up + j * 0.4) };
@@ -266,20 +316,22 @@ fn ring_mesh(ring: &Ring) -> Mesh {
         } else {
             rock
         };
-        let lit = LinearRgba::rgb(base.red * light, base.green * light, base.blue * light);
-        let c = lit.mix(&horizon, ring.haze);
+        let lit =
+            if craggy { baked_light(base, normal) } else { LinearRgba::rgb(base.red * light, base.green * light, base.blue * light) };
+        let c = lit.mix(&horizon_towards(centre), ring.haze * look().haze);
         for v in p {
             positions.push(v.to_array());
             colors.push(c.to_f32_array());
         }
     };
     for s in 0..n {
-        let (a, b) = (grid[s], grid[(s + 1) % n]);
+        let (a, b) = (&grid[s], &grid[(s + 1) % n]);
+        let last = rows.len() - 1;
         // Snow on the top row of a column whose crests are both high: whole quads, not teeth.
-        let capped = a[2].y.min(b[2].y) > ring.snow * top;
-        for r in 0..2 {
-            tri([a[r], b[r], a[r + 1]], capped && r == 1);
-            tri([b[r], b[r + 1], a[r + 1]], capped && r == 1);
+        let capped = a[last].y.min(b[last].y) > ring.snow * top;
+        for r in 0..last {
+            tri([a[r], b[r], a[r + 1]], capped && r + 1 == last);
+            tri([b[r], b[r + 1], a[r + 1]], capped && r + 1 == last);
         }
     }
     let count = positions.len() as u32;

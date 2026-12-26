@@ -30,16 +30,19 @@ pub type ModelMaterial = ExtendedMaterial<StandardMaterial, ModelDetail>;
 pub struct ModelDetail {
     /// x: panel size (m; 0 = no seams); y: rim light strength; z: mottling; w: unused.
     detail: Vec4,
+    /// rgb: the team's colour (linear), painted in broad stripes; w: how solidly (0 = none).
+    paint: Vec4,
 }
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct ModelSettings {
     detail: Vec4,
+    paint: Vec4,
 }
 
 impl From<&ModelDetail> for ModelSettings {
     fn from(d: &ModelDetail) -> Self {
-        ModelSettings { detail: d.detail }
+        ModelSettings { detail: d.detail, paint: d.paint }
     }
 }
 
@@ -74,8 +77,13 @@ impl Detail {
 }
 
 pub fn model_material(base: StandardMaterial, detail: Detail) -> ModelMaterial {
+    painted(base, detail, None)
+}
+
+/// The same, with stripes of a team's colour.
+pub fn painted(base: StandardMaterial, detail: Detail, paint: Option<Color>) -> ModelMaterial {
     ExtendedMaterial {
         base,
-        extension: ModelDetail { detail: Vec4::new(detail.panels, detail.rim, detail.mottle, 0.0) },
+        extension: ModelDetail { detail: Vec4::new(detail.panels, detail.rim, detail.mottle, 0.0), paint: paint.map_or(Vec4::ZERO, |c| c.to_linear().to_vec3().extend(0.85)) },
     }
 }

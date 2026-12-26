@@ -35,6 +35,7 @@ fn palette() -> [BlockMaterial; level::PALETTE_COUNT] {
         m(0.20, 0.36, 0.52, Style::Ribs(0.25), 0.8, 0.5, [0.8; 3]),            // …blue
         m(0.30, 0.44, 0.30, Style::Ribs(0.25), 0.8, 0.5, [0.8; 3]),            // …green
         m(0.72, 0.55, 0.22, Style::Ribs(0.25), 0.8, 0.5, [0.8; 3]),            // …ochre
+        m(0.38, 0.30, 0.31, Style::Plain, 0.2, 0.2, [1.0; 3]),                 // tree trunks (their debris)
     ]
 }
 
@@ -102,7 +103,7 @@ fn grade_camera(add: On<Add<crate::player::FpsCamera>>, mut images: ResMut<Asset
             global: ColorGradingGlobal { post_saturation: look().saturation, ..default() },
             shadows: ColorGradingSection { contrast: look().contrast[0], saturation: look().shadow_saturation, ..default() },
             midtones: ColorGradingSection { contrast: look().contrast[1], ..default() },
-            highlights: ColorGradingSection { saturation: 0.9, ..default() },
+            highlights: ColorGradingSection { saturation: look().highlight_saturation, ..default() },
         },
         bevy::post_process::effect_stack::Vignette { intensity: 0.22, radius: 1.0, smoothness: 3.0, ..default() },
         Msaa::Off,
@@ -189,11 +190,12 @@ fn spawn_world(
     commands.insert_resource(RubbleAssets { cube: cube.clone(), palette: palette.clone(), pile });
     // A thin glowing band just below the top of the big structures (bunkers, walls, the tower), so
     // they aren't featureless slabs and read as sci-fi from a distance. Cosmetic only.
-    let trim = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.2, 0.85, 0.95),
-        emissive: LinearRgba::rgb(0.3, 2.2, 2.6),
-        ..default()
-    });
+    // One material per control point, for what's nearest to it: they turn to its owner's colour
+    // (`conquest::light_up`), and so do the lamps and the lights indoors.
+    let per_point = |materials: &mut Assets<StandardMaterial>, m: StandardMaterial| -> [Handle<StandardMaterial>; shared::conquest::POINT_COUNT] {
+        core::array::from_fn(|_| materials.add(m.clone()))
+    };
+    let trim = per_point(&mut materials, crate::conquest::trim_material(None));
     // Lights inside roofed buildings (their walls and roofs shut out the sun): soft and cool, no
     // shadows (cheap). Houses one per floor; big sheds two, along their length, up high.
     for st in shared::map::map().structures.iter().filter(|st| !st.ruined) {
@@ -210,8 +212,9 @@ fn spawn_world(
         };
         for (at, range) in lights {
             commands.spawn((
+                crate::conquest::LitBy(crate::conquest::nearest_point(at)),
                 PointLight {
-                    color: Color::srgb(0.85, 0.95, 1.0),
+                    color: crate::conquest::INDOORS,
                     intensity: 120_000.0 * (range / 14.0) * (range / 14.0),
                     range,
                     shadow_maps_enabled: false,
@@ -231,7 +234,8 @@ fn spawn_world(
     let lamp = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.2, 0.15), emissive: LinearRgba::rgb(6.0, 0.6, 0.4), ..default() });
     let frame = materials.add(StandardMaterial { base_color: Color::srgb(0.30, 0.32, 0.35), metallic: 0.4, perceptual_roughness: 0.6, ..default() });
     let detail = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.75, ..default() });
-    let light = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.95, 0.85), emissive: LinearRgba::rgb(3.2, 2.8, 2.1), ..default() });
+    let light = per_point(&mut materials, crate::conquest::lamp_material(None));
+    commands.insert_resource(crate::conquest::PointLights { trim: trim.clone(), lamps: light.clone() });
     // Boulders and rubble are coloured per facet in the mesh.
     let rock = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
     let mut level = LevelChunks::default();
@@ -243,8 +247,8 @@ fn spawn_world(
         let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), Transform::IDENTITY));
         match chunk.look {
             Look::Palette(p) => e.insert(MeshMaterial3d(palette[p as usize % palette.len()].clone())),
-            Look::Trim => e.insert(MeshMaterial3d(trim.clone())),
-            Look::Rock => e.insert(MeshMaterial3d(rock.clone())),
+            Look::Trim => e.insert(MeshMaterial3d(trim[crate::conquest::nearest_point(chunk.centre())].clone())),
+            Look::Rock | Look::Plant => e.insert(MeshMaterial3d(rock.clone())),
             Look::EarthCap => e.insert(MeshMaterial3d(earth_cap.clone())),
             Look::ConcreteCap => e.insert(MeshMaterial3d(concrete_cap.clone())),
             Look::Rebar => e.insert(MeshMaterial3d(rebar.clone())),
@@ -252,7 +256,7 @@ fn spawn_world(
             Look::Lamp => e.insert(MeshMaterial3d(lamp.clone())),
             Look::Frame => e.insert(MeshMaterial3d(frame.clone())),
             Look::Detail => e.insert(MeshMaterial3d(detail.clone())),
-            Look::Light => e.insert(MeshMaterial3d(light.clone())),
+            Look::Light => e.insert(MeshMaterial3d(light[crate::conquest::nearest_point(chunk.centre())].clone())),
         };
         if !chunk.look.casts_shadows() {
             e.insert(bevy::light::NotShadowCaster);
@@ -416,7 +420,7 @@ fn fly_debris(time: Res<Time>, mut debris: Query<(Entity, &mut Debris, &mut Tran
 pub fn fog() -> DistanceFog {
     DistanceFog {
         color: look().horizon,
-        directional_light_color: Color::srgba(1.0, 0.88, 0.7, 0.35),
+        directional_light_color: look().sun_fog,
         directional_light_exponent: 10.0,
         falloff: FogFalloff::from_visibility_squared(1100.0),
     }
@@ -452,7 +456,7 @@ fn terrain_mesh() -> Mesh {
                 for (x, z) in tri {
                     let v = p(x, z);
                     positions.push(v.to_array());
-                    normals.push(smooth(x, z).lerp(flat, 0.35).normalize().to_array());
+                    normals.push(smooth(x, z).lerp(flat, look().flatness).normalize().to_array());
                     colors.push(ground_color(v.y, 1.0, jitter));
                 }
             }

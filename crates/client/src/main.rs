@@ -44,6 +44,15 @@ mod warmup;
 mod block;
 mod chunks;
 mod sky;
+mod clouds;
+mod wreck;
+mod volcano;
+mod tether;
+mod storm;
+mod fleet;
+mod hulks;
+mod plants;
+mod wildlife;
 mod water;
 mod world;
 mod ground;
@@ -231,8 +240,8 @@ fn main() {
             models::ModelsPlugin,
             soldier::SoldierPlugin,
             world::WorldPlugin,
-            water::WaterPlugin,
-            (sky::SkyPlugin, block::BlockMaterialPlugin, ground::GroundPlugin, model_material::ModelMaterialPlugin),
+            (water::WaterPlugin, sky::SkyPlugin, clouds::CloudsPlugin, wreck::WreckPlugin, fleet::FleetPlugin, volcano::VolcanoPlugin, tether::TetherPlugin, storm::StormPlugin),
+            (hulks::HulksPlugin, wildlife::WildlifePlugin, block::BlockMaterialPlugin, ground::GroundPlugin, model_material::ModelMaterialPlugin),
             (effects::EffectsPlugin, explosions::ExplosionsPlugin),
             warmup::WarmupPlugin,
             player::PlayerViewPlugin,

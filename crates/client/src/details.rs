@@ -127,7 +127,17 @@ impl Painter<'_> {
     }
 
     /// A strip the length of the face, from `y0` to `y1`: a piece on each block it crosses.
-    fn strip(&mut self, f: &Face, (y0, y1): (f32, f32), proud: f32, color: Color) {
+    fn strip(&mut self, f: &Face, up: (f32, f32), proud: f32, color: Color) {
+        self.band(f, up, proud, Some(color));
+    }
+
+    /// A thin line of light the length of the face at `y`: it takes the colour of whoever holds
+    /// the nearest point (`conquest::light_up`), so a building shows whose ground it's on.
+    fn light_line(&mut self, f: &Face, y: f32, proud: f32) {
+        self.band(f, (y, y + 0.11), proud, None);
+    }
+
+    fn band(&mut self, f: &Face, (y0, y1): (f32, f32), proud: f32, color: Option<Color>) {
         let cuts: Vec<_> = self.openings(f).into_iter().filter(|(_, (h0, h1))| *h0 < y1 && *h1 > y0).map(|(a, _)| a).collect();
         for (i, b, _) in self.near.clone() {
             let ((a0, a1), (b0, b1)) = f.span(&b);
@@ -138,7 +148,7 @@ impl Painter<'_> {
                 // Round the corner, to meet the next face's.
                 let p = if p < 0.01 { p - proud } else { p };
                 let q = if q > f.len - 0.01 { q + proud } else { q };
-                self.push(f, i, (p, q), (y0, y1), proud, Some(color));
+                self.push(f, i, (p, q), (y0, y1), proud, color);
             }
         }
     }
@@ -305,7 +315,7 @@ pub fn details(blocks: &[Block], openings: &[Aabb]) -> Vec<Detail> {
         let reach = st.footprint() + 6.0;
         let close = |p: Vec3| (p.x - st.x).abs() < reach && (p.z - st.z).abs() < reach;
         let mut p = Painter {
-            near: blocks.iter().enumerate().filter(|(_, b)| b.palette != level::PALETTE_ROCK && close(b.center)).map(|(i, b)| (i, b.aabb(), b.palette)).collect(),
+            near: blocks.iter().enumerate().filter(|(_, b)| !matches!(b.palette, level::PALETTE_ROCK | level::PALETTE_TRUNK) && close(b.center)).map(|(i, b)| (i, b.aabb(), b.palette)).collect(),
             holes: openings
                 .iter()
                 .filter(|h| close((h.min + h.max) / 2.0))
@@ -338,7 +348,9 @@ fn building(p: &mut Painter, st: &StructureJson, number: u32) {
             for (k, f) in faces.iter().enumerate() {
                 p.strip(f, (0.0, 0.5), 0.07, CONCRETE);
                 p.strip(f, (3.22, 3.46), 0.06, PALE);
+                p.light_line(f, 3.29, 0.075);
                 p.strip(f, (6.42, 6.62), 0.09, PALE);
+                p.light_line(f, 6.47, 0.105);
                 p.corners(f, 0.42, (0.5, 6.42), 0.045, PALE);
                 p.door_lamps(f);
                 // A pipe near one corner, a vent or two high up, and between the floors.
@@ -363,6 +375,7 @@ fn building(p: &mut Painter, st: &StructureJson, number: u32) {
                 p.strip(f, (0.0, 0.32), 0.06, STEEL);
                 p.strip(f, (2.58, 2.78), 0.03, STRIPE);
                 p.strip(f, (3.02, 3.28), 0.10, STEEL);
+                p.light_line(f, 3.1, 0.115);
                 p.corners(f, 0.22, (0.32, 3.0), 0.06, STEEL);
                 p.door_lamps(f);
                 if k < 2 {
@@ -388,6 +401,7 @@ fn building(p: &mut Painter, st: &StructureJson, number: u32) {
             for (k, f) in faces.iter().enumerate() {
                 p.strip(f, (0.0, 0.6), 0.07, CONCRETE);
                 p.strip(f, (tall * 0.5 + 0.02, tall * 0.5 + 0.2), 0.05, RIB_GREEN);
+                p.light_line(f, tall * 0.5 + 0.055, 0.105);
                 // The roof's edge and the gutter under it.
                 p.strip(f, (tall + 0.02, tall + 0.28), 0.12, STEEL);
                 p.strip(f, (tall - 0.2, tall - 0.02), 0.08, DARK);
@@ -482,6 +496,7 @@ fn building(p: &mut Painter, st: &StructureJson, number: u32) {
             let h = if st.h > 0.0 { st.h } else { 2.6 };
             for f in faces.iter().chain(&sides(st, w, d, Some(0.5))) {
                 p.strip(f, (0.0, 0.35), 0.06, RUST);
+                p.light_line(f, 0.24, 0.08);
                 // Buttresses midway between the firing slots, and posts at the gate.
                 let mut a = 1.4;
                 while a < f.len {
@@ -539,7 +554,7 @@ fn building(p: &mut Painter, st: &StructureJson, number: u32) {
             }
         }
         StructureKind::Containers => containers(p),
-        StructureKind::Rocks | StructureKind::Ruin | StructureKind::Sandbags | StructureKind::Bridge => {}
+        StructureKind::Rocks | StructureKind::Ruin | StructureKind::Sandbags | StructureKind::Bridge | StructureKind::Tree => {}
     }
 }
 

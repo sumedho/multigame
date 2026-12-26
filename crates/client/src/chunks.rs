@@ -29,8 +29,10 @@ pub enum Look {
     Palette(u8),
     /// The glowing band near the top of big structures.
     Trim,
-    /// Boulders and rubble: coloured per facet in the mesh.
+    /// Boulders, rubble and trees: coloured per facet in the mesh.
     Rock,
+    /// Undergrowth: the same, but too low to be worth a shadow.
+    Plant,
     EarthCap,
     ConcreteCap,
     Rebar,
@@ -46,7 +48,7 @@ pub enum Look {
 impl Look {
     /// Thin things whose shadows aren't worth drawing.
     pub fn casts_shadows(self) -> bool {
-        !matches!(self, Look::Rebar | Look::Mast | Look::Lamp | Look::Frame | Look::Detail | Look::Light)
+        !matches!(self, Look::Plant | Look::Rebar | Look::Mast | Look::Lamp | Look::Frame | Look::Detail | Look::Light)
     }
 }
 
@@ -56,6 +58,10 @@ enum Shape {
     Cube,
     /// `dressing::rock_mesh(half, seed)`.
     Rock { half: Vec3, seed: u32 },
+    /// `plants.rs`: a piece of trunk, a tree's crown, a clump of undergrowth.
+    Trunk { half: Vec3, seed: u32 },
+    Crown { seed: u32 },
+    Plant { seed: u32 },
 }
 
 /// One box or boulder.
@@ -95,7 +101,22 @@ pub fn parts(blocks: &[Block]) -> Vec<Part> {
             color: d.color,
         });
     }
+    for (at, size, seed) in crate::plants::undergrowth(blocks) {
+        let transform = Transform::from_translation(at).with_scale(Vec3::splat(size));
+        out.push(Part { block: None, look: Look::Plant, shape: Shape::Plant { seed }, transform, color: None });
+    }
     for (i, block) in blocks.iter().enumerate() {
+        if block.palette == level::PALETTE_TRUNK {
+            // The same for every piece of one tree, so they join up.
+            let seed = (block.center.x * 31.0 + block.center.z * 7.0).abs() as u32;
+            let mut piece = |shape, at| out.push(Part { block: Some(i), look: Look::Rock, shape, transform: Transform::from_translation(at), color: None });
+            piece(Shape::Trunk { half: block.half_size, seed }, block.center);
+            let above = |b: &Block| b.palette == block.palette && b.center.xz() == block.center.xz() && b.center.y > block.center.y + 0.1;
+            if !blocks.iter().any(above) {
+                piece(Shape::Crown { seed }, block.center.with_y(block.top()));
+            }
+            continue;
+        }
         if block.palette == level::PALETTE_ROCK {
             out.push(Part {
                 block: Some(i),
@@ -179,6 +200,11 @@ impl Source {
 }
 
 impl Chunk {
+    /// The middle of its parts.
+    pub fn centre(&self) -> Vec3 {
+        self.parts.iter().map(|p| p.transform.translation).sum::<Vec3>() / self.parts.len().max(1) as f32
+    }
+
     /// The blocks whose destruction changes this chunk.
     pub fn blocks(&self) -> impl Iterator<Item = usize> + '_ {
         self.parts.iter().filter_map(|p| p.block)
@@ -189,14 +215,15 @@ impl Chunk {
         let cube = Source::of(&Cuboid::new(1.0, 1.0, 1.0).mesh().build());
         let (mut positions, mut normals, mut uvs, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for part in self.parts.iter().filter(|p| p.block.is_none_or(|b| !rubble.is_destroyed(b))) {
-            let rock;
-            let source = match part.shape {
-                Shape::Cube => &cube,
-                Shape::Rock { half, seed } => {
-                    rock = Source::of(&dressing::rock_mesh(half, seed));
-                    &rock
-                }
-            };
+            let own = match part.shape {
+                Shape::Cube => None,
+                Shape::Rock { half, seed } => Some(dressing::rock_mesh(half, seed)),
+                Shape::Trunk { half, seed } => Some(crate::plants::trunk_mesh(crate::look::look().flora, half, seed)),
+                Shape::Crown { seed } => Some(crate::plants::crown_mesh(crate::look::look().flora, seed)),
+                Shape::Plant { seed } => Some(crate::plants::plant_mesh(crate::look::look().flora, seed)),
+            }
+            .map(|mesh| Source::of(&mesh));
+            let source = own.as_ref().unwrap_or(&cube);
             let t = part.transform;
             let first = positions.len() as u32;
             positions.extend(source.positions.iter().map(|p| t.transform_point(*p).to_array()));
@@ -256,7 +283,7 @@ mod tests {
                 }
             }
             // Boxes need UVs for the block shader; boulders are coloured.
-            let wanted = if matches!(chunk.look, Look::Rock | Look::Detail) { Mesh::ATTRIBUTE_COLOR.id } else { Mesh::ATTRIBUTE_UV_0.id };
+            let wanted = if matches!(chunk.look, Look::Rock | Look::Plant | Look::Detail) { Mesh::ATTRIBUTE_COLOR.id } else { Mesh::ATTRIBUTE_UV_0.id };
             assert!(mesh.attribute(wanted).is_some(), "{:?}", chunk.look);
             assert!(mesh.indices().unwrap().iter().all(|i| i < n));
             for b in chunk.blocks() {

@@ -284,9 +284,26 @@ impl TintMaterials {
     }
 }
 
-/// The models' own materials, redone as [`ModelMaterial`]s (by source material and detail).
+/// A part of a vehicle's hull, which gets stripes in the colour of the [`TeamTint`] on `root`.
+#[derive(Component)]
+struct Livery {
+    root: Entity,
+    source: Handle<StandardMaterial>,
+}
+
+/// The models' own materials, redone as [`ModelMaterial`]s (by source material, detail and any
+/// team stripes).
 #[derive(Resource, Default)]
-struct DetailMaterials(HashMap<(AssetId<StandardMaterial>, [u32; 3]), Handle<ModelMaterial>>);
+struct DetailMaterials(HashMap<(AssetId<StandardMaterial>, [u32; 3], Option<[u8; 4]>), Handle<ModelMaterial>>);
+
+impl DetailMaterials {
+    fn get(&mut self, source: &Handle<StandardMaterial>, base: &StandardMaterial, detail: Detail, tint: Option<Color>, materials: &mut Assets<ModelMaterial>) -> Handle<ModelMaterial> {
+        // (No crew, no stripes.)
+        let tint = tint.filter(|c| *c != UNLIT);
+        let key = (source.id(), detail.key(), tint.map(|c| c.to_srgba().to_u8_array()));
+        self.0.entry(key).or_insert_with(|| materials.add(crate::model_material::painted(base.clone(), detail, tint))).clone()
+    }
+}
 
 /// A model has spawned: give its parts the detailed model material (see `model_material.rs`),
 /// and find its recolourable parts.
@@ -334,11 +351,11 @@ fn on_model_ready(
         if base.emissive != LinearRgba::BLACK || base.alpha_mode != AlphaMode::Opaque {
             continue;
         }
-        let handle = detail_cache
-            .0
-            .entry((source.id(), detail.key()))
-            .or_insert_with(|| materials.add(model_material(base.clone(), detail)))
-            .clone();
+        let vehicle = detail == Detail::VEHICLE && tint.is_some();
+        let handle = detail_cache.get(source, base, detail, tint.filter(|_| vehicle).map(|t| t.0), &mut materials);
+        if vehicle {
+            commands.entity(e).insert(Livery { root, source: source.clone() });
+        }
         commands.entity(e).remove::<MeshMaterial3d<StandardMaterial>>().insert(MeshMaterial3d(handle));
     }
 }
@@ -346,7 +363,10 @@ fn on_model_ready(
 /// Follow team changes.
 fn retint(
     changed: Query<(Entity, &TeamTint), Changed<TeamTint>>,
-    mut parts: Query<(&TeamPaint, &mut MeshMaterial3d<ModelMaterial>)>,
+    mut parts: Query<(&TeamPaint, &mut MeshMaterial3d<ModelMaterial>), Without<Livery>>,
+    mut hulls: Query<(&Livery, &mut MeshMaterial3d<ModelMaterial>), Without<TeamPaint>>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut details: ResMut<DetailMaterials>,
     mut cache: ResMut<TintMaterials>,
     mut materials: ResMut<Assets<ModelMaterial>>,
 ) {
@@ -354,6 +374,11 @@ fn retint(
         for (paint, mut material) in &mut parts {
             if paint.root == root {
                 material.0 = cache.get(tint.0, paint.glow, &mut materials);
+            }
+        }
+        for (hull, mut material) in &mut hulls {
+            if hull.root == root && let Some(base) = standard.get(&hull.source) {
+                material.0 = details.get(&hull.source, base, Detail::VEHICLE, Some(tint.0), &mut materials);
             }
         }
     }

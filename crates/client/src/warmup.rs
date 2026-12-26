@@ -26,7 +26,9 @@ impl Plugin for WarmupPlugin {
                     warm::<crate::model_material::ModelMaterial>,
                     warm::<crate::ground::GroundMaterial>,
                     warm::<crate::explosions::PuffMaterial>,
+                    warm::<crate::storm::RainMaterial>,
                     warm_decals,
+                    warm_facets,
                 ),
                 clear_specks,
             )
@@ -110,6 +112,42 @@ fn warm_decals(
             bevy::pbr::decal::ForwardDecal,
             MeshMaterial3d(handle),
             Transform::from_xyz(0.0, 0.0, -0.5).with_scale(Vec3::splat(0.0005)),
+        ));
+    }
+}
+
+/// The glowing shapes (`clouds::Facets`: beams, shockwaves, shields) have their own mesh layout,
+/// drawn with unlit materials.
+fn warm_facets(
+    mut events: MessageReader<AssetEvent<StandardMaterial>>,
+    camera: Query<Entity, With<FpsCamera>>,
+    mut speck: Local<Option<Handle<Mesh>>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut assets: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
+) {
+    let added: Vec<_> = events.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
+    let Ok(camera) = camera.single() else {
+        return;
+    };
+    for id in added {
+        if !assets.get(id).is_some_and(|m| m.unlit) {
+            continue;
+        }
+        let Some(handle) = assets.get_strong_handle(id) else {
+            continue;
+        };
+        let mesh = speck.get_or_insert_with(|| {
+            let mut facet = crate::clouds::Facets::default();
+            facet.tri([Vec3::NEG_X, Vec3::X, Vec3::Y], LinearRgba::WHITE);
+            meshes.add(facet.mesh())
+        });
+        commands.spawn((
+            Speck(FRAMES),
+            ChildOf(camera),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(handle),
+            Transform::from_xyz(0.0, 0.001, -0.5).with_scale(Vec3::splat(0.0005)),
         ));
     }
 }

@@ -205,6 +205,7 @@ fn map_panel(ui: &mut Ui, editor: &mut Editor, focus: Vec3) {
                     StructureKind::Ruin => (14.0, 3.5, 10.0),
                     StructureKind::Rocks => (6.0, 3.0, 6.0),
                     StructureKind::Bridge => (8.0, 0.0, 20.0),
+                    StructureKind::Tree => (0.0, 8.0, 0.0),
                     // The building set: their own default sizes.
                     other => {
                         let (w, d) = StructureJson { kind: other, ..Default::default() }.size();
@@ -316,7 +317,7 @@ fn selection_panel(ui: &mut Ui, editor: &mut Editor) {
                         c |= ui.add(egui::DragValue::new(&mut s.seed)).changed();
                     });
                 }
-                if !matches!(s.kind, StructureKind::Ruin | StructureKind::Rocks | StructureKind::Bridge) {
+                if !matches!(s.kind, StructureKind::Ruin | StructureKind::Rocks | StructureKind::Bridge | StructureKind::Tree) {
                     ui.horizontal(|ui| {
                         ui.label("turn (quarters)");
                         let mut rot = s.rot as u32;

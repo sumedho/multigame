@@ -27,8 +27,9 @@ impl Plugin for ExplosionsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "puff.wesl");
         app.add_plugins(MaterialPlugin::<PuffMaterial>::default())
+            .init_resource::<Blasts>()
             .add_systems(Startup, init_assets)
-            .add_systems(Update, (spawn_explosions, fly_puffs).chain());
+            .add_systems(Update, (spawn_explosions, burn, fly_puffs).chain());
     }
 }
 
@@ -51,8 +52,20 @@ impl Material for PuffMaterial {
     }
 }
 
+/// Where things have gone off in the last moment, and how long ago (s).
+#[derive(Resource, Default)]
+pub struct Blasts(pub Vec<(Vec3, f32)>);
+
+/// On fire, for `left` more seconds: flames, and smoke climbing high (taller the bigger it is).
+#[derive(Component)]
+pub struct Burning {
+    pub left: f32,
+    pub next: f32,
+    pub size: f32,
+}
+
 #[derive(Resource)]
-struct PuffAssets {
+pub struct PuffAssets {
     lumps: [Handle<Mesh>; 3],
     material: Handle<PuffMaterial>,
 }
@@ -323,6 +336,9 @@ fn burst(r: f32, on: Surface, rng: &mut Rng) -> Vec<(Vec3, Puff)> {
 
 /// At most this many pieces about at once; past it, new explosions are only a core and a flash.
 const MAX_PUFFS: usize = 600;
+/// Fires stop adding to them past this, to leave room for explosions.
+const MAX_FIRE_PUFFS: usize = 380;
+
 
 fn spawn_explosions(
     mut receivers: Query<&mut MessageReceiver<Exploded>, With<Client>>,
@@ -335,11 +351,20 @@ fn spawn_explosions(
     flashes: crate::effects::FlashQuery,
     puffs: Query<(), With<Puff>>,
     mut count: Local<u32>,
+    (time, mut blasts, fades): (Res<Time>, ResMut<Blasts>, Option<Res<crate::effects::FadeAssets>>),
     mut commands: Commands,
 ) {
+    blasts.0.retain_mut(|b| {
+        b.1 += time.delta_secs();
+        b.1 < 0.6
+    });
     let (mut scorch_count, mut flash_count, mut puff_count) = (scorches.iter().count(), flashes.iter().count(), puffs.iter().count());
     for mut r in &mut receivers {
         for e in r.receive() {
+            blasts.0.push((e.at, 0.0));
+            if let Some(fades) = &fades {
+                crate::effects::shockwave(&mut commands, fades, e.at, e.radius);
+            }
             // A flash of light, and a scorch mark if it was on the ground.
             crate::effects::flash(
                 &mut commands,
@@ -385,6 +410,95 @@ fn spawn_explosions(
                     puff,
                 ));
             }
+        }
+    }
+}
+
+/// A few sparks off whatever a shot hit, thrown back the way it came.
+pub fn sparks(commands: &mut Commands, assets: &PuffAssets, at: Vec3, back: Vec3, count: u32, seed: u32) {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9) | 1);
+    for i in 0..count {
+        let dir = (back + rng.direction() * 0.9 + Vec3::Y * 0.3).normalize_or(Vec3::Y);
+        let puff = Puff {
+            stuff: Stuff::Soot,
+            age: 0.0,
+            life: rng.range(0.15, 0.4),
+            vel: dir * rng.range(4.0, 11.0),
+            drag: 1.5,
+            gravity: 14.0,
+            size: (rng.range(0.012, 0.022), 0.0),
+            heat: 0.85,
+            cools: 2.0,
+            stretch: 9.0,
+            seed: 0,
+        };
+        launch(commands, assets, i as usize, at + back * 0.05, puff, Quat::IDENTITY);
+    }
+}
+
+fn launch(commands: &mut Commands, assets: &PuffAssets, i: usize, at: Vec3, puff: Puff, rotation: Quat) {
+    commands.spawn((
+        Mesh3d(assets.lumps[i % assets.lumps.len()].clone()),
+        MeshMaterial3d(assets.material.clone()),
+        MeshTag::new(puff.tag()),
+        Transform::from_translation(at).with_rotation(rotation).with_scale(puff.scale()),
+        NotShadowCaster,
+        puff,
+    ));
+}
+
+/// Keep the fires going.
+fn burn(
+    time: Res<Time>,
+    assets: Res<PuffAssets>,
+    mut fires: Query<(&mut Burning, &GlobalTransform)>,
+    puffs: Query<(), With<Puff>>,
+    mut count: Local<u32>,
+    mut commands: Commands,
+) {
+    let mut about = puffs.iter().count();
+    for (mut fire, at) in &mut fires {
+        fire.left -= time.delta_secs();
+        fire.next -= time.delta_secs();
+        if fire.left <= 0.0 || fire.next > 0.0 || about > MAX_FIRE_PUFFS {
+            continue;
+        }
+        *count = count.wrapping_add(1);
+        about += 2;
+        let mut rng = Rng(count.wrapping_mul(0x9e37_79b9) | 1);
+        let big = fire.size > 1.0;
+        fire.next = if big { 0.2 } else { 0.09 };
+        let s = fire.size.min(2.0);
+        let at = at.translation();
+        let turn = Quat::from_axis_angle(rng.direction(), rng.range(0.0, 3.0));
+        let flame = Puff {
+            stuff: Stuff::Soot,
+            age: 0.0,
+            life: rng.range(0.5, 0.9),
+            vel: rng.flat() * 0.4 + Vec3::Y * rng.range(1.2, 2.4),
+            drag: 0.8,
+            gravity: -1.0,
+            size: (0.22 * s, 0.38 * s),
+            heat: rng.range(0.6, 0.85),
+            cools: 0.9,
+            stretch: 1.0,
+            seed: rng.seed(),
+        };
+        launch(&mut commands, &assets, *count as usize, at + rng.flat() * rng.range(0.0, 0.7) * s, flame.clone(), turn);
+        if big {
+            // The column: starts above people's heads, leans with the wind, climbs for seconds.
+            let smoke = Puff {
+                life: rng.range(6.0, 8.0),
+                vel: Vec3::new(1.3, 0.0, 0.6) + rng.flat() * 0.5 + Vec3::Y * rng.range(4.5, 6.0),
+                drag: 0.02,
+                gravity: 0.0,
+                size: (0.5 * s, rng.range(1.5, 2.3) * s),
+                heat: 0.25,
+                cools: 0.06,
+                seed: rng.seed(),
+                ..flame
+            };
+            launch(&mut commands, &assets, *count as usize + 1, at + Vec3::Y * 2.2, smoke, turn);
         }
     }
 }

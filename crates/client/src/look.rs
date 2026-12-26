@@ -14,6 +14,9 @@ pub struct Look {
     pub road: Vec3,
     /// How much the ground's facets differ from each other.
     pub facets: f32,
+    /// How flat-shaded the ground's triangles are (0 = smooth). A low sun needs it low: grazing
+    /// light otherwise flips whole triangles between lit and dark.
+    pub flatness: f32,
     /// What the ground's colour is multiplied by in its lush and dry patches (linear).
     pub lush: Vec3,
     pub dry: Vec3,
@@ -55,13 +58,80 @@ pub struct Look {
     pub mountains: [Vec3; 2],
     /// Scattered low islands out at sea instead of mountains.
     pub islands: bool,
+    /// The sun's disc and glow (HDR), and the fog's tint towards it.
+    pub disc_color: Vec3,
+    pub sun_fog: Color,
+    /// A second horizon colour on the sun's side of the sky (linear, may be over 1), and how
+    /// strong it is (0 = the same horizon all round).
+    pub glow: Vec4,
+    /// How hazy distant scenery is, as a share of the usual.
+    pub haze: f32,
+    /// Saturation of the grade's highlights.
+    pub highlight_saturation: f32,
+    /// Modelled low-poly clouds (`clouds.rs`) instead of ones painted on the sky.
+    pub cumulus: bool,
+    /// How much the shadows of drifting clouds darken the ground (0 = none).
+    pub cloud_shadows: f32,
+    /// A ringed planet: towards it (not normalised), and its angular radius in radians (0 = none).
+    pub planet: Vec4,
+    /// Jagged mountains in warm light and cool shade, rather than smooth hills.
+    pub craggy: bool,
+    /// The one big thing on the skyline, with a gap in the mountains to see it through.
+    pub landmark: Landmark,
+    /// What the trees and undergrowth are, and the wildlife with them (`plants.rs`, `wildlife.rs`).
+    pub flora: Flora,
+    /// Where the two flagships of the battle overhead hang, Cobalt's first (`fleet.rs`): they fight
+    /// harder as tickets run out.
+    pub fleets: [Vec3; 2],
+    /// Rolling storm clouds, rain, lightning and thunder (`storm.rs`).
+    pub storm: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Landmark {
+    /// A crashed capital ship to the south (`wreck.rs`).
+    Wreck,
+    /// A smoking volcano out at sea to the north (`volcano.rs`).
+    Volcano,
+    /// An orbital tether, from the sea to the north up into the clouds (`tether.rs`).
+    Tether,
+}
+
+impl Landmark {
+    /// Towards it from the middle of the map (its middle, not its foot).
+    pub fn at(self) -> Vec3 {
+        match self {
+            Landmark::Wreck => crate::wreck::CENTRE + Vec3::Y * 60.0,
+            Landmark::Volcano => crate::volcano::CENTRE + Vec3::Y * 170.0,
+            Landmark::Tether => crate::tether::CENTRE + Vec3::Y * 160.0,
+        }
+    }
+
+    /// The gap in the mountains: which way (x, z), how wide to each side (radians), and what's left
+    /// of each ring's height in it.
+    pub fn gap(self) -> (Vec2, f32, [f32; 3]) {
+        match self {
+            Landmark::Wreck => (Vec2::new(0.05, 1.0), 0.42, [0.35, 0.40, 0.42]),
+            Landmark::Volcano => (Vec2::NEG_Y, 0.40, [0.0; 3]),
+            Landmark::Tether => (Vec2::NEG_Y, 0.34, [0.1, 0.12, 0.2]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flora {
+    /// Umbrella trees with plum-coloured leaves.
+    Plum,
+    Palm,
+    /// Dark, wind-bent conifers over heather.
+    Pine,
 }
 
 const fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
 }
 
-/// Late summer, late in the day: straw-coloured grass, a low warm sun and long shadows.
+/// What the others start from. Late summer, late in the day: straw-coloured grass, a low warm sun and long shadows.
 const GOLDEN: Look = Look {
     grass: v(0.34, 0.38, 0.25),
     high_grass: v(0.45, 0.42, 0.29),
@@ -70,6 +140,7 @@ const GOLDEN: Look = Look {
     dirt: v(0.42, 0.37, 0.295),
     road: v(0.52, 0.475, 0.395),
     facets: 0.02,
+    flatness: 0.35,
     lush: v(0.82, 0.98, 0.84),
     dry: v(1.26, 1.03, 0.82),
     zenith: Color::srgb(0.27, 0.48, 0.66),
@@ -93,57 +164,127 @@ const GOLDEN: Look = Look {
     bare: 0.0,
     mountains: [v(0.52, 0.47, 0.35), v(0.52, 0.47, 0.46)],
     islands: false,
+    disc_color: v(9.0, 7.6, 5.6),
+    sun_fog: Color::srgba(1.0, 0.88, 0.7, 0.35),
+    glow: Vec4::ZERO,
+    haze: 1.0,
+    highlight_saturation: 0.9,
+    cumulus: false,
+    cloud_shadows: 0.0,
+    planet: Vec4::ZERO,
+    craggy: false,
+    landmark: Landmark::Wreck,
+    flora: Flora::Plum,
+    fleets: [v(-430.0, 300.0, -480.0), v(190.0, 300.0, -615.0)],
+    storm: false,
 };
 
-/// Tropical, in the same late sun: pale beaches, green scrub on sandy soil, coral rock, and clear
-/// turquoise shallows, with open sea to the horizon.
+/// A blazing sunset on another world: a low gold sun, violet shadows, a sky from ember orange on
+/// the sun's side to dusky blue on the other, a ringed planet, and a fallen ship on the skyline.
+/// The ground stays fairly quiet, so people stand out against it.
+const SUNSET: Look = Look {
+    grass: v(0.34, 0.39, 0.25),
+    high_grass: v(0.47, 0.44, 0.29),
+    rock: [v(0.55, 0.44, 0.39), v(0.42, 0.355, 0.36)],
+    zenith: Color::srgb(0.07, 0.34, 0.60),
+    horizon: Color::srgb(0.84, 0.74, 0.72),
+    cloud: [Color::srgb(1.12, 0.90, 0.70), Color::srgb(0.46, 0.45, 0.60)],
+    flatness: 0.08,
+    sun: v(16.0, 23.0, 54.0),
+    sun_color: Color::srgb(1.0, 0.76, 0.50),
+    sunlight: 30_000.0,
+    ambient: [v(0.54, 0.63, 0.82), v(0.80, 0.74, 0.76), v(0.54, 0.44, 0.38)],
+    ambient_strength: 2200.0,
+    saturation: 1.14,
+    shadow_saturation: 0.74,
+    mountains: [v(0.50, 0.42, 0.34), v(0.50, 0.38, 0.38)],
+    disc_color: v(16.0, 9.0, 4.2),
+    sun_fog: Color::srgba(1.0, 0.70, 0.42, 0.45),
+    glow: Vec4::new(1.9, 0.72, 0.24, 0.95),
+    highlight_saturation: 1.1,
+    cumulus: true,
+    cloud_shadows: 0.45,
+    planet: Vec4::new(-0.30, 0.42, -0.90, 0.115),
+    craggy: true,
+    ..GOLDEN
+};
+
+/// A blazing tropical day: a high white sun, a deep blue sky with towering clouds, pale beaches,
+/// bright green palms and glassy turquoise water, open sea to the horizon, and a volcano smoking
+/// beyond the mouth of the lagoon.
 const TROPICAL: Look = Look {
-    grass: v(0.37, 0.42, 0.27),
-    high_grass: v(0.45, 0.46, 0.32),
-    rock: [v(0.66, 0.62, 0.55), v(0.55, 0.53, 0.49)],
-    sand: v(0.82, 0.76, 0.63),
-    dirt: v(0.66, 0.59, 0.46),
-    road: v(0.74, 0.68, 0.56),
-    lush: v(0.80, 0.95, 0.82),
-    dry: v(1.22, 1.05, 0.90),
-    zenith: Color::srgb(0.20, 0.47, 0.72),
-    horizon: Color::srgb(0.80, 0.86, 0.86),
-    clear: 0.64,
-    sun_color: Color::srgb(1.0, 0.90, 0.76),
-    ambient: [v(0.62, 0.70, 0.84), v(0.80, 0.82, 0.80), v(0.56, 0.50, 0.41)],
-    water: [[0.36, 0.80, 0.76, 0.42], [0.02, 0.40, 0.50, 0.93]],
+    grass: v(0.29, 0.40, 0.21),
+    high_grass: v(0.37, 0.44, 0.26),
+    rock: [v(0.66, 0.60, 0.53), v(0.52, 0.49, 0.47)],
+    sand: v(0.80, 0.73, 0.59),
+    dirt: v(0.62, 0.54, 0.41),
+    road: v(0.70, 0.63, 0.50),
+    lush: v(0.78, 0.98, 0.74),
+    dry: v(1.18, 1.05, 0.86),
+    zenith: Color::srgb(0.03, 0.31, 0.72),
+    horizon: Color::srgb(0.66, 0.84, 0.92),
+    cloud: [Color::srgb(1.18, 1.16, 1.12), Color::srgb(0.72, 0.81, 0.92)],
+    flatness: 0.2,
+    sun: v(14.0, 52.0, 38.0),
+    sun_color: Color::srgb(1.0, 0.95, 0.85),
+    sunlight: 17_500.0,
+    ambient: [v(0.50, 0.68, 0.92), v(0.76, 0.84, 0.88), v(0.62, 0.55, 0.43)],
+    ambient_strength: 1750.0,
+    saturation: 1.10,
+    shadow_saturation: 0.85,
+    highlight_saturation: 1.1,
+    water: [[0.30, 0.86, 0.78, 0.42], [0.0, 0.40, 0.58, 0.94]],
     water_depth: 7.0,
     clear_water: true,
     beach: 6.0,
     damp: 0.80,
     bare: 0.30,
-    mountains: [v(0.36, 0.44, 0.30), v(0.55, 0.53, 0.49)],
+    mountains: [v(0.28, 0.44, 0.24), v(0.50, 0.46, 0.43)],
     islands: true,
+    disc_color: v(16.0, 14.5, 12.0),
+    sun_fog: Color::srgba(1.0, 0.97, 0.9, 0.2),
+    cumulus: true,
+    cloud_shadows: 0.35,
+    landmark: Landmark::Volcano,
+    flora: Flora::Palm,
+    fleets: [v(-450.0, 330.0, -500.0), v(450.0, 330.0, -500.0)],
     ..GOLDEN
 };
 
-/// Overcast: grey-green moor under heavy cloud, soft light and faint shadows.
-const OVERCAST: Look = Look {
-    grass: v(0.29, 0.35, 0.26),
-    high_grass: v(0.37, 0.39, 0.30),
-    rock: [v(0.45, 0.44, 0.43), v(0.36, 0.37, 0.39)],
-    dirt: v(0.36, 0.33, 0.28),
-    road: v(0.43, 0.41, 0.37),
-    lush: v(0.84, 0.97, 0.90),
-    dry: v(1.28, 1.08, 0.88),
-    zenith: Color::srgb(0.42, 0.50, 0.60),
-    horizon: Color::srgb(0.68, 0.73, 0.77),
-    cloud: [Color::srgb(0.78, 0.81, 0.84), Color::srgb(0.50, 0.56, 0.64)],
-    clear: 0.34,
-    sun: v(30.0, 60.0, 20.0),
-    sun_color: Color::srgb(0.96, 0.96, 1.0),
-    sunlight: 8_000.0,
+/// A thunderstorm at the end of the day: slate cloud rolling low over dark cliffs, rust-coloured
+/// heather, and to the north a break of pale gold light on the horizon, with an orbital tether
+/// black against it.
+const STORM: Look = Look {
+    grass: v(0.27, 0.34, 0.25),
+    high_grass: v(0.37, 0.36, 0.28),
+    rock: [v(0.40, 0.39, 0.40), v(0.30, 0.31, 0.34)],
+    dirt: v(0.31, 0.275, 0.235),
+    road: v(0.37, 0.345, 0.315),
+    sand: v(0.46, 0.44, 0.40),
+    flatness: 0.15,
+    lush: v(0.82, 0.98, 0.90),
+    dry: v(1.42, 1.02, 0.80),
+    zenith: Color::srgb(0.17, 0.22, 0.31),
+    horizon: Color::srgb(0.47, 0.54, 0.60),
+    cloud: [Color::srgb(0.50, 0.56, 0.64), Color::srgb(0.23, 0.27, 0.35)],
+    sun: v(10.0, 30.0, -48.0),
+    sun_color: Color::srgb(0.98, 0.95, 0.92),
+    sunlight: 7_500.0,
     disc: 0.0,
-    ambient: [v(0.80, 0.83, 0.88), v(0.80, 0.81, 0.83), v(0.52, 0.51, 0.48)],
-    ambient_strength: 1900.0,
-    contrast: [1.05, 1.22],
-    water: [[0.36, 0.47, 0.48, 0.7], [0.13, 0.22, 0.28, 0.94]],
-    mountains: [v(0.38, 0.43, 0.36), v(0.43, 0.44, 0.47)],
+    ambient: [v(0.60, 0.70, 0.86), v(0.72, 0.77, 0.84), v(0.44, 0.43, 0.42)],
+    ambient_strength: 1950.0,
+    saturation: 1.08,
+    contrast: [1.05, 1.2],
+    water: [[0.28, 0.44, 0.46, 0.72], [0.05, 0.14, 0.20, 0.95]],
+    mountains: [v(0.25, 0.30, 0.27), v(0.29, 0.31, 0.36)],
+    sun_fog: Color::srgba(0.95, 0.90, 0.80, 0.25),
+    glow: Vec4::new(1.12, 1.00, 0.84, 0.9),
+    haze: 0.4,
+    craggy: true,
+    landmark: Landmark::Tether,
+    flora: Flora::Pine,
+    fleets: [v(-370.0, 235.0, -440.0), v(370.0, 235.0, -440.0)],
+    storm: true,
     ..GOLDEN
 };
 
@@ -152,11 +293,11 @@ pub fn look() -> &'static Look {
     of_map(shared::map::selected())
 }
 
-fn of_map(id: &str) -> &'static Look {
+pub fn of_map(id: &str) -> &'static Look {
     match id {
-        "narrows" => &OVERCAST,
+        "narrows" => &STORM,
         "atoll" => &TROPICAL,
-        _ => &GOLDEN,
+        _ => &SUNSET,
     }
 }
 

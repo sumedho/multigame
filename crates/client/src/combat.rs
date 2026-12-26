@@ -8,6 +8,7 @@ use crate::player::{FpsCamera, LocalPlayer};
 use avian3d::prelude as av;
 use bevy::prelude::*;
 use lightyear::prelude::*;
+use shared::conquest::Team;
 use shared::protocol::*;
 use shared::vehicle::{Seated, Vehicle, vehicle_hit};
 use shared::classes::{GrenadeMarker, ChargeMarker};
@@ -18,11 +19,13 @@ pub struct CombatPlugin;
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Recoil>()
-            .add_systems(Startup, init_assets)
+            // (Before the camera: attaching the gun to it uses them, and `Startup` has no order.)
+            .add_systems(PreStartup, init_assets)
             .add_systems(
                 Update,
                 (
                     (spawn_local_tracers, spawn_remote_tracers),
+                    light_bolts,
                     fly_tracers,
                     fade_impacts,
                     swap_viewmodel_gun,
@@ -56,11 +59,13 @@ struct Recoil(f32);
 #[derive(Resource)]
 struct CombatAssets {
     bolt: Handle<Mesh>,
-    friendly_bolt: Handle<StandardMaterial>,
-    enemy_bolt: Handle<StandardMaterial>,
+    /// Small arms, by the shooter's team.
+    bolts: [Handle<StandardMaterial>; 2],
+    /// The Wasp's and gunship's guns: the same, brighter.
+    heavy_bolts: [Handle<StandardMaterial>; 2],
+    /// Your muzzle flash, by your team.
+    muzzle: [Handle<StandardMaterial>; 2],
     marksman_bolt: Handle<StandardMaterial>,
-    heavy_bolt: Handle<StandardMaterial>,
-    wasp_bolt: Handle<StandardMaterial>,
     shell_bolt: Handle<StandardMaterial>,
     impact: Handle<Mesh>,
     impact_material: Handle<StandardMaterial>,
@@ -82,6 +87,7 @@ struct Tracer {
     offset: Vec3,
     /// Bolts don't stop on the player who fired them.
     shooter: Option<PeerId>,
+    team: Team,
     kind: ShotKind,
     /// Seconds until the next puff of smoke (tank shells trail smoke).
     smoke_in: f32,
@@ -143,14 +149,14 @@ fn init_assets(
     };
     commands.insert_resource(CombatAssets {
         bolt: meshes.add(Cuboid::new(0.07, 0.07, BOLT_LENGTH)),
-        // Your shots are cyan, everyone else's are orange, so incoming fire is easy to read.
-        friendly_bolt: materials.add(glow(LinearRgba::rgb(0.2, 0.9, 1.0))),
-        enemy_bolt: materials.add(glow(LinearRgba::rgb(1.0, 0.45, 0.1))),
+        // In the shooter's team's colour, so you can see who's firing on whom.
+        bolts: [LinearRgba::rgb(0.1, 0.5, 1.0), LinearRgba::rgb(1.0, 0.36, 0.06)].map(|c| materials.add(glow(c))),
+        // Brighter than any other bolt, so they bloom.
+        heavy_bolts: [LinearRgba::rgb(0.3, 1.2, 2.6), LinearRgba::rgb(2.6, 0.75, 0.08)].map(|c| materials.add(glow(c))),
+        muzzle: [LinearRgba::rgb(4.0, 14.0, 16.0), LinearRgba::rgb(16.0, 7.0, 2.0)].map(|c| {
+            materials.add(StandardMaterial { base_color: c.into(), emissive: c, unlit: true, ..default() })
+        }),
         marksman_bolt: materials.add(glow(LinearRgba::rgb(0.9, 0.95, 1.0))),
-        heavy_bolt: materials.add(glow(LinearRgba::rgb(1.0, 0.75, 0.2))),
-        // Vivid hot orange (it stands out against the blue sky), brighter than any other bolt, so
-        // it blooms.
-        wasp_bolt: materials.add(glow(LinearRgba::rgb(2.4, 0.75, 0.08))),
         // White-hot with a red-orange edge to the glow: the tank's shell.
         shell_bolt: materials.add(glow(LinearRgba::rgb(3.0, 1.2, 0.35))),
         impact: meshes.add(Sphere::new(0.18).mesh().ico(1).unwrap()),
@@ -174,18 +180,16 @@ fn spawn_tracer(
     velocity: Vec3,
     offset: Vec3,
     shooter: Option<PeerId>,
-    friendly: bool,
+    team: Team,
     kind: ShotKind,
 ) {
     let material = match kind {
         ShotKind::Marksman => &assets.marksman_bolt,
         ShotKind::Shell => &assets.shell_bolt,
-        ShotKind::Autocannon => &assets.heavy_bolt,
-        ShotKind::Pulse => &assets.wasp_bolt,
-        _ if friendly => &assets.friendly_bolt,
-        _ => &assets.enemy_bolt,
+        ShotKind::Autocannon | ShotKind::Pulse => &assets.heavy_bolts[team.index()],
+        _ => &assets.bolts[team.index()],
     };
-    let tracer = Tracer { pos: origin, vel: velocity, age: 0.0, offset, shooter, kind, smoke_in: 0.0, whizzed: false };
+    let tracer = Tracer { pos: origin, vel: velocity, age: 0.0, offset, shooter, team, kind, smoke_in: 0.0, whizzed: false };
     if kind == ShotKind::Grenade {
         // A glowing grenade you can follow round its arc (with a thin smoke trail).
         commands.spawn((
@@ -221,7 +225,7 @@ fn bolt_transform(pos: Vec3, vel: Vec3, travelled: f32, kind: ShotKind) -> Trans
 fn spawn_local_tracers(
     mut shots: ResMut<PendingLocalShots>,
     camera: Single<&GlobalTransform, With<FpsCamera>>,
-    local: Query<&PlayerId, With<LocalPlayer>>,
+    local: Query<(&PlayerId, &Team), With<LocalPlayer>>,
     assets: Res<CombatAssets>,
     models: Res<Models>,
     mut recoil: ResMut<Recoil>,
@@ -229,9 +233,9 @@ fn spawn_local_tracers(
     mut shake: Option<ResMut<crate::player::Shake>>,
     mut commands: Commands,
 ) {
-    let me = local.single().ok().map(|id| id.0);
+    let (me, team) = local.single().map_or((None, Team::Cobalt), |(id, team)| (Some(id.0), *team));
     for shot in shots.0.drain(..) {
-        sfx.write(crate::sound::PlaySfx::local(crate::sound::Sfx::shot(shot.kind)).volume(0.45));
+        sfx.write(crate::sound::PlaySfx::local(crate::sound::Sfx::shot(shot.kind)).volume(0.8));
         recoil.0 = 1.0;
         // The big guns kick.
         if let Some(shake) = &mut shake {
@@ -256,7 +260,7 @@ fn spawn_local_tracers(
             ShotKind::Grenade => camera.rotation() * (VIEWMODEL_REST + crate::models::muzzle(WeaponKind::GrenadeLauncher)),
             ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile | ShotKind::Pulse => Vec3::ZERO,
         };
-        spawn_tracer(&mut commands, &assets, &models, shot.origin, shot.velocity, offset, me, true, shot.kind);
+        spawn_tracer(&mut commands, &assets, &models, shot.origin, shot.velocity, offset, me, team, shot.kind);
     }
 }
 
@@ -267,6 +271,7 @@ fn spawn_remote_tracers(
     mut sfx: MessageWriter<crate::sound::PlaySfx>,
     mut recent: ResMut<crate::hud::pings::RecentShots>,
     flashes: crate::effects::FlashQuery,
+    players: Query<(&PlayerId, &Team)>,
     mut commands: Commands,
 ) {
     let mut flash_count = flashes.iter().count();
@@ -278,19 +283,63 @@ fn spawn_remote_tracers(
                 crate::effects::flash(&mut commands, shot.origin, Color::srgb(1.0, 0.7, 0.35), strength, 14.0, 0.08, flash_count);
                 flash_count += 1;
             }
-            sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::shot(shot.kind), shot.origin));
+            sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::shot(shot.kind), shot.origin).volume(0.8));
             // For the minimap: whoever fires gives themselves away for a moment.
             recent.0.retain(|s| s.0 != shot.shooter);
             recent.0.push((shot.shooter, shot.origin, 0.0));
             if matches!(shot.kind, ShotKind::Rocket | ShotKind::Missile | ShotKind::WingMissile) {
                 continue;
             }
+            // (Not here yet, or just left: most likely an enemy, but it hardly matters.)
+            let team = players.iter().find(|(id, _)| id.0 == shot.shooter).map_or(Team::Ember, |(_, t)| *t);
             // Start at roughly where their gun would be (right of and below the eye).
             let dir = shot.velocity.normalize_or(Vec3::NEG_Z);
             let right = dir.cross(Vec3::Y).normalize_or(Vec3::X);
             let offset = right * 0.3 - Vec3::Y * 0.35;
-            spawn_tracer(&mut commands, &assets, &models, shot.origin, shot.velocity, offset, Some(shot.shooter), false, shot.kind);
+            spawn_tracer(&mut commands, &assets, &models, shot.origin, shot.velocity, offset, Some(shot.shooter), team, shot.kind);
         }
+    }
+}
+
+/// How far off (m) rounds can be heard hitting things.
+const IMPACT_EARSHOT: f32 = 60.0;
+
+/// Bolts that light up what they pass: at most this many at once, the nearest to you first come.
+const MAX_BOLT_LIGHTS: usize = 6;
+const BOLT_LIGHT_RANGE: f32 = 55.0;
+
+#[derive(Component)]
+struct BoltLight;
+
+fn light_bolts(
+    fresh: Query<(Entity, &Tracer), Added<Tracer>>,
+    lit: Query<(), With<BoltLight>>,
+    camera: Query<&GlobalTransform, With<FpsCamera>>,
+    settings: Res<crate::settings::Settings>,
+    mut commands: Commands,
+) {
+    let Ok(eye) = camera.single().map(|c| c.translation()) else {
+        return;
+    };
+    if !settings.graphics().bloom() {
+        return;
+    }
+    let mut count = lit.iter().count();
+    for (entity, t) in &fresh {
+        if count >= MAX_BOLT_LIGHTS {
+            return;
+        }
+        if t.pos.distance(eye) > BOLT_LIGHT_RANGE || t.kind == ShotKind::Grenade {
+            continue;
+        }
+        count += 1;
+        let heavy = matches!(t.kind, ShotKind::Shell | ShotKind::Autocannon | ShotKind::Pulse);
+        let color = if t.kind == ShotKind::Shell { Color::srgb(1.0, 0.6, 0.3) } else { t.team.color() };
+        commands.entity(entity).with_child((
+            BoltLight,
+            PointLight { color, intensity: if heavy { 220_000.0 } else { 70_000.0 }, range: if heavy { 12.0 } else { 7.0 }, shadow_maps_enabled: false, ..default() },
+            Transform::default(),
+        ));
     }
 }
 
@@ -304,6 +353,8 @@ fn fly_tracers(
     camera: Query<&GlobalTransform, With<FpsCamera>>,
     local: Query<&PlayerId, With<LocalPlayer>>,
     mut sfx: MessageWriter<crate::sound::PlaySfx>,
+    (puffs, fades): (Option<Res<crate::explosions::PuffAssets>>, Option<Res<crate::effects::FadeAssets>>),
+    mut sparked: Local<u32>,
     mut commands: Commands,
 ) {
     let dt = time.delta_secs();
@@ -323,7 +374,7 @@ fn fly_tracers(
                 let miss = a.lerp(b, f).distance(ear);
                 if miss < WHIZZ_RANGE {
                     t.whizzed = true;
-                    sfx.write(crate::sound::PlaySfx::local(crate::sound::Sfx::Whizz).volume(1.0 - 0.6 * miss / WHIZZ_RANGE));
+                    sfx.write(crate::sound::PlaySfx::at(crate::sound::Sfx::Whizz, a.lerp(b, f)));
                 }
             }
         }
@@ -350,22 +401,33 @@ fn fly_tracers(
         // as on the server).
         let side = players.iter().find(|q| Some(q.0.0) == t.shooter).map(|q| *q.3);
         let mut hit = weapon::level_hit(a, b, rubble);
+        // Whoever it hits: where they stand, their team, and whether they're sitting.
+        let mut struck = None;
+        let mut armour = false;
         for (id, pos, health, team, seated) in &players {
             if Some(id.0) == t.shooter || !health.is_alive() || Some(*team) == side {
                 continue;
             }
             // (Sitting in a vehicle: from the hips up, as on the server.)
             let sitting = seated.is_some_and(|s| vehicles.get(s.vehicle).is_ok_and(|v| v.0.seat_sits(s.seat)));
-            if let Some((th, _)) = weapon::player_hit_in(a, b, pos.0, sitting) {
-                hit = Some(hit.map_or(th, |w| w.min(th)));
+            if let Some((th, _)) = weapon::player_hit_in(a, b, pos.0, sitting)
+                && hit.is_none_or(|w| th < w)
+            {
+                hit = Some(th);
+                struck = Some((id.0, pos.0, *team, sitting));
+                armour = false;
             }
         }
 
         // Vehicles too, except right at the start, so a gunner's bolts don't stop on their own buggy.
         if t.age > 0.05 {
             for (kind, vpos, vrot) in &vehicles {
-                if let Some(th) = vehicle_hit(*kind, a, b, vpos.0, vrot.0) {
-                    hit = Some(hit.map_or(th, |w| w.min(th)));
+                if let Some(th) = vehicle_hit(*kind, a, b, vpos.0, vrot.0)
+                    && hit.is_none_or(|w| th < w)
+                {
+                    hit = Some(th);
+                    struck = None;
+                    armour = true;
                 }
             }
         }
@@ -374,12 +436,31 @@ fn fly_tracers(
             commands.entity(entity).despawn();
             // The Wasp's explosive rounds pop with a bigger, orange flash (they get no explosion
             // effect of their own), so the rider can see where the stream is landing.
-            let (size, material) = if t.kind == ShotKind::Pulse { (3.5, &assets.wasp_bolt) } else { (1.0, &assets.impact_material) };
+            let at = a.lerp(b, frac);
+            // (Things that explode make their own noise.)
+            if struck.is_none() && spec.splash_radius <= 0.0 && ear.is_some_and(|e| e.distance(at) < IMPACT_EARSHOT) {
+                sfx.write(crate::sound::PlaySfx::at(if armour { crate::sound::Sfx::Clang } else { crate::sound::Sfx::Impact }, at));
+            }
+            match (struck, &fades, &puffs) {
+                // (Not your own: it would fill the view.)
+                (Some((id, feet, team, sitting)), Some(fades), _) => {
+                    if Some(id) != me {
+                        crate::effects::shield_flash(&mut commands, fades, feet, team, sitting);
+                    }
+                }
+                // Sparks, near enough to see.
+                (None, _, Some(puffs)) if ear.is_some_and(|e| e.distance(at) < 70.0) => {
+                    *sparked = sparked.wrapping_add(1);
+                    crate::explosions::sparks(&mut commands, puffs, at, -t.vel.normalize_or_zero(), 4, *sparked);
+                }
+                _ => {}
+            }
+            let (size, material) = if t.kind == ShotKind::Pulse { (3.5, &assets.heavy_bolts[t.team.index()]) } else { (1.0, &assets.impact_material) };
             commands.spawn((
                 Impact { age: 0.0, size },
                 Mesh3d(assets.impact.clone()),
                 MeshMaterial3d(material.clone()),
-                Transform::from_translation(a.lerp(b, frac)),
+                Transform::from_translation(at),
                 bevy::light::NotShadowCaster,
             ));
             continue;
@@ -416,15 +497,10 @@ fn fade_impacts(time: Res<Time>, mut impacts: Query<(Entity, &mut Impact, &mut T
 fn attach_viewmodel(
     trigger: On<Add<FpsCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    assets: Res<CombatAssets>,
     mut commands: Commands,
 ) {
-    let flash = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.6, 1.0, 1.0),
-        emissive: LinearRgba::rgb(4.0, 14.0, 16.0),
-        unlit: true,
-        ..default()
-    });
+    let flash = assets.muzzle[0].clone();
     commands.entity(trigger.entity).with_children(|cam| {
         cam.spawn((Viewmodel, Transform::from_translation(VIEWMODEL_REST), Visibility::default()))
             .with_children(|gun| {
@@ -485,17 +561,18 @@ fn animate_viewmodel(
     time: Res<Time>,
     mut recoil: ResMut<Recoil>,
     aim: Res<crate::player::Aim>,
-    local: Query<(&Weapon, &Health, Option<&Seated>, &Position), With<LocalPlayer>>,
+    local: Query<(&Weapon, &Health, Option<&Seated>, &Position, &Team), With<LocalPlayer>>,
     mut gun: Single<(&mut Transform, &mut Visibility), (With<Viewmodel>, Without<MuzzleFlash>)>,
-    mut flash: Single<&mut Visibility, With<MuzzleFlash>>,
+    mut flash: Single<(&mut Visibility, &mut MeshMaterial3d<StandardMaterial>), With<MuzzleFlash>>,
+    assets: Res<CombatAssets>,
     mut light: Single<&mut PointLight, With<MuzzleLight>>,
 ) {
-    let (weapon, alive) = match local.single() {
+    let (weapon, alive, team) = match local.single() {
         // Drivers have their hands on the controls; swimmers can't shoot either.
-        Ok((w, h, seated, pos)) => {
-            (*w, h.is_alive() && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0))
+        Ok((w, h, seated, pos, team)) => {
+            (*w, h.is_alive() && seated.is_none_or(|s| s.seat.can_shoot()) && !shared::terrain::is_swimming(pos.0), *team)
         }
-        Err(_) => (Weapon::default(), false),
+        Err(_) => (Weapon::default(), false, Team::Cobalt),
     };
     let (transform, visibility) = &mut *gun;
     // Looking through a scope, you see the scope view instead of the gun.
@@ -503,7 +580,12 @@ fn animate_viewmodel(
     **visibility = if alive && !scoped { Visibility::Inherited } else { Visibility::Hidden };
 
     let r = recoil.0;
-    **flash = if r > 0.75 { Visibility::Inherited } else { Visibility::Hidden };
+    *flash.0 = if r > 0.75 { Visibility::Inherited } else { Visibility::Hidden };
+    let paint = &assets.muzzle[team.index()];
+    if flash.1.0 != *paint {
+        flash.1.0 = paint.clone();
+    }
+    light.color = if team == Team::Cobalt { Color::srgb(0.5, 0.95, 1.0) } else { Color::srgb(1.0, 0.7, 0.4) };
     light.intensity = if alive && !scoped { 10_000.0 * ((r - 0.5) * 2.0).max(0.0) } else { 0.0 };
     recoil.0 = (r - time.delta_secs() * 9.0).max(0.0);
 
@@ -602,7 +684,7 @@ fn rocket_model(trigger: On<Add<RocketMarker>>, assets: Res<CombatAssets>, model
             r.spawn((models.prop(Prop::Rocket), Transform::default()));
             r.spawn((
                 Mesh3d(assets.rocket_flame.clone()),
-                MeshMaterial3d(assets.heavy_bolt.clone()),
+                MeshMaterial3d(assets.heavy_bolts[1].clone()),
                 bevy::light::NotShadowCaster,
                 Transform::from_xyz(0.0, 0.0, 0.5).with_scale(Vec3::new(1.2, 1.2, 2.6)),
             ));

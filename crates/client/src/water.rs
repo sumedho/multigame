@@ -133,7 +133,7 @@ fn spawn_water(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mat
                 shallow: linear(crate::look::look().water[0]),
                 deep: linear(crate::look::look().water[1]),
                 foam: linear([0.85, 0.95, 0.97, 0.9]),
-                params: Vec4::new(crate::look::look().water_depth, 0.25, 1.0, crate::look::look().clear_water as u8 as f32),
+                params: Vec4::new(crate::look::look().water_depth, 0.25, if crate::look::look().storm { 1.5 } else { 1.0 }, crate::look::look().clear_water as u8 as f32),
             },
         },
     });

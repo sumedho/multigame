@@ -57,6 +57,8 @@ struct GroundSettings {
     road: Vec4,
     sand: Vec4,
     rock: [Vec4; 2],
+    /// x: how much the drifting clouds' shadows darken the ground.
+    clouds: Vec4,
 }
 
 impl MaterialExtension for GroundDetail {
@@ -71,7 +73,7 @@ pub fn ground_material(images: &mut Assets<Image>) -> GroundMaterial {
     let linear = |c: Vec3| Color::srgb(c.x, c.y, c.z).to_linear().to_vec4();
     let (image, origin, size) = bake();
     ExtendedMaterial {
-        base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, ..default() },
+        base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: if crate::look::look().storm { 0.8 } else { 1.0 }, ..default() },
         extension: GroundDetail {
             settings: GroundSettings { area: Vec4::new(origin, origin, 1.0 / size, look.beach),
                 lush: look.lush.extend(look.damp),
@@ -80,6 +82,7 @@ pub fn ground_material(images: &mut Assets<Image>) -> GroundMaterial {
                 road: linear(look.road),
                 sand: linear(look.sand),
                 rock: look.rock.map(linear),
+                clouds: Vec4::new(look.cloud_shadows, 0.0, 0.0, 0.0),
             },
             map: images.add(image),
             detail: images.add(detail()),
@@ -108,6 +111,7 @@ const ROAD_REACH: f32 = 1.35;
 fn worn_reach(b: &shared::level::Block, height: f32) -> f32 {
     match b.palette {
         shared::level::PALETTE_ROCK => 0.0,
+        shared::level::PALETTE_TRUNK => 1.4,
         shared::level::PALETTE_SANDBAGS => 1.8,
         _ if height < 0.5 => 1.0,
         _ => 3.6,

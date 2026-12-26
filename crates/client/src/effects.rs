@@ -23,7 +23,7 @@ pub struct EffectsPlugin;
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, init_assets)
-            .add_systems(Update, (place_vehicle_blobs, place_soldier_blobs, kick_dust, fade_dust, fade_scorches, fade_flashes));
+            .add_systems(Update, (place_vehicle_blobs, place_soldier_blobs, kick_dust, fade_dust, fade_scorches, fade_flashes, fade_shapes));
     }
 }
 
@@ -96,6 +96,12 @@ fn init_assets(
         perceptual_roughness: 1.0,
         ..default()
     }, 3.0));
+    commands.insert_resource(FadeAssets {
+        ring: meshes.add(ring_mesh()),
+        shell: meshes.add(shell_mesh()),
+        blast: fade_levels(&mut materials, LinearRgba::rgb(2.6, 1.5, 0.8)),
+        shield: [shared::conquest::Team::Cobalt, shared::conquest::Team::Ember].map(|t| fade_levels(&mut materials, LinearRgba::from(t.color()) * 2.2)),
+    });
     commands.insert_resource(EffectAssets {
         blob,
         soot,
@@ -109,6 +115,117 @@ fn init_assets(
             ..default()
         }),
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shockwaves and shield flashes: glowing shapes that grow and fade
+// ---------------------------------------------------------------------------------------------
+
+/// How many brightnesses each fading colour comes in (a material each, so they still batch).
+const LEVELS: usize = 7;
+type Levels = [Handle<StandardMaterial>; LEVELS];
+
+#[derive(Resource)]
+pub struct FadeAssets {
+    ring: Handle<Mesh>,
+    shell: Handle<Mesh>,
+    blast: Levels,
+    shield: [Levels; 2],
+}
+
+fn fade_levels(materials: &mut Assets<StandardMaterial>, c: LinearRgba) -> Levels {
+    core::array::from_fn(|i| {
+        let k = (1.0 - i as f32 / LEVELS as f32).powf(1.6);
+        materials.add(StandardMaterial {
+            base_color: Color::LinearRgba(c * k),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        })
+    })
+}
+
+/// A flat ring of radius 1, bright at its rim and gone towards the middle.
+fn ring_mesh() -> Mesh {
+    let mut out = crate::clouds::Facets::default();
+    const N: usize = 40;
+    let light = |a: f32| LinearRgba::new(1.0, 1.0, 1.0, a);
+    for i in 0..N {
+        let at = |k: usize, r: f32| {
+            let a = k as f32 / N as f32 * core::f32::consts::TAU;
+            Vec3::new(a.cos() * r, 0.0, a.sin() * r)
+        };
+        for (r0, a0, r1, a1) in [(0.62, 0.0, 0.93, 0.8), (0.93, 0.8, 1.0, 0.0)] {
+            out.shaded([at(i, r0), at(i + 1, r0), at(i + 1, r1)], [light(a0), light(a0), light(a1)]);
+            out.shaded([at(i, r0), at(i + 1, r1), at(i, r1)], [light(a0), light(a1), light(a1)]);
+        }
+    }
+    out.mesh()
+}
+
+/// A faceted shell of radius 1, its plates lit unevenly.
+fn shell_mesh() -> Mesh {
+    let mut out = crate::clouds::Facets::default();
+    for (i, t) in crate::clouds::lump(1, 77, -2.0).into_iter().enumerate() {
+        out.tri(t.map(|p| p.normalize_or_zero()), LinearRgba::new(1.0, 1.0, 1.0, 0.15 + 0.5 * crate::sky::hash(i as u32)));
+    }
+    out.mesh()
+}
+
+/// One of them, growing from one size to another as it fades.
+#[derive(Component)]
+struct Fading {
+    age: f32,
+    secs: f32,
+    from: Vec3,
+    to: Vec3,
+    levels: Levels,
+}
+
+fn fading(mesh: &Handle<Mesh>, levels: &Levels, secs: f32, from: Vec3, to: Vec3, at: Transform) -> impl Bundle {
+    (
+        Fading { age: 0.0, secs, from, to, levels: levels.clone() },
+        Mesh3d(mesh.clone()),
+        MeshMaterial3d(levels[0].clone()),
+        NotShadowCaster,
+        at.with_scale(from),
+    )
+}
+
+/// A blast's shockwave: a ring racing out along the ground (level, if it was up in the air).
+pub fn shockwave(commands: &mut Commands, assets: &FadeAssets, at: Vec3, radius: f32) {
+    let (ground, normal) = facet(at.x, at.z);
+    let low = shared::terrain::water_level(at.x, at.z).is_none() && (at.y - ground).abs() < radius * 0.5;
+    let place = if low {
+        Transform::from_xyz(at.x, ground + 0.35, at.z).with_rotation(Quat::from_rotation_arc(Vec3::Y, normal))
+    } else {
+        Transform::from_translation(at)
+    };
+    commands.spawn(fading(&assets.ring, &assets.blast, 0.4, Vec3::splat(radius * 0.3), Vec3::splat(radius * 1.9), place));
+}
+
+/// Someone's been hit: their shield flares round them in their team's colour.
+pub fn shield_flash(commands: &mut Commands, assets: &FadeAssets, feet: Vec3, team: shared::conquest::Team, sitting: bool) {
+    let (up, size) = if sitting { (1.35, Vec3::new(0.42, 0.55, 0.42)) } else { (0.92, Vec3::new(0.42, 0.98, 0.42)) };
+    let place = Transform::from_translation(feet + Vec3::Y * up);
+    commands.spawn(fading(&assets.shell, &assets.shield[team.index()], 0.2, size, size * 1.12, place));
+}
+
+fn fade_shapes(time: Res<Time>, mut shapes: Query<(Entity, &mut Fading, &mut Transform, &mut MeshMaterial3d<StandardMaterial>)>, mut commands: Commands) {
+    for (e, mut f, mut t, mut material) in &mut shapes {
+        f.age += time.delta_secs();
+        let k = f.age / f.secs;
+        if k >= 1.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        t.scale = f.from.lerp(f.to, 1.0 - (1.0 - k).powi(3));
+        let level = &f.levels[(k * LEVELS as f32) as usize];
+        if material.0 != *level {
+            material.0 = level.clone();
+        }
+    }
 }
 
 /// The drawn terrain's facet under `(x, z)` (the mesh is flat triangles, two per cell, which

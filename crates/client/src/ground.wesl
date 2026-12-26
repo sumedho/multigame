@@ -16,6 +16,7 @@
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::globals,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -33,6 +34,8 @@ struct GroundSettings {
     road: vec4<f32>,
     sand: vec4<f32>,
     rock: array<vec4<f32>, 2>,
+    // x: how much the drifting clouds' shadows darken the ground.
+    clouds: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -68,6 +71,9 @@ fn fragment(
     let blotch = textureSample(grain_map, grain_sampler, turn(p.xz, 0.28, 0.96) / 41.0).a - 0.5;
     let broad = textureSample(grain_map, grain_sampler, turn(p.xz, 0.96, -0.28) / 167.0).a - 0.5;
     let cliff = textureSample(grain_map, grain_sampler, vec2<f32>(p.x + p.z, p.y * 1.3) / 9.0);
+    // The clouds' shadows: big soft shapes sliding over the ground.
+    let sky_at = turn(p.xz, 0.8, -0.6) + vec2<f32>(3.2, 1.1) * globals.time;
+    let cloud = textureSample(grain_map, grain_sampler, sky_at / 520.0).a * 0.75 + textureSample(grain_map, grain_sampler, sky_at / 190.0).a * 0.25;
     let open = paint.r;
     // Raggedness for the paint's edges, about -1..1.
     let ragged = blotch * 1.6 + (mid.a - 0.5) * 1.1 + (near.g - 0.5) * 0.5;
@@ -118,6 +124,7 @@ fn fragment(
     // the ambient light (which is what lights the ground in the shade).
     color *= mix(1.0, open, 0.5);
     pbr_input.diffuse_occlusion *= open;
+    color *= mix(vec3<f32>(1.0), vec3<f32>(0.52, 0.52, 0.58), ground.clouds.x * 1.6 * smoothstep(0.50, 0.60, cloud));
 
     pbr_input.material.base_color = vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
     var out: FragmentOutput;

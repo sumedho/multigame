@@ -204,14 +204,19 @@ pub const PALETTE_CLAD: u8 = 13;
 pub const PALETTE_PREFAB: u8 = 14;
 pub const PALETTE_FRAME: u8 = 15;
 pub const PALETTE_CONTAINER: u8 = 16;
+/// Tree trunks.
+pub const PALETTE_TRUNK: u8 = 20;
 /// How many palette entries there are.
-pub const PALETTE_COUNT: usize = 20;
+pub const PALETTE_COUNT: usize = 21;
 
-/// What can be blown up: walls of all kinds, sandbags, crates, ruins and bridges; not towers,
+/// How thick a tree's trunk is (m).
+const TRUNK: f32 = 0.9;
+
+/// What can be blown up: trees, walls of all kinds, sandbags, crates, ruins and bridges; not towers,
 /// bunkers, rocks, or buildings' floors, roofs, stairs and steelwork (so they stay standing).
 fn toughness(kind: StructureKind, palette: u8) -> u16 {
     match kind {
-        StructureKind::Wall | StructureKind::Ruin | StructureKind::Compound | StructureKind::Bridge => TOUGHNESS,
+        StructureKind::Wall | StructureKind::Ruin | StructureKind::Compound | StructureKind::Bridge | StructureKind::Tree => TOUGHNESS,
         StructureKind::Sandbags => SANDBAG_TOUGHNESS,
         StructureKind::House | StructureKind::Hab | StructureKind::Depot | StructureKind::Hangar | StructureKind::Containers | StructureKind::Gatehouse | StructureKind::Mast | StructureKind::Pillbox => match palette {
             PALETTE_FLOOR | PALETTE_FRAME | 2 | 3 => 0,
@@ -241,14 +246,22 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
         match s.kind {
             // Built about the origin but on the ground as it is under each piece (they follow it),
             // then turned and put in place, like the buildings.
-            StructureKind::Ruin | StructureKind::Rocks => {
+            StructureKind::Ruin | StructureKind::Rocks | StructureKind::Tree => {
                 let local = crate::map::StructureJson { x: 0.0, z: 0.0, ..s.clone() };
                 let height = |x: f32, z: f32| {
                     let p = turn(Vec3::new(x, 0.0, z), s.rot);
                     grid.height(s.x + p.x, s.z + p.z)
                 };
                 let mut blocks = Vec::new();
-                if s.kind == StructureKind::Ruin { ruin(&mut blocks, &local, &height) } else { rocks(&mut blocks, &local, &height) }
+                match s.kind {
+                    StructureKind::Ruin => ruin(&mut blocks, &local, &height),
+                    StructureKind::Rocks => rocks(&mut blocks, &local, &height),
+                    // (Rooted a little below the ground, for slopes.)
+                    _ => {
+                        let size = Vec3::new(TRUNK, if s.h > 0.0 { s.h } else { 8.0 }, TRUNK);
+                        blocks.push(on_ground((-TRUNK / 2.0, -TRUNK / 2.0), size, height(0.0, 0.0) - 0.4, PALETTE_TRUNK));
+                    }
+                }
                 let offset = Vec3::new(s.x, 0.0, s.z);
                 for b in blocks {
                     let a = b.aabb();
@@ -280,7 +293,7 @@ fn build(m: &crate::map::MapDef, grid: &crate::terrain::Grid) -> (Vec<Block>, Ve
                     StructureKind::Gatehouse => gatehouse(&mut kit, &local),
                     StructureKind::Mast => mast(&mut kit),
                     StructureKind::Pillbox => pillbox(&mut kit, &local),
-                    StructureKind::Ruin | StructureKind::Rocks | StructureKind::Bridge => unreachable!("built above"),
+                    StructureKind::Ruin | StructureKind::Rocks | StructureKind::Bridge | StructureKind::Tree => unreachable!("built above"),
                 }
                 if s.ruined {
                     wreck(&mut kit, kind, s.seed);

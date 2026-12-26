@@ -20,6 +20,8 @@ import bevy_pbr::render::{
 struct ModelSettings {
     // x: panel size (m; 0 = none); y: rim strength; z: mottling.
     detail: vec4<f32>,
+    // rgb: team colour, painted in stripes; w: how solidly (0 = none).
+    paint: vec4<f32>,
 }
 
 // Bindless (native): an index table and an array of settings, indexed by the mesh's material
@@ -83,6 +85,17 @@ fn fragment(
     let local_from_world = mesh_functions::get_local_from_world(in.instance_index);
     let lp = (local_from_world * vec4<f32>(in.world_position.xyz, 1.0)).xyz;
     let ln = normalize((local_from_world * vec4<f32>(in.world_normal, 0.0)).xyz);
+
+    // The crew's team colour: a pair of stripes along the top, slanted bars down the sides. Not on
+    // the dark parts (glass, rubber, gun metal).
+    if model.paint.w > 0.0 {
+        let on_top = abs(ln.y) > 0.6;
+        let stripe = smoothstep(0.16, 0.19, abs(lp.x)) * (1.0 - smoothstep(0.52, 0.55, abs(lp.x)));
+        let slant = fract((lp.z - lp.y * 0.7) / 2.7);
+        let bar = smoothstep(0.0, 0.015, slant) * (1.0 - smoothstep(0.27, 0.285, slant));
+        let light = dot(color, vec3<f32>(0.3, 0.5, 0.2));
+        color = mix(color, model.paint.rgb * 0.8, select(bar, stripe, on_top) * model.paint.w * smoothstep(0.012, 0.03, light));
+    }
 
     let size = model.detail.x;
     // The two axes the face lies across.

@@ -25,7 +25,8 @@ bevy = { workspace = true, features = [
   "scene",
   "bevy_animation",
   "gltf_animation",
-  # Sound effects are synthesised at startup and played as in-memory WAVs.
+  # Sound: our own mixer (`sound/mixer.rs`) plays through this. (It needs some file format
+  # enabled, though no sound is a file.)
   "bevy_audio",
   "wav",
 ] }

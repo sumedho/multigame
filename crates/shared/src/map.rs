@@ -241,10 +241,12 @@ pub enum StructureKind {
     Rocks,
     /// A deck `w` x `d` over water, spanning the longer side, with railings.
     Bridge,
+    /// A tall tree (`h` to the crown): only its trunk is solid; the crown's well overhead.
+    Tree,
 }
 
 impl StructureKind {
-    pub const ALL: [StructureKind; 16] = [
+    pub const ALL: [StructureKind; 17] = [
         StructureKind::House,
         StructureKind::Compound,
         StructureKind::Hab,
@@ -261,6 +263,7 @@ impl StructureKind {
         StructureKind::Ruin,
         StructureKind::Rocks,
         StructureKind::Bridge,
+        StructureKind::Tree,
     ];
 
     /// As in the map file.
@@ -282,6 +285,7 @@ impl StructureKind {
             StructureKind::Ruin => "ruin",
             StructureKind::Rocks => "rocks",
             StructureKind::Bridge => "bridge",
+            StructureKind::Tree => "tree",
         }
     }
 }
@@ -343,6 +347,7 @@ impl StructureJson {
             StructureKind::Pillbox => (7.0, 6.0),
             StructureKind::Tower => (6.0, 18.0),
             StructureKind::Bunker => (8.0, 12.0),
+            StructureKind::Tree => (1.0, 1.0),
             StructureKind::Wall | StructureKind::Sandbags | StructureKind::Ruin | StructureKind::Rocks | StructureKind::Bridge => (0.0, 0.0),
         };
         (if self.w > 0.0 { self.w } else { w }, if self.d > 0.0 { self.d } else { d })

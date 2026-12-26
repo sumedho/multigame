@@ -2643,3 +2643,30 @@ fn you_cant_spawn_at_a_point_with_an_enemy_waiting_just_outside_it() {
     sim.step(RESPAWN_TICKS as u32 + 2);
     assert!((sim.pos(p2) - d.pos).with_y(0.0).length() < d.radius + 2.0, "D should be open again: {}", sim.pos(p2));
 }
+
+/// Trees (Highlands): the trunk stops shots, and a couple of shells bring the whole of it down.
+#[test]
+fn trees_stop_shots_and_can_be_felled() {
+    use shared::level::PALETTE_TRUNK;
+    let blocks = shared::movement::level_blocks();
+    let (root, trunk) = blocks
+        .iter()
+        .enumerate()
+        .find(|(_, b)| b.palette == PALETTE_TRUNK && b.bottom() < shared::terrain::height(b.center.x, b.center.z))
+        .expect("a tree on the map");
+    let pieces: Vec<usize> = (0..blocks.len()).filter(|i| blocks[*i].palette == PALETTE_TRUNK && blocks[*i].center.xz() == trunk.center.xz()).collect();
+    assert!(pieces.contains(&root) && pieces.len() > 1, "a tall trunk is in pieces");
+    let at = trunk.center.with_y(shared::terrain::height_at(trunk.center) + 1.2);
+    let (a, b) = (at + Vec3::X * 1.5, at - Vec3::X * 1.5);
+
+    let mut sim = Sim::new();
+    let me = sim.spawn_player(OPEN_());
+    assert!(shared::weapon::level_hit(a, b, &rubble(&mut sim)).is_some(), "it should stop a shot");
+    for _ in 0..4 {
+        blast(&mut sim, me, at + Vec3::X * 0.7, 0, 0.0, ShotKind::Shell.spec().wreck);
+        sim.step(2);
+    }
+    let after = rubble(&mut sim);
+    assert!(pieces.iter().all(|i| after.is_destroyed(*i)), "the top comes down with the foot");
+    assert!(shared::weapon::level_hit(a, b, &after).is_none());
+}
