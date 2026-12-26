@@ -7,11 +7,16 @@
 //! damage code as everyone else.
 //!
 //! The brain, each tick:
-//! - **Objective** by role (rotating every 45 s): assault the nearest point we don't hold, flank to
-//!   the second-nearest, or defend a point under attack (else the frontline).
+//! - **Squads** (`squad`): threes with a shared role (rotating every 45 s) and objective: assault
+//!   the nearest point we don't hold, flank to the second-nearest, or defend a point under attack
+//!   (else the frontline). One or two follow each person instead, and do what they ping.
 //! - **Fighting** like a person: only enemies in front of it (or close enough to hear), a moment to
 //!   react before firing, aim that turns at a limited rate, leading each gun's own projectile, and
 //!   strafing / closing distance while shooting.
+//! - **Out of sight** (`aware`): it remembers where it last saw someone, watches the spot, throws a
+//!   grenade or goes to look, then gives up; turns to whoever hits it; glances towards gunfire;
+//!   and falls back out of sight when badly hurt, outnumbered or out of bullets. Only a couple at
+//!   a time shoot straight at one human.
 //! - **Gadgets**: grenades at mid range, medics heal, engineers repair, plant charges and set them off, recon
 //!   jetpack out of trouble.
 //! - **Vehicles**: some bots that spawn near a free vehicle drive it: ground vehicles to the
@@ -24,18 +29,24 @@
 //! [`ScriptedInput`] overrides a bot's brain with fixed input, for tests and the dev API.
 
 mod aim;
+mod aware;
 mod foot;
 mod goals;
 mod route;
+mod squad;
 mod vehicles;
 mod world;
 
+pub use aware::{Hit, Hits, MAX_ON_HUMAN};
 pub use foot::sight_range;
+pub use squad::MAX_ESCORTS;
 
 use aim::*;
+use aware::*;
 use foot::{Soldier, on_foot, should_detonate};
 use goals::*;
 use route::*;
+use squad::*;
 use vehicles::*;
 use world::*;
 
@@ -64,6 +75,7 @@ impl Plugin for BotsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BotSettings>()
             .init_resource::<Orders>()
+            .init_resource::<Hits>()
             .init_resource::<BotCounter>()
             .add_systems(Startup, spawn_initial_bots)
             .add_systems(
@@ -121,22 +133,57 @@ impl Skill {
     }
 }
 
-/// Orders from human players' pings ("attack B", "defend C"): bots of their team nearby follow
-/// them for a while. (Bots don't order each other about: theirs are only callouts.)
+/// Orders from human players' pings: the bots following them do as they say, and "attack B" or
+/// "defend C" goes for squads nearby too, for a while. (Bots don't order each other about: theirs
+/// are only callouts.)
 #[derive(Resource, Default)]
 pub struct Orders(pub Vec<Order>);
 
 pub struct Order {
+    pub by: Entity,
     pub team: Team,
-    pub point: usize,
-    pub defend: bool,
+    pub ask: Ask,
     pub at: Vec3,
     /// Bot ticks left.
     pub ttl: u32,
 }
 
-/// How long a pinged order holds, and how near a bot must be to take it up.
-pub const ORDER_TICKS: u32 = 64 * 30;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    /// Take or hold this point (index into `points()`).
+    Attack(usize),
+    Defend(usize),
+    /// Go there (only those following them).
+    Go,
+    /// Look out for this enemy, there (likewise).
+    Enemy(PeerId),
+}
+
+impl Order {
+    /// Something to go and do, not just to know about.
+    fn is_task(&self) -> bool {
+        !matches!(self.ask, Ask::Enemy(_))
+    }
+}
+
+impl Orders {
+    /// What a person's ping asks of the bots. (A new task replaces their last.)
+    pub fn ping(&mut self, by: Entity, team: Team, kind: PingKind, at: Vec3, target: Option<PeerId>) {
+        let (ask, ttl) = match (kind, target) {
+            (PingKind::Attack(i), _) => (Ask::Attack(i as usize), ORDER_TICKS),
+            (PingKind::Defend(i), _) => (Ask::Defend(i as usize), ORDER_TICKS),
+            (PingKind::Here, _) => (Ask::Go, ORDER_TICKS / 2),
+            (PingKind::Enemy, Some(t)) => (Ask::Enemy(t), 2),
+            _ => return,
+        };
+        let order = Order { by, team, ask, at, ttl };
+        self.0.retain(|o| o.by != by || o.is_task() != order.is_task());
+        self.0.push(order);
+    }
+}
+
+/// How long a pinged order holds, and how near a squad must be to take it up.
+const ORDER_TICKS: u32 = 64 * 30;
 const ORDER_RANGE: f32 = 120.0;
 
 /// Next bot number, so every bot gets a unique `PeerId::Local`.
@@ -153,17 +200,16 @@ pub enum Role {
     Defend,
 }
 
-/// Roles handed out across bots and lives: half assault, a quarter each flank and defend.
+/// Roles handed out across a team's squads and over time: half assault, a quarter each flank and defend.
 const ROLES: [Role; 4] = [Role::Assault, Role::Flank, Role::Assault, Role::Defend];
 
 /// How often roles rotate (all together, so each team keeps the same mix). Not per life:
 /// defenders rarely die, so tying roles to deaths ends with everyone defending.
 const ROLE_TICKS: u32 = 64 * 45;
 
-/// A bot's role in a given period. Bots join the teams alternately, so teammates are every other
-/// index: halve it so each team gets the full spread of roles.
-fn role_for(index: u32, period: u32) -> Role {
-    ROLES[((index / 2) + period) as usize % ROLES.len()]
+/// A squad's role in a given period (the same for both teams' first squad, and so on).
+fn role_for(squad: u32, period: u32) -> Role {
+    ROLES[(squad + period) as usize % ROLES.len()]
 }
 
 /// Right-handed (1) or left-handed (-1): multiplies every sidestep, weave and way round something.
@@ -193,9 +239,8 @@ pub struct Bot {
     pub role: Role,
     /// The control point it's heading for (index into `points()`).
     pub goal: usize,
-    /// The role it chose `goal` for, and whether it was alive (a respawn re-picks).
-    goal_role: Option<Role>,
-    alive_goal: bool,
+    /// The person it's following (kept when it dies: it comes back to them).
+    pub following: Option<Entity>,
     /// Where it's actually looking: turned towards where it wants to look at a limited rate.
     aim: Look,
     /// A vehicle it's walking to, to drive.
@@ -212,9 +257,11 @@ pub struct Bot {
     /// How good it is (1..=5, see `Skill`).
     skill: u8,
     combat: Combat,
+    aware: Awareness,
     walk: Walk,
     route: Route,
     cover: Cover,
+    squad: Mate,
     driving: Driving,
     gunner: Gunner,
 }
@@ -232,6 +279,10 @@ struct Combat {
     /// Health last tick (to flinch when hit), and ticks of flinching left.
     last_hp: u16,
     flinch: u32,
+    /// The human it's one of the few allowed to shoot straight at, or it's after one and isn't
+    /// (see `share_out_humans`).
+    straight: Option<Entity>,
+    wide: bool,
 }
 
 /// Getting about on foot, and noticing when that isn't working.
@@ -241,12 +292,13 @@ struct Walk {
     last_pos: Vec3,
     /// Ticks of "get unstuck" (sidestep and jump) left.
     recover: u32,
-    /// Distance to the objective at the last progress check, and ticks of detouring left (heading
+    /// How far it had left to go (along its route, and to where) at the last progress check, and ticks of detouring left (heading
     /// off at an angle to get round whatever's in the way).
     last_dist: f32,
+    towards: Vec3,
     detour: u32,
     detours: u32,
-    /// The closest it's got to where it's heading, and how many detours since (boxed in: in a
+    /// The least it's had left to go, and how many detours since (boxed in: in a
     /// building with the way out behind it, say).
     best_dist: f32,
     blocked: u32,
@@ -254,7 +306,7 @@ struct Walk {
 
 impl Walk {
     fn new(at: Vec3, yaw: f32) -> Self {
-        Self { wander_yaw: yaw, last_pos: at, recover: 0, last_dist: f32::MAX, detour: 0, detours: 0, best_dist: f32::MAX, blocked: 0 }
+        Self { wander_yaw: yaw, last_pos: at, recover: 0, last_dist: f32::MAX, towards: Vec3::INFINITY, detour: 0, detours: 0, best_dist: f32::MAX, blocked: 0 }
     }
 }
 
@@ -331,10 +383,9 @@ impl Bot {
             lives: 0,
             // So the first tick counts as the start of a life (picking a role and maybe a vehicle).
             was_alive: false,
-            role: role_for(index, 0),
+            role: Role::Assault,
             goal: 0,
-            goal_role: None,
-            alive_goal: false,
+            following: None,
             aim: Look { yaw, pitch: 0.0 },
             ride: None,
             gunner_ride: false,
@@ -344,9 +395,11 @@ impl Bot {
             gadget_wait: 0,
             skill: 3,
             combat: Combat { last_hp: 100, ..default() },
+            aware: Awareness::default(),
             walk: Walk::new(spawn, yaw),
             route: Route::default(),
             cover: Cover::default(),
+            squad: Mate::default(),
             driving: Driving::new(yaw),
             gunner: Gunner::default(),
         }
@@ -361,9 +414,11 @@ impl Bot {
         self.gunner_ride = false;
         self.resupplying = false;
         self.combat = Combat { last_hp: hp, locked, ..default() };
+        self.aware = Awareness::default();
         self.walk = Walk::new(at, yaw);
         self.route = Route::default();
         self.cover = Cover::default();
+        self.squad = self.squad.next_life();
         self.driving = Driving::new(yaw);
         self.gunner = Gunner::default();
     }
@@ -382,6 +437,11 @@ impl Bot {
     /// differently from the other.
     fn mate(&self) -> u32 {
         self.index / 2
+    }
+
+    /// Which of its team's squads it's in.
+    fn squad(&self) -> u32 {
+        self.squad.number
     }
 }
 
@@ -478,7 +538,7 @@ type BotQuery<'a> = (
 fn bot_think(
     settings: Res<BotSettings>,
     mut bots: Query<BotQuery, Without<ScriptedInput>>,
-    players: Query<(Entity, &Position, &Velocity, &Health, &Team, Option<&Seated>, &PlayerId)>,
+    players: Query<(Entity, &Position, &Velocity, &Health, &Team, Option<&Seated>, &PlayerId, &Look, &Weapon)>,
     vehicles: Query<(
         Entity,
         &Vehicle,
@@ -495,9 +555,12 @@ fn bot_think(
     mut pings: ResMut<crate::pings::PingQueue>,
     supply: Query<&SupplyState>,
     pouches: Query<&Position, With<AmmoPouch>>,
-    projectiles: Query<&crate::combat::Projectile>,
+    projectiles: Query<Ref<crate::combat::Projectile>>,
+    mut hits: ResMut<Hits>,
     mut fields_cache: Local<FieldsCache>,
     mut orders: ResMut<Orders>,
+    mut leads: Local<Vec<Lead>>,
+    mut plans: Local<Vec<Plan>>,
 ) {
     let missile_list: Vec<(Vec3, Entity)> = projectiles.iter().filter_map(|p| p.homing.map(|t| (p.pos, t))).collect();
     let pouch_list: Vec<Vec3> = pouches.iter().map(|p| p.0).collect();
@@ -510,7 +573,7 @@ fn bot_think(
     }
     orders.0.retain(|o| o.ttl > 0);
     let seats: Vec<(Entity, Seat, Team)> =
-        players.iter().filter_map(|(_, _, _, _, t, s, _)| s.map(|s| (s.vehicle, s.seat, *t))).collect();
+        players.iter().filter_map(|(_, _, _, _, t, s, ..)| s.map(|s| (s.vehicle, s.seat, *t))).collect();
     let vehicle_list: Vec<VehicleInfo> = vehicles
         .iter()
         .map(|(entity, kind, pos, rot, vel, hull, gun, rack)| VehicleInfo {
@@ -525,11 +588,15 @@ fn bot_think(
             crew: seats.iter().find(|s| s.0 == entity).map(|s| s.2),
             gunner_wanted: kind.has_seat(Seat::Weapons) && !seats.iter().any(|s| s.0 == entity && s.1 == Seat::Weapons),
             missiles: rack.map_or(0, |r| r.ammo),
+            free_seats: [Seat::Gunner, Seat::Weapons]
+                .into_iter()
+                .filter(|s| kind.has_seat(*s) && !seats.iter().any(|t| t.0 == entity && t.1 == *s))
+                .count(),
         })
         .collect();
     let player_list: Vec<PlayerInfo> = players
         .iter()
-        .map(|(entity, pos, vel, health, team, seated, id)| {
+        .map(|(entity, pos, vel, health, team, seated, id, look, weapon)| {
             // Someone in a vehicle moves with it.
             let vel = seated
                 .and_then(|s| vehicle_list.iter().find(|v| v.entity == s.vehicle))
@@ -543,15 +610,34 @@ fn bot_think(
                 hp: health.hp,
                 vehicle: seated.map(|s| s.vehicle),
                 peer: id.0,
+                human: !matches!(id.0, PeerId::Local(_)),
+                look: *look,
+                short: weapon.magazines_left() < 2.5 && !weapon.is_full(),
             }
         })
         .collect();
+    let hits = std::mem::take(&mut hits.0);
+    // Shots fired since last tick, heard from where their shooters are.
+    let mut noises: Vec<(Team, Vec3)> = Vec::new();
+    for p in projectiles.iter().filter(|p| p.is_added()) {
+        if let Some(s) = player_list.iter().find(|s| s.entity == p.shooter)
+            && !noises.contains(&(s.team, s.body))
+        {
+            noises.push((s.team, s.body));
+        }
+    }
     let mut owner = [None; POINT_COUNT];
     let mut attacked = [false; POINT_COUNT];
     for (cp, state) in &cps {
         owner[cp.0 as usize] = state.owner;
         attacked[cp.0 as usize] = state.attacked;
     }
+    // Who's following whom, and what each squad's up to.
+    watch_leads(&mut leads, &player_list);
+    let seat_of = |s: Option<&Seated>| s.map(|s| s.vehicle);
+    assign_escorts(bots.iter_mut().map(|q| (q.1, *q.6, *q.7, q.2.0, q.3.is_alive(), seat_of(q.9))), &leads, &orders.0, &owner, &attacked);
+    join_squads(bots.iter_mut().map(|q| (q.1, *q.6)));
+    let members: Vec<Member> = bots.iter().map(|q| Member::new(q.0, q.1, *q.6, q.2.0, q.3.is_alive(), q.9.is_none())).collect();
     let gunner_claims: Vec<Entity> = bots.iter().filter(|q| q.1.gunner_ride).filter_map(|q| q.1.ride).collect();
     let world = Situation {
         gunner_claims: &gunner_claims,
@@ -565,7 +651,16 @@ fn bot_think(
         supply,
         pouches: &pouch_list,
         missiles: &missile_list,
+        hits: &hits,
+        noises: &noises,
+        leads: &leads,
+        members: &members,
+        orders: &orders.0,
     };
+    // (Bots' clocks all run together.)
+    let period = bots.iter().next().map_or(0, |q| (q.1.ticks + 1) / ROLE_TICKS);
+    make_plans(&mut plans, period, &orders.0, &world);
+    share_out_humans(bots.iter_mut().map(|q| q.1), &player_list);
 
     // Vehicles already spoken for by a bot walking to them.
     let mut claimed: Vec<Entity> = bots.iter().filter(|q| !q.1.gunner_ride).filter_map(|q| q.1.ride).collect();
@@ -596,6 +691,32 @@ fn bot_think(
         let alive = health.is_alive();
         if alive && !bot.was_alive {
             bot.new_life(pos.0, health.hp, lock.locked());
+        }
+        // Where it's going: with the person it follows, else with its squad.
+        let plan = plans.iter().find(|p| (p.team, p.squad) == (*team, bot.squad()));
+        let escort = escort_goal(&mut bot, pos.0, *team, *class, &world);
+        let goal = match (escort, plan) {
+            (Some((goal, role)), _) => {
+                bot.role = role;
+                goal
+            }
+            (None, Some(p)) => {
+                bot.role = p.role;
+                Goal::Point(p.goal)
+            }
+            // (Everyone else in its squad is following someone, and whoever it followed is dead.)
+            (None, None) => {
+                bot.role = Role::Assault;
+                Goal::Point(if still_wanted(bot.role, *team, bot.goal, &world) { bot.goal } else { objective(bot.role, *team, pos.0, bot.squad(), &world) })
+            }
+        };
+        bot.goal = goal.point().unwrap_or(bot.goal);
+        if bot.following.is_some() {
+            if alive && seated.is_none() && bot.ride.is_none() && (bot.ticks + bot.mate()).is_multiple_of(16) {
+                bot.ride = ride_with(&bot, pos.0, &world);
+                bot.gunner_ride = bot.ride.is_some();
+            }
+        } else if alive && !bot.was_alive {
             if bot.role != Role::Defend && (bot.mate() + bot.lives).is_multiple_of(3) {
                 bot.ride = pick_vehicle(pos.0, *team, &world, &claimed);
                 claimed.extend(bot.ride);
@@ -616,43 +737,19 @@ fn bot_think(
             bot.gunner_ride = bot.ride.is_some();
         }
         bot.was_alive = alive;
-        bot.role = role_for(bot.index, bot.ticks / ROLE_TICKS);
 
-        // Stick with an objective until it's done (or the role changes): re-picking every tick
-        // makes bots dither between two points that are about as far away as each other.
-        let role_changed = bot.goal_role != Some(bot.role);
-        let goal_index = if role_changed || !bot.alive_goal || !still_wanted(bot.role, *team, bot.goal, &world) {
-            objective(bot.role, *team, pos.0, bot.index, &world)
-        } else {
-            bot.goal
-        };
-        // A human teammate's order nearby: attackers take "attack" orders, defenders "defend".
-        let ordered = orders
-            .0
-            .iter()
-            .filter(|o| o.team == *team && o.at.distance(pos.0) < ORDER_RANGE && o.defend == (bot.role == Role::Defend))
-            .filter(|o| o.defend || world.owner[o.point] != Some(*team))
-            .max_by_key(|o| o.ttl)
-            .map(|o| o.point);
-        let goal_index = ordered.unwrap_or(goal_index);
         // A new objective: now and then, say so (a ping the team sees: "attack B").
         // (Not when it's just spawned, or fighting: spotting enemies matters more, and pings are
         // rate-limited.)
-        if alive
-            && bot.alive_goal
+        if let Some(p) = plan.filter(|p| p.news && !p.ordered && p.leader == Some(me))
             && bot.combat.target.is_none()
-            && goal_index != bot.goal
-            && ordered.is_none()
-            && hash(bot.index * 13 + bot.lives + goal_index as u32).is_multiple_of(4)
+            && hash(bot.index * 13 + bot.lives + p.goal as u32).is_multiple_of(4)
         {
+            let goal_index = p.goal;
             let defend = world.owner[goal_index] == Some(*team);
             let kind = if defend { PingKind::Defend(goal_index as u8) } else { PingKind::Attack(goal_index as u8) };
             pings.0.push(crate::pings::QueuedPing { from: me, kind, at: points()[goal_index].pos, target: None });
         }
-        bot.goal = goal_index;
-        bot.goal_role = Some(bot.role);
-        bot.alive_goal = alive;
-        let goal = Goal::Point(goal_index);
         let target_before = bot.combat.target;
         let mut input = match seated {
             Some(s) => match world.vehicles.iter().find(|v| v.entity == s.vehicle) {
@@ -707,9 +804,10 @@ fn bot_think(
 
         // A mix of classes across the bots.
         input.class_choice = class_for(bot.index).choice();
-        // Respawn near the objective: the nearest point we can spawn at (of two as near, the one
+        // Respawn near the objective (or whoever it follows): the nearest point we can spawn at (of two as near, the one
         // nearer home: see `home_bias`).
-        let near_goal = |i: usize| points()[i].pos.distance(goal.pos()) + home_bias(i, *team);
+        let headed = bot.squad.lead.map_or(goal.pos(), |(at, _)| at);
+        let near_goal = |i: usize| points()[i].pos.distance(headed) + home_bias(i, *team);
         input.spawn_at = (0..POINT_COUNT)
             .filter(|&i| world.owner[i] == Some(*team) && (!world.attacked[i] || points()[i].home.is_some()))
             .min_by(|&a, &b| near_goal(a).total_cmp(&near_goal(b)))
@@ -775,19 +873,19 @@ mod tests {
         bot.route.path.push((Vec3::ONE, false));
         (bot.walk.blocked, bot.driving.reversing, bot.driving.stalls) = (5, 40, 2);
         bot.combat.target = Some(Entity::PLACEHOLDER);
+        bot.aware.attacker = Some((Entity::PLACEHOLDER, 9));
         bot.new_life(Vec3::X * 50.0, 100, false);
-        assert!(bot.cover.spot.is_none() && bot.route.path.is_empty() && !bot.fighting());
+        assert!(bot.cover.spot.is_none() && bot.route.path.is_empty() && !bot.fighting() && bot.aware.attacker.is_none());
         assert_eq!((bot.walk.blocked, bot.driving.reversing, bot.driving.stalls, bot.lives), (0, 0, 0, 1));
         assert_eq!(bot.walk.last_pos, Vec3::X * 50.0);
     }
 
     #[test]
     fn each_team_gets_a_spread_of_roles() {
-        // Teams alternate by index: 0, 2, 4, 6 on one side.
+        // Eight a side is three squads: never all doing the same, and never nobody attacking.
         for period in 0..4 {
-            let team: Vec<Role> = (0..8).step_by(2).map(|i| role_for(i, period)).collect();
-            assert_eq!(team.iter().filter(|r| **r == Role::Assault).count(), 2, "{team:?}");
-            assert!(team.contains(&Role::Flank) && team.contains(&Role::Defend), "{team:?}");
+            let team: Vec<Role> = (0..3).map(|s| role_for(s, period)).collect();
+            assert!(team.contains(&Role::Assault) && (team.contains(&Role::Flank) || team.contains(&Role::Defend)), "{team:?}");
         }
     }
 
@@ -809,6 +907,7 @@ mod tests {
             crew: None,
             gunner_wanted: false,
             missiles: 0,
+            free_seats: 0,
         };
         // 40 m/s at it: it (or something just in front of it) is at most half a second away.
         let secs = wasp_obstacle_in(&wasp(Vec3::X * 40.0), &NO_RUBBLE).expect("should see the block");

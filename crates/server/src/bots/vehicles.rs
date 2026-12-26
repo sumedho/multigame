@@ -384,7 +384,8 @@ pub(super) fn man_gun(bot: &mut Bot, me: Entity, team: Team, v: &VehicleInfo, se
     bot.gunner.idle = if v.driver || enemy.is_some() { 0 } else { bot.gunner.idle + 1 };
     // The driver's got out: near a point, stay and cover it for a while; anywhere else, get out too.
     let by_point = points().iter().any(|p| p.home.is_none() && (p.pos - v.pos).with_y(0.0).length() < p.radius + 27.0);
-    let patience = if by_point { COVER_TICKS } else { 64 * 4 };
+    // (Or with someone: off after them.)
+    let patience = if bot.squad.lead.is_some() { 32 } else if by_point { COVER_TICKS } else { 64 * 4 };
     if bot.gunner.idle > patience {
         if bot.interact_wait == 0 {
             input.interact = true;

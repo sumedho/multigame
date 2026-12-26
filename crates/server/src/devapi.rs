@@ -163,6 +163,8 @@ fn state(world: &mut World) -> Value {
                 "role": format!("{:?}", b.role),
                 "goal": shared::conquest::points()[b.goal].name.to_string(),
                 "engaged": b.engaged,
+                "mood": b.mood(),
+                "following": b.following.map(|p| p.to_bits()),
                 "ride": b.ride.map(|v| v.to_bits()),
                 "resupplying": b.resupplying,
             })),

@@ -140,7 +140,8 @@ fn run_match(args: &Args, index: u32) -> MatchResult {
                 alive: h.is_alive(),
                 team: *t,
                 armed: seat.is_some_and(|s| matches!(world.get::<Vehicle>(s.vehicle), Some(Vehicle::Tank | Vehicle::Buggy))),
-                fighting: bot.is_some_and(|b| b.fighting()),
+                // (Watching where someone vanished, or in hiding: standing still on purpose.)
+                fighting: bot.is_some_and(|b| b.fighting() || !b.mood().is_empty()),
             })
             .collect();
         samples.push(Sample { matched: index, t: ticks as f32 / hz as f32, players });

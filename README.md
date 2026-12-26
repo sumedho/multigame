@@ -215,6 +215,12 @@ points they defend. They make human mistakes: slow to react at low skill, first 
 wide, a flinch when hit. Ping "attack" or "defend" on a point and the bots on your team nearby go
 there for half a minute; they ping their own objectives too, so you can see what they're up to.
 
+They go about in squads of three, and one or two of them follow you: they keep up, watch your back,
+get in when you drive, turn on whoever shoots you, and (medics and engineers) patch you or your
+vehicle up. Ping the ground to send them there, an enemy to point it out, or a point to attack or
+defend it. Join late and they'll come to you as they respawn; do nothing for 40 seconds and they
+get on with the match.
+
 ### The admin page
 
 Starting the server from a terminal opens **http://127.0.0.1:5890** in your browser (`--no-open`

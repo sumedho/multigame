@@ -9,13 +9,15 @@ pub(super) enum Goal {
     Point(usize),
     /// Somewhere to resupply: a crate, health pack, pouch or pad.
     Errand(Vec3),
+    /// A place by someone it's with.
+    Beside(Vec3),
 }
 
 impl Goal {
     pub(super) fn pos(self) -> Vec3 {
         match self {
             Goal::Point(i) => points()[i].pos,
-            Goal::Errand(at) => at,
+            Goal::Errand(at) | Goal::Beside(at) => at,
         }
     }
 
@@ -23,14 +25,14 @@ impl Goal {
     pub(super) fn radius(self) -> f32 {
         match self {
             Goal::Point(i) => points()[i].radius,
-            Goal::Errand(_) => 1.0,
+            Goal::Errand(_) | Goal::Beside(_) => 1.0,
         }
     }
 
     pub(super) fn point(self) -> Option<usize> {
         match self {
             Goal::Point(i) => Some(i),
-            Goal::Errand(_) => None,
+            Goal::Errand(_) | Goal::Beside(_) => None,
         }
     }
 
@@ -38,7 +40,7 @@ impl Goal {
     pub(super) fn reached(self, feet: Vec3) -> bool {
         match self {
             Goal::Point(i) => in_zone(&points()[i], feet),
-            Goal::Errand(at) => (feet - at).with_y(0.0).length() < self.radius() && (at.y - 1.0..=at.y + 2.5).contains(&feet.y),
+            Goal::Errand(at) | Goal::Beside(at) => (feet - at).with_y(0.0).length() < self.radius() && (at.y - 1.0..=at.y + 2.5).contains(&feet.y),
         }
     }
 }
@@ -51,8 +53,8 @@ pub(super) fn home_bias(i: usize, team: Team) -> f32 {
     points()[i].pos.distance(points()[home_point(team)].pos) * 0.05
 }
 
-/// Which point a bot is heading for.
-pub(super) fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &Situation) -> usize {
+/// Which point a squad (its team's number `squad`, about `pos`) should head for.
+pub(super) fn objective(role: Role, team: Team, pos: Vec3, squad: u32, world: &Situation) -> usize {
     let defs = points();
     let dist = |i: usize| (defs[i].pos - pos).with_y(0.0).length() + home_bias(i, team);
     let mut targets: Vec<usize> = (0..POINT_COUNT)
@@ -82,7 +84,7 @@ pub(super) fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &S
                     let (ea, eb) = (enemies_near(*a), enemies_near(*b));
                     Some(if ea != eb {
                         if ea < eb { *a } else { *b }
-                    } else if (index / 2).is_multiple_of(2) {
+                    } else if squad.is_multiple_of(2) {
                         *a
                     } else {
                         *b
@@ -97,7 +99,7 @@ pub(super) fn objective(role: Role, team: Team, pos: Vec3, index: u32, world: &S
     }
 }
 
-/// Whether a bot's objective still needs doing: a point to take that we don't hold yet (attackers),
+/// Whether a squad's objective still needs doing: a point to take that we don't hold yet (attackers),
 /// or one of ours (defenders).
 pub(super) fn still_wanted(role: Role, team: Team, goal: usize, world: &Situation) -> bool {
     let p = points()[goal];

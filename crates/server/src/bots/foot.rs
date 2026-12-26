@@ -64,6 +64,7 @@ struct Way {
     in_goal: bool,
     /// The defensive post it's on its way to (or at).
     post: Option<Vec3>,
+    dest: Dest,
 }
 
 pub(super) fn on_foot(bot: &mut Bot, who: &Soldier, goal: Goal) -> PlayerInput {
@@ -84,9 +85,25 @@ pub(super) fn on_foot(bot: &mut Bot, who: &Soldier, goal: Goal) -> PlayerInput {
     bot.walk.recover = bot.walk.recover.saturating_sub(1);
 
     let enemy = pick_fight(bot, who);
+    notice(bot, who, enemy.as_ref());
     if let Some(ride) = bot.ride
         && let Some(input) = walk_to_ride(bot, who, ride, enemy.is_some(), recovering)
     {
+        return input;
+    }
+
+    if let Some(e) = &enemy {
+        consider_retreat(bot, who, e);
+    }
+    if let Some(input) = fall_back(bot, who, enemy.as_ref()) {
+        return input;
+    }
+    if enemy.is_none()
+        && let Some(mut input) = hunt(bot, who, goal)
+    {
+        // (The gun, not the launcher it had out for a vehicle.)
+        input.slot = pick_weapon(bot, who, None).0;
+        bot.combat.steering_rocket = false;
         return input;
     }
 
@@ -96,6 +113,14 @@ pub(super) fn on_foot(bot: &mut Bot, who: &Soldier, goal: Goal) -> PlayerInput {
     let Some(enemy) = enemy else {
         bot.combat.steering_rocket = false;
         bot.cover.spot = None;
+        if let Goal::Beside(at) = goal {
+            let mut beside = keep_beside(bot, who, at, way.next, way.jump, recovering);
+            beside.slot = input.slot;
+            let ammo = beside.gadget;
+            use_gadget(bot, who, goal, &way, 1, recovering, &mut beside);
+            beside.gadget |= ammo;
+            return beside;
+        }
         // At its post: stay put, watching the way the enemy will come.
         if let Some(post) = way.post
             && (post - pos).with_y(0.0).length() < 1.5
@@ -117,7 +142,7 @@ pub(super) fn on_foot(bot: &mut Bot, who: &Soldier, goal: Goal) -> PlayerInput {
         }
         return input;
     };
-    fight(bot, who, &enemy, rocket_at, &way, &mut input);
+    fight(bot, who, goal, &enemy, rocket_at, &way, &mut input);
     input
 }
 
@@ -148,7 +173,7 @@ fn walk_to_ride(bot: &mut Bot, who: &Soldier, ride: Entity, fighting: bool, reco
     // (To drive it; or, a gunship still on the ground, to be its gunner.)
     let wanted = |v: &VehicleInfo| {
         if bot.gunner_ride {
-            v.gunner_wanted && v.pos.y - shared::terrain::height_at(v.pos) < GUNSHIP_BOARD_HEIGHT
+            (v.gunner_wanted || (bot.following.is_some() && v.free_seats > 0)) && v.pos.y - shared::terrain::height_at(v.pos) < GUNSHIP_BOARD_HEIGHT
         } else {
             !v.driver
         }
@@ -214,7 +239,7 @@ fn find_way(bot: &mut Bot, who: &Soldier, goal: Goal) -> Way {
     let (next, nav_jump) = next_step(bot, pos, dest, world);
     // (No weaving where it'd take you off a ledge or into the water.)
     let careful = nav_jump || shared::terrain::water_level(pos.x, pos.z).is_some() || (next.y - pos.y).abs() > 0.3;
-    Way { next, jump: nav_jump, careful, in_goal: goal.reached(pos), post }
+    Way { next, jump: nav_jump, careful, in_goal: goal.reached(pos), post, dest }
 }
 
 /// Which weapon to have out (as `PlayerInput::slot`), and the vehicle to send a rocket at, if any.
@@ -245,8 +270,8 @@ fn pick_weapon(bot: &Bot, who: &Soldier, enemy: Option<&Sighting>) -> (u8, Optio
 }
 
 /// Fight: aim (turning at a human-ish rate), keep moving, fire once it's had time to react.
-fn fight(bot: &mut Bot, who: &Soldier, enemy: &Sighting, rocket_at: Option<Vec3>, way: &Way, input: &mut PlayerInput) {
-    let Soldier { pos, eye, weapon, class, gadget, world, .. } = *who;
+fn fight(bot: &mut Bot, who: &Soldier, goal: Goal, enemy: &Sighting, rocket_at: Option<Vec3>, way: &Way, input: &mut PlayerInput) {
+    let Soldier { pos, eye, health, weapon, class, gadget, world, .. } = *who;
     let skill = bot.skills();
     let shot = weapon.kind.spec().shot;
     let w = wobble(bot, 0.03 * skill.wobble);
@@ -286,8 +311,12 @@ fn fight(bot: &mut Bot, who: &Soldier, enemy: &Sighting, rocket_at: Option<Vec3>
             bot.cover.wait = 160;
         }
     }
-    if bot.role == Role::Flank && !way.in_goal {
+    let for_health = health.hp < 45 && matches!(goal, Goal::Errand(_)) && enemy.dist > 9.0;
+    // The person it's with is moving on.
+    let left_behind = bot.squad.lead.is_some_and(|(at, moving)| moving && at.distance(pos) > 16.0) && matches!(goal, Goal::Beside(_)) && enemy.dist > 9.0;
+    if (bot.role == Role::Flank || for_health || left_behind) && !way.in_goal {
         // Flankers don't stop to trade shots: keep heading for the objective, firing on the move.
+        // Nor does anyone on their way to a health pack, or keeping up with someone.
         (input.forward, input.strafe) = move_towards(bot.aim.yaw, pos, way.next);
     } else if let Some(spot) = bot.cover.spot.filter(|s| (*s - pos).xz().length() > 0.7) {
         (input.forward, input.strafe) = move_towards(bot.aim.yaw, pos, spot);
@@ -345,24 +374,29 @@ fn fight(bot: &mut Bot, who: &Soldier, enemy: &Sighting, rocket_at: Option<Vec3>
 }
 
 /// Move: towards the objective (round enemy points on the way), milling about inside its zone once
-/// there. Not getting closer to where it's heading (walking into a wall, say)? Head off at an
-/// angle for a bit, alternating sides each time, to get round it.
+/// there. Not getting any further along its route (walking into something the route doesn't know
+/// about, say)? Head off at an angle for a bit, alternating sides each time, to get round it.
 fn travel(bot: &mut Bot, who: &Soldier, goal: Goal, way: &Way, whim: u32, input: &mut PlayerInput) {
-    let Soldier { pos, .. } = *who;
+    let Soldier { pos, world, .. } = *who;
     let to_goal = (goal.pos() - pos).with_y(0.0).length();
-    let to_next = (way.next - pos).with_y(0.0).length();
     if bot.ticks.is_multiple_of(64) {
-        // (A big jump further away is a new place to head for.)
-        if way.in_goal || to_next < bot.walk.best_dist - 2.0 || to_next > bot.walk.best_dist + 40.0 {
-            bot.walk.best_dist = to_next;
+        // (How far it has left to go along its route: the next place on it is always just ahead.)
+        let left = distance_left(bot, pos, way.dest, world);
+        let to = way.dest.pos();
+        // (Further back than it could have run: it's been put there.)
+        let moved = left > bot.walk.last_dist + 10.0;
+        if way.in_goal || moved || left < bot.walk.best_dist - 2.0 || bot.walk.towards.distance(to) > 2.0 {
+            bot.walk.best_dist = left;
             bot.walk.blocked = 0;
+            bot.walk.last_dist = f32::MAX;
         }
-        if !way.in_goal && bot.walk.detour == 0 && to_next > bot.walk.last_dist - 2.0 {
+        if !way.in_goal && bot.walk.detour == 0 && bot.walk.last_dist < f32::MAX && left > bot.walk.last_dist - 2.0 {
             bot.walk.detour = 80;
             bot.walk.detours += 1;
             bot.walk.blocked += 1;
         }
-        bot.walk.last_dist = to_next;
+        bot.walk.last_dist = left;
+        bot.walk.towards = to;
     }
     let detour = if bot.walk.detour > 0 && !way.careful {
         bot.walk.detour -= 1;
@@ -383,14 +417,33 @@ fn travel(bot: &mut Bot, who: &Soldier, goal: Goal, way: &Way, whim: u32, input:
     } else {
         look_at(pos, way.next).yaw + detour
     };
+    // A look towards gunfire, still heading where it was going (not on stairs or by the water).
+    let footing = !way.careful || (!way.jump && (way.next.y - pos.y).abs() < 0.8 && shared::terrain::water_level(pos.x, pos.z).is_none());
+    if let Some(at) = glancing_at(bot).filter(|_| detour == 0.0 && footing && bot.walk.recover == 0) {
+        bot.aim = turn_towards(bot.aim, Look { yaw: look_at(pos, at).yaw, pitch: 0.0 }, TURN_FIGHT);
+        input.look = bot.aim;
+        let to = if way.in_goal { goal.pos() } else { way.next };
+        (input.forward, input.strafe) = move_towards(bot.aim.yaw, pos, to);
+        return;
+    }
+    let pace = if way.in_goal || detour != 0.0 { Pace::Run } else { pace(bot, who, goal) };
+    if let Pace::Wait = pace {
+        // Watching where they're off to.
+        bot.aim = turn_towards(bot.aim, Look { yaw: look_at(pos, goal.pos()).yaw, pitch: 0.0 }, TURN_WALK);
+        input.look = bot.aim;
+        (bot.walk.recover, bot.walk.last_dist) = (0, f32::MAX);
+        return;
+    }
     bot.aim = turn_towards(bot.aim, Look { yaw: wanted_yaw, pitch: 0.0 }, TURN_WALK);
     input.look = bot.aim;
     input.forward = 1;
     if !way.in_goal {
-        input.sprint = true;
+        input.sprint = matches!(pace, Pace::Run);
         // Weave a little, so they're not trivially easy to hit (not while detouring).
         if detour == 0.0 && !way.careful {
             input.strafe = if (bot.ticks / 40 + bot.mate()).is_multiple_of(2) { bot.hand } else { -bot.hand };
+            // (Not on top of each other.)
+            input.strafe = elbow_room(bot, who, bot.aim.yaw).unwrap_or(input.strafe);
         }
         input.jump = (whim.is_multiple_of(7) && bot.ticks % 90 < 10 && !way.careful) || way.jump;
     }

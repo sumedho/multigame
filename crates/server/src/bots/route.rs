@@ -11,6 +11,33 @@ pub(super) enum Dest {
     Spot(Vec3),
 }
 
+impl Dest {
+    pub(super) fn pos(self) -> Vec3 {
+        match self {
+            Dest::Point(i, _) => points()[i].pos,
+            Dest::Spot(at) => at,
+        }
+    }
+}
+
+/// How far there is to go to `dest` along the route it's following (straight there if it's off
+/// the grid).
+pub(super) fn distance_left(bot: &Bot, pos: Vec3, dest: Dest, world: &Situation) -> f32 {
+    let straight = (dest.pos() - pos).with_y(0.0).length();
+    match dest {
+        Dest::Point(i, covered) => {
+            let field = if covered { &world.fields.covered[i] } else { &world.fields.direct[i] };
+            shared::nav::nav().node_at(pos).map(|n| field.dist[n as usize]).filter(|d| d.is_finite()).unwrap_or(straight)
+        }
+        Dest::Spot(_) => match bot.route.path.first() {
+            Some((first, _)) => {
+                first.distance(pos) + bot.route.path.windows(2).map(|w| w[0].0.distance(w[1].0)).sum::<f32>()
+            }
+            None => straight,
+        },
+    }
+}
+
 /// How long to wait after finding no way somewhere before looking again.
 const RETRY_TICKS: u32 = 64;
 /// The most places a search for a path looks at: enough to cross Atoll from end to end.

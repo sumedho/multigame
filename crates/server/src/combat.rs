@@ -783,6 +783,7 @@ fn resolve_damage(
     mut awards: ResMut<crate::score::Awards>,
     mut assists: ResMut<crate::score::Assists>,
     points: Query<(&ControlPoint, &PointState)>,
+    mut hits: ResMut<crate::bots::Hits>,
     mut commands: Commands,
 ) {
     let tick = timeline.tick();
@@ -897,6 +898,10 @@ fn resolve_damage(
                 let amount = if d.amount == u16::MAX { d.amount } else { ((d.amount as f32 * cover).round() as u16).max(1) };
                 health.hp = health.hp.saturating_sub(amount);
                 let kill = health.hp == 0;
+                // (`d.from` is only where the shot was a tick ago. A blast doesn't show who did it.)
+                if let Some(from) = attacker_pos.filter(|_| d.shot.is_some_and(|s| shot_cause(s, false) == KillCause::Plasma)) {
+                    hits.0.push(crate::bots::Hit { victim, attacker: d.attacker, from: from + Vec3::Y * 1.1 });
+                }
                 if d.attacker != victim {
                     assists.hurt(victim, d.attacker, amount, tick.0);
                 }

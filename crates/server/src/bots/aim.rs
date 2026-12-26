@@ -61,8 +61,10 @@ pub(super) fn aim_error(a: Look, b: Look) -> f32 {
     look_direction(&a).angle_between(look_direction(&b))
 }
 
-/// A little unsteadiness, so bots miss sometimes.
+/// A little unsteadiness, so bots miss sometimes; or well to one side, when enough others are
+/// already shooting at the same human (`share_out_humans`).
 pub(super) fn wobble(bot: &Bot, amount: f32) -> Look {
     let t = bot.ticks as f32 * 0.21 + bot.index as f32;
-    Look { yaw: t.sin() * amount, pitch: (t * 1.3).cos() * amount * 0.5 }
+    let wide = if bot.combat.wide { f32::from(if bot.mate().is_multiple_of(2) { bot.hand } else { -bot.hand }) * 0.075 } else { 0.0 };
+    Look { yaw: t.sin() * amount + wide, pitch: (t * 1.3).cos() * amount * 0.5 }
 }

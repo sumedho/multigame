@@ -14,6 +14,11 @@ pub(super) struct PlayerInfo {
     /// The vehicle they're in.
     pub(super) vehicle: Option<Entity>,
     pub(super) peer: PeerId,
+    /// A person, not a bot.
+    pub(super) human: bool,
+    pub(super) look: Look,
+    /// Running low on ammo.
+    pub(super) short: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -31,6 +36,8 @@ pub(super) struct VehicleInfo {
     /// Its gunner's seat (the gunship's) is free, and the missiles on its racks.
     pub(super) gunner_wanted: bool,
     pub(super) missiles: u16,
+    /// How many seats besides the driver's are free.
+    pub(super) free_seats: usize,
 }
 
 pub(super) struct Situation<'a> {
@@ -49,6 +56,13 @@ pub(super) struct Situation<'a> {
     pub(super) missiles: &'a [(Vec3, Entity)],
     /// Gunships a bot is on its way to, to be the gunner of.
     pub(super) gunner_claims: &'a [Entity],
+    /// Players hit, and shots fired (by whose team, where the shooter was), since last tick.
+    pub(super) hits: &'a [Hit],
+    pub(super) noises: &'a [(Team, Vec3)],
+    /// People, every bot, and what people have pinged.
+    pub(super) leads: &'a [Lead],
+    pub(super) members: &'a [Member],
+    pub(super) orders: &'a [Order],
 }
 
 /// Half the field of view: 75 degrees either side of where it's looking.
@@ -66,7 +80,7 @@ pub(super) struct Sighting {
 }
 
 /// The enemy to engage: someone in view (or close enough to hear) and in the clear. Sticks with
-/// its current target while it can.
+/// its current target while it can, unless someone else is shooting at it or gets right up to it.
 pub(super) fn spot_enemy(bot: &Bot, me: Entity, team: Team, eye: Vec3, range: f32, world: &Situation) -> Option<Sighting> {
     let facing = look_direction(&bot.aim);
     let visible = |p: &PlayerInfo| {
@@ -81,7 +95,19 @@ pub(super) fn spot_enemy(bot: &Bot, me: Entity, team: Team, eye: Vec3, range: f3
     };
     let sighting = |p: &PlayerInfo| Sighting { entity: p.entity, at: p.body, vel: p.vel, dist: p.body.distance(eye), vehicle: p.vehicle };
     if let Some(current) = bot.combat.target.and_then(|t| world.players.iter().find(|p| p.entity == t)).filter(|p| visible(p)) {
-        return Some(sighting(current));
+        let dist = current.body.distance(eye);
+        let worse = |p: &&PlayerInfo| {
+            let hit_us = bot.aware.attacker.is_some_and(|(a, _)| a == p.entity);
+            p.entity != current.entity && dist > 12.0 && (hit_us || p.body.distance(eye) < dist.min(24.0) * 0.5)
+        };
+        // (They're now the current one, so it doesn't flit between two who are both hitting it
+        // unless the first is still the last to have hit it.)
+        let threat = world
+            .players
+            .iter()
+            .filter(|p| worse(p) && visible(p))
+            .min_by(|a, b| a.body.distance(eye).total_cmp(&b.body.distance(eye)));
+        return Some(sighting(threat.unwrap_or(current)));
     }
     world
         .players
