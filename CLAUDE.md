@@ -86,10 +86,23 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   native (naga) doesn't, and one bad shader quits the whole game in the browser. Test a shader
   change in the browser (`scripts/package.sh` then the served page, or `trunk serve`).
 - **Each map's look** (`look.rs`): the colours of ground, sky, clouds, sun, ambient light, grade
-  and far mountains, picked by map (`of_map`: golden late afternoon on Highlands, the same sun on
-  a tropical Atoll (wide `beach`es, `bare` sandy ground, `clear_water` coloured by its real depth,
-  `islands` for mountains), overcast on Narrows). Change scenery colours there, not where they're used. Keep the grade's
+  and far mountains, picked by map (`of_map`: `SUNSET` on Highlands, `TROPICAL`, a blazing day, on
+  Atoll (wide `beach`es, `bare` sandy ground, `clear_water` coloured by its real depth, `islands`
+  for mountains), `STORM` on Narrows). Change scenery colours there, not where they're used. Keep the grade's
   contrast low: it works per channel, and too much turned shaded grass emerald and ceilings black.
+  What a map has: `glow` (a second horizon colour on the sun's side; `sky.wesl` and
+  `sky::horizon_towards` must agree), `planet` (ringed, drawn in the sky shader), `cumulus`
+  (`clouds.rs`: modelled clouds, light baked into vertex colours, one mesh), `cloud_shadows`
+  (drifting, on the ground only: `ground.wesl`), `craggy` mountains, `haze` (how much distant
+  scenery takes the horizon's colour), and one `landmark` on the skyline with a gap in the
+  mountains for it (`Landmark::gap`): a crashed ship to the south (`wreck.rs`), a volcano that
+  erupts now and then (`volcano.rs`), an orbital tether going up into the clouds (`tether.rs`).
+  They're built with `wreck::Hull` / `clouds::Facets`, light baked in.
+  **Storm** (`Look::storm`, `storm.rs`): storm clouds in `sky.wesl`, rain (`rain.wesl`: one mesh
+  wrapped round the camera by the vertex shader, kept out of buildings by a height picture of the
+  roofs), and lightning (`flash`: at most two soft pulses, seconds apart; keep it that way) whose
+  thunder the mixer delays by its distance.
+  With a low sun keep `flatness` low, or grazing light flips ground triangles between lit and dark.
   Keep the ground clear of the team colours, and a low sun to the north or south (a test checks).
 - **Light and materials** (cosmetic, no extra geometry): the camera (`world::grade_camera`) has
   an environment map made in code (`sky_light`: sky blue above, ground below) as its ambient
@@ -111,6 +124,23 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
   `effects::facet`, since the mesh's flat triangles differ from `terrain::height`), dust from
   hover vehicles and low aircraft, scorch marks, and short-lived point lights (`effects::flash`)
   for explosions, heavy guns and your muzzle. Decals need `Msaa::Off` and the depth prepass.
+- **Trees** (`StructureKind::Tree`, all maps; `Look::flora` says which kind: plum, palm or pine): the trunk is a real destructible block
+  (`PALETTE_TRUNK`); its look, the crown and the undergrowth are drawn by the client
+  (`plants.rs`, merged in `chunks.rs`). Leaves and undergrowth can't be shot, so they mustn't hide
+  anyone: crowns stay 4.5 m clear of the ground and undergrowth under 0.55 m (a test checks).
+  `Look::flora` also picks the birds and drifting motes (`wildlife.rs`).
+- **Who's winning, in the scenery**: a held point has a beam of its owner's colour
+  (`conquest::pulse_beams`), and the light bands, lamps and lights indoors nearest it take that
+  colour (`PointLights` / `light_up`; `details::light_line` puts the bands on buildings). Crewed
+  vehicles get stripes of their team's colour (`models::Livery`, `ModelDetail::paint`,
+  `model.wesl`). `Look::fleets` (where they hang): two fleets fight in the northern sky, harder as tickets run out
+  (`fleet.rs`).
+- **Combat effects**: bolts take the shooter's *team's* colour, and up to 6 at a time carry a light
+  (`combat::light_bolts`); hits flash a shield round whoever's hit, blasts send out a ring (both
+  `effects::Fading`, additive, stepping through premade materials so they batch), walls give
+  sparks. A destroyed vehicle leaves a burning heap under a tall smoke column (`hulks.rs`, which
+  matches the despawn with the `Exploded` near it; `explosions::Burning`). The heap stays below
+  waist height, since shots go through it.
 - **Explosions' look** (`explosions.rs` + `puff.wesl`, cosmetic): a burst of small lumps (core,
   fire, smoke, sparks, and dirt or spray depending on the `Surface`), sized by the radius.
   One material for all; each piece's heat, how far it's broken up, seed and stuff are packed in
@@ -138,13 +168,24 @@ natively and for the browser (WASM + WebGPU). Solo hobby project. See README.md 
 - **Feel**: camera shake is the `player::Shake` resource (`add`, or `blast` for explosions): the
   systems that already read `Exploded` / `Damaged` / local shots bump it (a lightyear message can
   only be read by one system), and `shake_camera` applies it after the camera's placed. It can
-  be turned off in the menu. Footsteps (`sound::footsteps`, one per stride from position changes)
+  be turned off in the menu. Footsteps (`sound::footsteps`, one per stride from position changes, by what's underfoot; and landings)
   and near misses (`Sfx::Whizz`, from other people's tracers passing the camera in
   `combat::fly_tracers`) are client-side only.
-- **Sound**: write a `sound::PlaySfx` message (`PlaySfx::at(Sfx::X, pos)` for spatial,
-  `PlaySfx::local` for "about you"). All sounds are synthesised in `sound.rs` (tests check they're
-  audible, don't clip, decode, and that loops are seamless). Screenshot mode is muted. Spatial
-  falloff is inverse-square beyond `Sfx::range()`.
+- **Sound** (`sound.rs`, `sound/mixer.rs`, `sound/synth.rs`): write a `sound::PlaySfx` message
+  (`PlaySfx::at(Sfx::X, pos)` from a place, `PlaySfx::local` for "about you"); for a loop, insert
+  it into `Loops` every frame it should play. Everything goes through our own mixer (one stereo
+  stream that Bevy plays), not Bevy's spatial audio, which only turned things down. With distance
+  a sound gets quieter (`Sfx::reach`: half as loud there), duller, later (343 m/s) and more echo
+  (`Sfx::echo`); direction is level, timing and brightness between the ears; `muffled` checks for
+  walls; a roof overhead changes the echo. **Keep it dynamic**: quieter sounds make room for the
+  loudest (`Voice::mix`, `top`), and `HEADROOM` keeps all but big blasts out of the limiter; a
+  firefight that sits on the limiter is a flat roar with no punch. Sounds are synthesised, in
+  several `takes` each, with their weight at 90-400 Hz (small speakers can't play lower; tests
+  check). Tests listen to the mixer (`mixer::listen`); `cargo test -p client write_sounds --
+  --ignored --nocapture` writes every sound at 3, 30 and 120 m, and some scenes, to
+  `target/sounds/`. `sound::weather` adds rain and the sea on the nearest shore. Screenshot mode is
+  muted. The volume setting is the output's
+  (`follow_volume`).
 - **Names**: `PlayerName` is replicated; the client sends `SetName` once joined, and the server
   (`names.rs`) sanitises it (`shared::protocol::sanitize_name`) and makes it unique. Bots get
   callsigns like "Kestrel (bot)". Events still identify players by `peer` ("client:N"/"bot:N").
@@ -447,7 +488,7 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   hover bikes bobbing in a corner). Waypoints never cut a corner (`nav::walk_clear`): a bridge
   railing's end once held bots for half a minute. `BotSettings::skill` (1-5, `--bot-skill`) scales reaction, aim, turn rate,
   lead and field of view and turns tactics on; bots fluff their opening shots, flinch when hit,
-  follow human players' attack/defend pings (`Orders`) and ping their own objectives.
+  follow human players' pings (`Orders`) and ping their own objectives.
   Of two points about as far away, a bot prefers the one nearer home (`home_bias`): picking the
   first in the list once sent both teams to B. Bots alternate
   teams by index, so anything about how one plays (which way it dodges or goes round, where it
@@ -457,6 +498,27 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   mirror image there. To find a lean like that, compare the two teams' average positions over the
   first 20 s in the balance tool's `samples.jsonl`, and who takes which vehicle.
   A buggy's driver gets out at the objective; its gunner stays to cover them (`man_gun`).
+  **Enemies out of sight** (`bots/aware.rs`, on foot only): a `Contact` is where a bot last saw
+  someone (or was shot from: `bots::Hits`, filled by `resolve_damage`; blasts don't count). `hunt`
+  watches it 1-2 s (stepping back to where it could see from), may throw a grenade, goes to look and
+  gives up; `fall_back` runs to a hiding place (`pick_hiding`: a short way *by path*) when badly
+  hurt, outnumbered or reloading; gunfire within 50 m draws a glance. They never know where an
+  enemy has got to since. `share_out_humans` lets only `MAX_ON_HUMAN` (2) bots shoot straight at one
+  human on foot, the rest fire wide; bots get no such courtesy, so the balance tool doesn't see it.
+  `/state`'s `brain.mood` says what one's doing (fight / hold / search / retreat / reload /
+  regroup). Tests: `tests/sim_bots.rs`.
+  **Squads** (`bots/squad.rs`): threes (by `mate`) share a role and objective (`Plan`, one per
+  squad, `make_plans`), and those in front walk or wait for the rest on the way in (`pace`); a team
+  of three or fewer bots each go their own way. Each person (`Lead`) gets up to `MAX_ESCORTS` (2)
+  bots as `Bot::following` (`assign_escorts`: the nearest on foot, or ones about to respawn near
+  them; never over half the team's bots; dropped after 40 s of the person doing nothing). A
+  follower's goal is `Goal::Beside` a slot by them (`escort_goal`, `keep_beside`); it heals /
+  rearms / repairs for them, takes a seat with them (`ride_with`), turns on whoever hits them, and
+  does what they ping (`Orders::ping`: attack / defend / here / enemy). Attack and defend pings also
+  go to the nearest squad. The balance tool has no people in it, so it never exercises following.
+  `/state`: `brain.following`. Tests: `tests/sim_squads.rs`.
+  **Progress on foot** is distance left along the route (`distance_left`), never to the next
+  waypoint, which is always just ahead (that once had bots detouring 72% of the time).
 - **Teams everywhere.** Every player has a `Team`. Damage, roadkills and vehicle boarding check
   it (no friendly fire, no boarding enemy-occupied vehicles). In sim tests use
   `spawn_player_on(team, pos)` when it matters who's on which side.
