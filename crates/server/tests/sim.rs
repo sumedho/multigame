@@ -601,6 +601,25 @@ fn bots_capture_points() {
     assert!(captured.len() >= 2, "bots should have taken points: {captured:?}");
 }
 
+/// A bot on a buggy's gun whose driver has got out stays to cover them by a control point, and
+/// doesn't wait about anywhere else.
+#[test]
+fn a_bot_gunner_covers_a_point_after_the_driver_gets_out() {
+    let c = points()[2];
+    let by_point = c.pos + Vec3::X * (c.radius + 15.0);
+    for (at, stays) in [(by_point, true), (OPEN_(), false)] {
+        let mut sim = Sim::with_bots(game_server::bots::BotSettings { count: 1, ..default() });
+        let bot = sim.world().query_filtered::<Entity, With<game_server::bots::Bot>>().single(sim.app.world()).unwrap();
+        let buggy = sim.vehicle_near(Vehicle::Buggy, sim.pos(bot));
+        sim.place_vehicle(buggy, at.with_y(shared::terrain::height_at(at) + 1.5), 0.0);
+        sim.seat_in(bot, buggy, Seat::Weapons);
+        sim.step_secs(8.0);
+        assert_eq!(sim.seat(bot).is_some(), stays, "at {at}");
+        sim.step_secs(10.0);
+        assert!(sim.seat(bot).is_none_or(|s| s.seat != Seat::Weapons), "it moves on in the end");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Classes and gadgets
 // ---------------------------------------------------------------------------------------------

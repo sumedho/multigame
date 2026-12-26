@@ -184,19 +184,20 @@ pub(super) fn pick_vehicle(pos: Vec3, team: Team, world: &Situation, claimed: &[
         .map(|v| v.entity)
 }
 
-/// A friendly gunship or buggy on the ground nearby with a driver (aboard, or a bot on its way)
-/// and nobody at its weapon, or on the way to it.
-pub(super) fn pick_gunship_seat(pos: Vec3, team: Team, world: &Situation, claimed: &[Entity]) -> Option<Entity> {
+/// A friendly vehicle of these `kinds` on the ground within `reach` metres, with a driver (aboard,
+/// or a bot on its way) and nobody at its weapon, or on the way to it.
+pub(super) fn pick_gunner_seat(pos: Vec3, team: Team, world: &Situation, claimed: &[Entity], reach: f32, kinds: &[Vehicle]) -> Option<Entity> {
     world
         .vehicles
         .iter()
         .filter(|v| {
             v.gunner_wanted
+                && kinds.contains(&v.kind)
                 && !world.gunner_claims.contains(&v.entity)
                 && (claimed.contains(&v.entity) || (v.driver && v.crew == Some(team)))
                 && v.crew.is_none_or(|t| t == team)
                 && v.pos.y - shared::terrain::height_at(v.pos) < GUNSHIP_BOARD_HEIGHT
-                && (v.pos - pos).with_y(0.0).length() < 40.0
+                && (v.pos - pos).with_y(0.0).length() < reach
         })
         .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)))
         .map(|v| v.entity)

@@ -66,6 +66,22 @@ pub fn the_map_is_symmetric() {
     }
 }
 
+/// A round starts the same for both teams: the same seed gives matching spots round each base (one
+/// team's were once by its gunship and the other's by its tank, every round).
+pub fn both_teams_start_in_matching_spots() {
+    use shared::conquest::{Team, home_point, points, spawn_spot};
+    let [cobalt, ember] = [Team::Cobalt, Team::Ember].map(|t| points()[home_point(t)]);
+    for seed in 0..12 {
+        let (a, b) = (spawn_spot(&cobalt, seed), spawn_spot(&ember, seed));
+        let mirrored = match map().terrain.symmetry {
+            Symmetry::Point => Vec3::new(-a.x, a.y, -a.z),
+            Symmetry::MirrorX => Vec3::new(-a.x, a.y, a.z),
+            Symmetry::None => return,
+        };
+        assert!(mirrored.distance(b) < 0.3, "seed {seed}: Cobalt starts at {a}, Ember at {b}");
+    }
+}
+
 /// The land stays clear of the edge of the playable area (the sea, or the hills, run on past it):
 /// no flat cut-off coast against the invisible wall.
 pub fn the_land_stops_short_of_the_edge() {

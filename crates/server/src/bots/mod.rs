@@ -166,6 +166,14 @@ fn role_for(index: u32, period: u32) -> Role {
     ROLES[((index / 2) + period) as usize % ROLES.len()]
 }
 
+/// Right-handed (1) or left-handed (-1): multiplies every sidestep, weave and way round something.
+/// On a map that's one half in a mirror, the teams' bots have to be mirror images too: when all of
+/// them went right first, one team on Atoll sidestepped out of its base and the other into it, and
+/// Ember was 10 m ahead after 20 s and won two thirds of the matches.
+fn hand_for(team: Team) -> i8 {
+    if team == Team::Ember && shared::map::map().terrain.symmetry == shared::map::Symmetry::MirrorX { -1 } else { 1 }
+}
+
 /// A bot's class: a mix across each team (halving the index, as for roles; without that, one team
 /// got only assault and medics and the other only engineers and recon).
 fn class_for(index: u32) -> Class {
@@ -177,6 +185,8 @@ pub struct Bot {
     /// Whether it's fighting someone right now (for the dev API).
     pub engaged: bool,
     index: u32,
+    /// Which way it goes first when it could go either: see `hand_for`.
+    hand: i8,
     ticks: u32,
     lives: u32,
     was_alive: bool,
@@ -316,6 +326,7 @@ impl Bot {
         Self {
             engaged: false,
             index,
+            hand: 1,
             ticks: if seed == 0 { 0 } else { hash(seed) % (ROLE_TICKS * ROLES.len() as u32) },
             lives: 0,
             // So the first tick counts as the start of a life (picking a role and maybe a vehicle).
@@ -561,6 +572,7 @@ fn bot_think(
 
     for (me, mut bot, pos, health, weapon, loadout, team, class, gadget, seated, mut action, lock) in &mut bots {
         bot.ticks += 1;
+        bot.hand = hand_for(*team);
         bot.skill = if settings.skill == 0 { 3 } else { settings.skill };
         // Hit: a flinch, spoiling its aim for a moment.
         if health.hp < bot.combat.last_hp && health.is_alive() {
@@ -588,10 +600,20 @@ fn bot_think(
                 bot.ride = pick_vehicle(pos.0, *team, &world, &claimed);
                 claimed.extend(bot.ride);
             } else if bot.role != Role::Defend && (bot.mate() + bot.lives) % 3 == 1 {
-                // ...or a gunship about to leave that wants a gunner.
-                bot.ride = pick_gunship_seat(pos.0, *team, &world, &claimed);
+                // ...or a gunship or buggy about to leave that wants a gunner.
+                bot.ride = pick_gunner_seat(pos.0, *team, &world, &claimed, 40.0, &[Vehicle::Gunship, Vehicle::Buggy]);
                 bot.gunner_ride = bot.ride.is_some();
             }
+        } else if alive
+            && seated.is_none()
+            && bot.ride.is_none()
+            && bot.role != Role::Defend
+            && bot.combat.target.is_none()
+            && (bot.ticks + bot.index).is_multiple_of(32)
+        {
+            // A buggy going spare a gunner close by: hop on.
+            bot.ride = pick_gunner_seat(pos.0, *team, &world, &claimed, 20.0, &[Vehicle::Buggy]);
+            bot.gunner_ride = bot.ride.is_some();
         }
         bot.was_alive = alive;
         bot.role = role_for(bot.index, bot.ticks / ROLE_TICKS);

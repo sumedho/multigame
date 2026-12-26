@@ -8,6 +8,8 @@ pub(super) const GUNSHIP_ALTITUDE: f32 = 26.0;
 pub(super) const GUNSHIP_BOARD_HEIGHT: f32 = 3.0;
 /// How long (ticks) a bot pilot waits on the ground for a gunner who's on the way.
 pub(super) const GUNNER_WAIT_TICKS: u32 = 64 * 8;
+/// How long (ticks) a buggy's gunner stays by a point with nobody driving and nothing to shoot at.
+pub(super) const COVER_TICKS: u32 = 64 * 15;
 /// How far a bot gunner sends missiles at vehicles, and at people on foot.
 pub(super) const MISSILE_RANGE: f32 = 170.0;
 pub(super) const MISSILE_RANGE_INFANTRY: f32 = 110.0;
@@ -96,7 +98,7 @@ pub(super) fn drive(
     let point = goal.point();
     // There: in the zone, or on the open ground round it, as near as it can drive (driving on
     // into a walled compound, or up a steep bank, gets it wedged). A buggy drops its driver off
-    // there; a tank parks there once it's run into something, and covers the point.
+    // there (its gunner stays, to cover them: see `man_gun`); a tank parks there once it's run into something, and covers the point.
     let near_point = flat_to_goal.length() < goal.radius() + 25.0
         && point.is_some_and(|i| shared::nav::vehicle_nav().at_point(i, v.pos));
     let arrived = flat_to_goal.length() < goal.radius() + 2.0
@@ -105,7 +107,7 @@ pub(super) fn drive(
     // (A tank's worth sticking with: it takes more getting stuck to give up on one.)
     let give_up = if v.kind == Vehicle::Tank { 6 } else { 3 };
     let leave = v.hull < spec.max_health / 4 || (v.kind == Vehicle::Buggy && arrived) || bot.driving.stalls >= give_up;
-    let side = if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 };
+    let side = f32::from(if bot.mate().is_multiple_of(2) { bot.hand } else { -bot.hand });
     // Every eighth of a second: the way to the objective (the vehicle flow field, round
     // buildings and walls), and a heading that's clear of anything right in front.
     if bot.ticks.is_multiple_of(8) {
@@ -209,7 +211,7 @@ fn ride_bike(bot: &mut Bot, v: &VehicleInfo, leg: &Leg, enemy: Option<&Sighting>
     if enemy.is_some() {
         input.forward = 1;
         // A dodge now and then.
-        input.strafe = if (bot.ticks / 50 + bot.mate()).is_multiple_of(5) { if bot.mate().is_multiple_of(2) { 1 } else { -1 } } else { 0 };
+        input.strafe = if (bot.ticks / 50 + bot.mate()).is_multiple_of(5) { if bot.mate().is_multiple_of(2) { bot.hand } else { -bot.hand } } else { 0 };
     } else {
         let ground = shared::terrain::height_at(v.pos);
         // Keep low: nose down a touch when above skimming height, up a touch below it.
@@ -255,12 +257,12 @@ fn fly_gunship(bot: &mut Bot, v: &VehicleInfo, leg: &Leg, enemy: Option<&Sightin
         leg.goal.pos()
     } else {
         let rel = v.pos - leg.goal.pos();
-        let angle = rel.z.atan2(rel.x) + if bot.mate().is_multiple_of(2) { 0.6 } else { -0.6 };
+        let angle = rel.z.atan2(rel.x) + if bot.mate().is_multiple_of(2) { 0.6 } else { -0.6 } * f32::from(bot.hand);
         leg.goal.pos() + Vec3::new(angle.cos(), 0.0, angle.sin()) * 40.0
     };
     if let Some(enemy) = enemy {
         input.forward = if (enemy.at - v.pos).with_y(0.0).length() > 45.0 { 1 } else { 0 };
-        input.strafe = 1;
+        input.strafe = bot.hand;
     } else {
         let wanted = Look { yaw: look_at(v.pos, around).yaw, pitch: -0.15 };
         bot.aim = turn_towards(bot.aim, wanted, TURN_VEHICLE);
@@ -278,7 +280,7 @@ fn steer_hull(bot: &mut Bot, v: &VehicleInfo, leg: &Leg, enemy: Option<&Sighting
     if bot.driving.reversing > 0 {
         bot.driving.reversing -= 1;
         input.forward = -1;
-        input.strafe = if bot.mate().is_multiple_of(2) { 1 } else { -1 };
+        input.strafe = if bot.mate().is_multiple_of(2) { bot.hand } else { -bot.hand };
     } else if !hold {
         input.strafe = if err > 0.12 {
             -1
@@ -380,7 +382,10 @@ pub(super) fn man_gun(bot: &mut Bot, me: Entity, team: Team, v: &VehicleInfo, se
     let enemy = if settings.shoot { spot_enemy(bot, me, team, pivot, 70.0, world) } else { None };
     track(bot, enemy.as_ref());
     bot.gunner.idle = if v.driver || enemy.is_some() { 0 } else { bot.gunner.idle + 1 };
-    if bot.gunner.idle > 64 * 4 {
+    // The driver's got out: near a point, stay and cover it for a while; anywhere else, get out too.
+    let by_point = points().iter().any(|p| p.home.is_none() && (p.pos - v.pos).with_y(0.0).length() < p.radius + 27.0);
+    let patience = if by_point { COVER_TICKS } else { 64 * 4 };
+    if bot.gunner.idle > patience {
         if bot.interact_wait == 0 {
             input.interact = true;
             bot.interact_wait = 64;

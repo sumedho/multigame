@@ -270,14 +270,20 @@ fn spawn_spots(def: &PointDef, seed: u64) -> Vec<Vec3> {
     // Bases are big and safe: spread out around them, clear of the flag. Elsewhere, spawn inside
     // the zone (holding it).
     let ring = if def.home.is_some() { def.radius + 4.0 + (seed % 5) as f32 } else { (def.radius - 2.0).max(1.5) };
-    // The map is point-symmetric, so Ember's base ring is Cobalt's turned half round: the same
-    // seed puts both teams the same way round from their base towards the middle.
-    let turn = if def.home == Some(Team::Ember) { core::f32::consts::PI } else { 0.0 };
+    // Ember's base is Cobalt's turned half round or in a mirror, whichever the map is, and so is
+    // its ring: the same seed puts both teams in matching spots. (When it was always turned, the
+    // first driver of a round was by the gunship on one side of Atoll and by the tank on the other.)
+    let ember = def.home == Some(Team::Ember);
+    let (flip_x, flip_z) = match crate::map::map().terrain.symmetry {
+        _ if !ember => (1.0, 1.0),
+        crate::map::Symmetry::MirrorX => (-1.0, 1.0),
+        crate::map::Symmetry::Point | crate::map::Symmetry::None => (-1.0, -1.0),
+    };
     (0..SPOTS)
         .map(|i| {
             let k = (i + seed as usize) % SPOTS;
-            let angle = k as f32 / SPOTS as f32 * core::f32::consts::TAU + turn;
-            let p = def.pos + Vec3::new(angle.cos(), 0.0, angle.sin()) * ring;
+            let angle = k as f32 / SPOTS as f32 * core::f32::consts::TAU;
+            let p = def.pos + Vec3::new(angle.cos() * flip_x, 0.0, angle.sin() * flip_z) * ring;
             p.with_y(crate::terrain::height_at(p))
         })
         // Not in a block, and not in the water.
@@ -485,6 +491,16 @@ mod tests {
             for seed in 0..12 {
                 assert!(!collides_with_level(spawn_spot(&def, seed), &crate::level::NO_RUBBLE), "{} {seed}", def.name);
             }
+        }
+    }
+
+    /// (The other maps' tests check theirs, which are mirrored rather than turned.)
+    #[test]
+    fn both_teams_start_in_matching_spots() {
+        let [cobalt, ember] = [Team::Cobalt, Team::Ember].map(|t| points()[home_point(t)]);
+        for seed in 0..12 {
+            let (a, b) = (spawn_spot(&cobalt, seed), spawn_spot(&ember, seed));
+            assert!(Vec3::new(-a.x, a.y, -a.z).distance(b) < 0.3, "seed {seed}: {a} and {b}");
         }
     }
 

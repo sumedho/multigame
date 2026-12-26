@@ -112,7 +112,7 @@ pub(super) fn on_foot(bot: &mut Bot, who: &Soldier, goal: Goal) -> PlayerInput {
         input.reload = weapon.ammo < weapon.kind.spec().magazine / 3;
         use_gadget(bot, who, goal, &way, whim, recovering, &mut input);
         if recovering {
-            input.strafe = 1;
+            input.strafe = bot.hand;
             input.jump = true;
         }
         return input;
@@ -175,7 +175,7 @@ fn walk_to_ride(bot: &mut Bot, who: &Soldier, ride: Entity, fighting: bool, reco
                 input.jump = jump;
                 bot.aim = turn_towards(bot.aim, look_at(eye, next.with_y(eye.y)), TURN_WALK);
                 if recovering {
-                    input.strafe = 1;
+                    input.strafe = bot.hand;
                     input.jump = true;
                 }
             }
@@ -265,7 +265,7 @@ fn fight(bot: &mut Bot, who: &Soldier, enemy: &Sighting, rocket_at: Option<Vec3>
     let settling = bot.combat.seen.saturating_sub(bot.reaction_ticks()) < 32;
     let opening = if settling {
         let k = 1.0 - bot.combat.seen.saturating_sub(bot.reaction_ticks()) as f32 / 32.0;
-        0.05 * k * skill.wobble * if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 }
+        0.05 * k * skill.wobble * if bot.mate().is_multiple_of(2) { 1.0 } else { -1.0 } * f32::from(bot.hand)
     } else {
         0.0
     };
@@ -296,7 +296,7 @@ fn fight(bot: &mut Bot, who: &Soldier, enemy: &Sighting, rocket_at: Option<Vec3>
         (input.forward, input.strafe) = (0, 0);
     } else {
         let period = 40 + bot.mate() % 20;
-        input.strafe = if (bot.ticks / period).is_multiple_of(2) { 1 } else { -1 };
+        input.strafe = if (bot.ticks / period).is_multiple_of(2) { bot.hand } else { -bot.hand };
         // Close to the weapon's range (a marksman hangs back).
         input.forward = if enemy.dist > (ideal_range(weapon.kind) * 1.3).max(28.0) { 1 } else if enemy.dist < 9.0 { -1 } else { 0 };
     }
@@ -366,7 +366,7 @@ fn travel(bot: &mut Bot, who: &Soldier, goal: Goal, way: &Way, whim: u32, input:
     }
     let detour = if bot.walk.detour > 0 && !way.careful {
         bot.walk.detour -= 1;
-        let side = if bot.walk.detours.is_multiple_of(2) { 1.0 } else { -1.0 };
+        let side = f32::from(if bot.walk.detours.is_multiple_of(2) { bot.hand } else { -bot.hand });
         // Boxed in (detours aren't getting it any closer): back out the way it came, then off to
         // the side, to get round whatever it's in.
         let angle = if bot.walk.blocked >= 3 { if bot.walk.detour > 40 { 2.9 } else { 1.5 } } else { 1.3 };
@@ -390,7 +390,7 @@ fn travel(bot: &mut Bot, who: &Soldier, goal: Goal, way: &Way, whim: u32, input:
         input.sprint = true;
         // Weave a little, so they're not trivially easy to hit (not while detouring).
         if detour == 0.0 && !way.careful {
-            input.strafe = if (bot.ticks / 40 + bot.mate()).is_multiple_of(2) { 1 } else { -1 };
+            input.strafe = if (bot.ticks / 40 + bot.mate()).is_multiple_of(2) { bot.hand } else { -bot.hand };
         }
         input.jump = (whim.is_multiple_of(7) && bot.ticks % 90 < 10 && !way.careful) || way.jump;
     }

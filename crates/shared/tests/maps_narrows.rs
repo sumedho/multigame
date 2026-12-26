@@ -76,3 +76,50 @@ fn reefs_have_cover() {
     common::select(MAP);
     common::reefs_have_cover(0.5);
 }
+
+/// Fall through a hole blown in one of the bridges (they're barely above the water) and you can
+/// climb back out onto the deck: once you were shut in by the deck round your head.
+#[test]
+fn you_can_climb_out_of_a_hole_in_a_bridge() {
+    use bevy::prelude::*;
+    use shared::protocol::{Look, PlayerInput, Position, Velocity};
+    common::select(MAP);
+    let blocks = shared::level::blocks();
+    let deck = |b: &shared::level::Block| b.palette == shared::level::PALETTE_FLOOR && b.destructible();
+    let mut holes = 0;
+    for (i, b) in blocks.iter().enumerate().filter(|(_, b)| deck(b)) {
+        let a = b.aabb();
+        let middle = (a.min + a.max) / 2.0;
+        let deep = [a.min.x, a.max.x].iter().all(|x| shared::terrain::grid().water_depth(*x, middle.z) > 1.8);
+        if !deep || middle.y > shared::terrain::water_level(middle.x, middle.z).unwrap() + 1.5 {
+            continue;
+        }
+        holes += 1;
+        let mut rubble = shared::level::NO_RUBBLE.clone();
+        rubble.destroy(i);
+        // (Along the bridge, both ways: the sides may have a railing.)
+        for yaw in [std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2] {
+            let mut pos = Position(middle.with_y(a.max.y));
+            let (mut vel, mut look) = (Velocity::default(), Look::default());
+            let mut step = |pos: &mut Position, input: PlayerInput| {
+                shared::movement::step_player(pos, &mut vel, &mut look, &input, true, &[], None, &rubble);
+            };
+            for _ in 0..64 {
+                step(&mut pos, PlayerInput::default());
+            }
+            assert!(shared::terrain::is_swimming(pos.0), "should have fallen in at {middle}: {:?}", pos.0);
+            let out = (0..64 * 3).any(|_| {
+                step(&mut pos, PlayerInput { forward: 1, jump: true, look: Look { yaw, pitch: 0.0 }, ..default() });
+                pos.y > a.max.y - 0.05 && shared::movement::is_grounded(pos.0, &rubble)
+            });
+            assert!(out, "still in the hole at {middle}, going {yaw}: {:?}", pos.0);
+        }
+    }
+    assert!(holes > 10, "only {holes} holes tried");
+}
+
+#[test]
+fn both_teams_start_in_matching_spots() {
+    common::select(MAP);
+    common::both_teams_start_in_matching_spots();
+}

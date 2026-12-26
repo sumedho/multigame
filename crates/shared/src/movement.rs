@@ -42,7 +42,7 @@ fn player_aabb(feet: Vec3) -> Aabb {
 }
 
 /// Whether there's something solid just under the player's feet.
-fn is_grounded(feet: Vec3, rubble: &Rubble) -> bool {
+pub fn is_grounded(feet: Vec3, rubble: &Rubble) -> bool {
     if feet.y <= terrain::height_at(feet) + 0.001 {
         return true;
     }
@@ -179,10 +179,11 @@ pub fn step_player(
         let thrust = if vel.y < 0.0 { JET_BRAKE } else { JET_ACCEL };
         vel.y = (vel.y + thrust * DT).min(JET_MAX_CLIMB);
     } else if swimming {
-        // Float with your head up; a jump from there is a hop, enough to climb out over a bank.
+        // Float with your head up; a jump from there is a hop, enough to climb out over a bank
+        // (or more, up onto a low ledge you're swimming against).
         let float = terrain::water_level(pos.x, pos.z).unwrap_or(pos.y) - FLOAT_DEPTH;
         if input.jump && pos.y >= float - 0.15 {
-            vel.y = JUMP_SPEED * 0.75;
+            vel.y = climb_out(pos.0, wish, rubble).unwrap_or(0.0).max(JUMP_SPEED * 0.75);
         } else {
             vel.y = ((float - pos.y) * 5.0).clamp(-3.0, 3.0);
         }
@@ -200,6 +201,29 @@ pub fn step_player(
     for obstacle in obstacles {
         push_out_of(obstacle, pos, vel);
     }
+}
+
+/// How high above the water a ledge you can climb out onto may be.
+const CLIMB_OUT: f32 = 1.5;
+
+/// Swimming against a ledge (a bridge's deck, a jetty) low enough to climb out onto, with room to
+/// stand on it: how fast to jump to get up there. Without it, falling through a hole in a low
+/// bridge was a trap: you float up with your head in the hole, shut in by the deck all round.
+fn climb_out(pos: Vec3, wish: Vec3, rubble: &Rubble) -> Option<f32> {
+    if wish == Vec3::ZERO {
+        return None;
+    }
+    let water = terrain::water_level(pos.x, pos.z)?;
+    let ahead = pos + wish * 0.35;
+    let body = player_aabb(ahead);
+    let top = solid_blocks(rubble)
+        .map(|b| b.aabb())
+        .filter(|b| body.intersects(b) && b.max.y > pos.y + STEP_UP && b.max.y <= water + CLIMB_OUT)
+        .map(|b| b.max.y)
+        .reduce(f32::max)?;
+    // (High enough for the step up to do the rest, and a bit.)
+    let rise = top - STEP_UP + 0.25 - pos.y;
+    (!collides_with_level(ahead.with_y(top + SKIN), rubble)).then(|| (2.0 * GRAVITY * rise).sqrt())
 }
 
 /// If the player overlaps a vehicle, push them out along the shallowest axis (in the vehicle's

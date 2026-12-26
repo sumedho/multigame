@@ -125,3 +125,9 @@ fn the_bases_are_hidden_from_each_other() {
     let seen = a.iter().flat_map(|p| e.iter().map(move |q| (*p, *q))).filter(|(p, q)| shared::analysis::can_see(grid, &blocks, *p, *q)).count();
     assert_eq!(seen, 0, "{seen} of {} sightlines between the bases are open", a.len() * e.len());
 }
+
+#[test]
+fn both_teams_start_in_matching_spots() {
+    common::select(MAP);
+    common::both_teams_start_in_matching_spots();
+}

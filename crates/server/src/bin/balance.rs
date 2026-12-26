@@ -89,9 +89,9 @@ struct SamplePlayer {
     pos: [f32; 3],
     alive: bool,
     team: Team,
-    /// In a tank (a tank parked short of a point, covering it, isn't stuck).
+    /// In a tank or a buggy (parked short of a point, covering it, isn't stuck).
     #[serde(skip)]
-    tank: bool,
+    armed: bool,
     /// A bot with someone in its sights: holding still in cover to shoot isn't being stuck.
     #[serde(skip)]
     fighting: bool,
@@ -139,7 +139,7 @@ fn run_match(args: &Args, index: u32) -> MatchResult {
                 pos: [p.0.x, p.0.y, p.0.z],
                 alive: h.is_alive(),
                 team: *t,
-                tank: seat.is_some_and(|s| world.get::<Vehicle>(s.vehicle) == Some(&Vehicle::Tank)),
+                armed: seat.is_some_and(|s| matches!(world.get::<Vehicle>(s.vehicle), Some(Vehicle::Tank | Vehicle::Buggy))),
                 fighting: bot.is_some_and(|b| b.fighting()),
             })
             .collect();
@@ -385,7 +385,7 @@ fn report(args: &Args, results: &[MatchResult]) -> Report {
 
 /// From a match's position samples (one a second): the share (%) of alive samples standing still
 /// (moved less than 30 cm in the second) more than 8 m outside every control point's zone (25 m
-/// for tanks, which park short of a point to cover it), not counting bots with an enemy in their
+/// for tanks and buggies, which park short of a point to cover it), not counting bots with an enemy in their
 /// sights (they hold still in cover to shoot), and those places.
 fn stuck_spots(samples: &[Sample]) -> (f32, Vec<Vec3>) {
     let points = shared::conquest::points();
@@ -397,7 +397,7 @@ fn stuck_spots(samples: &[Sample]) -> (f32, Vec<Vec3>) {
             }
             alive += 1;
             let (pa, pb) = (Vec3::from(a.pos), Vec3::from(b.pos));
-            let margin = if b.tank { 25.0 } else { 8.0 };
+            let margin = if b.armed { 25.0 } else { 8.0 };
             let away = points.iter().all(|p| (p.pos - pb).xz().length() > p.radius + margin);
             if (pa - pb).xz().length() < 0.3 && away && !(a.fighting || b.fighting) {
                 spots.push(pb);

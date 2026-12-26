@@ -287,7 +287,9 @@ cargo run -p client -- --headless --script autofire --exit-after 20
 - **Water**: `river` / `lake` features and the terrain's `sea_level` give the grid a water surface
   (`Grid::water_level`, `terrain::is_swimming`). Deeper than `SWIM_DEPTH` you swim (movement.rs:
   float, slow, no shooting) and the server's `Breath` runs down (6 s) until you drown
-  (`KillCause::Drowned`). Shots and sight stop at the surface (`level_hit`, `can_see`). Hover pads
+  (`KillCause::Drowned`). Shots and sight stop at the surface (`level_hit`, `can_see`). Jumping
+  while swimming against a ledge at most 1.5 m above the water climbs out onto it
+  (`movement::climb_out`; Narrows' low bridges shut you in under a hole without it). Hover pads
   push off water. Bots path round deep water with a flow field (`bots/route.rs`), lining up
   with bridges before stepping on. Drawing: `terrain::water_surface` is one continuous sheet (shared with the editor);
   the client renders it with a custom material (`water.rs` + `water.wesl`: GPU waves, flat
@@ -450,7 +452,11 @@ cargo run -p client -- --headless --script autofire --exit-after 20
   first in the list once sent both teams to B. Bots alternate
   teams by index, so anything about how one plays (which way it dodges or goes round, where it
   starts) comes from `Bot::mate` (`index / 2`), never the index's parity: that once made Cobalt
-  win twice as often.
+  win twice as often. Which way it goes *first* (sidesteps, weaving, detours) is also multiplied by
+  `Bot::hand`, which is -1 for Ember on `mirror_x` maps: the teams' bots have to be each other's
+  mirror image there. To find a lean like that, compare the two teams' average positions over the
+  first 20 s in the balance tool's `samples.jsonl`, and who takes which vehicle.
+  A buggy's driver gets out at the objective; its gunner stays to cover them (`man_gun`).
 - **Teams everywhere.** Every player has a `Team`. Damage, roadkills and vehicle boarding check
   it (no friendly fire, no boarding enemy-occupied vehicles). In sim tests use
   `spawn_player_on(team, pos)` when it matters who's on which side.
